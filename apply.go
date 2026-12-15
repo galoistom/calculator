@@ -21,6 +21,7 @@ func registerContextualActions(env *Environment) {
 	env.Define("apply", contextualAction{"apply", evalFuncApply})
 	registerExpansion(env)
 	registerControl(env)
+	registerTuples(env)
 	env.Define("eval", contextualAction{"eval", evalCodeValue})
 }
 
@@ -42,10 +43,7 @@ func applyMixed(proc Expr, prefix, values []Expr, env *Environment) evalStep {
 func applyExpressions(proc Expr, args []Expr, env *Environment) evalStep {
 	switch p := proc.(type) {
 	case *Continuation:
-		if len(args) != 1 {
-			return finish(nil, fmt.Errorf("continuation expects one argument"))
-		}
-		return await("continuation", tailEval(args[0], env), func(v Expr) evalStep { return evalStep{kind: transfer, target: p, value: v} })
+		return arguments("continuation", args, env, func(v []Expr) evalStep { return evalStep{kind: transfer, target: p, value: pack(v)} })
 	case contextualAction:
 		return p.call(args, env)
 	case Action:
@@ -135,6 +133,9 @@ func evalFuncApply(args []Expr, env *Environment) evalStep {
 	}
 	return await("apply", tailEval(args[0], env), func(proc Expr) evalStep {
 		return await("apply list", tailEval(args[len(args)-1], env), func(argList Expr) evalStep {
+			if t, ok := argList.(*Tuple); ok {
+				return applyMixed(proc, args[1:len(args)-1], t.elements, env)
+			}
 			lst, err := unpack(argList)
 			if err != nil {
 				return finish(nil, fmt.Errorf("apply expects a list as its last argument, got %T", argList))

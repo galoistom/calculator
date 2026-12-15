@@ -4,6 +4,7 @@ import (
 	"embed"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 )
 
@@ -120,17 +121,18 @@ func compareStep(a, b Expr) evalStep {
 				}
 				seen[key] = true
 				pending = append(pending, comparison{x.cdr, y.cdr}, comparison{x.car, y.car})
-			case *Vector:
-				y, ok := r.(*Vector)
-				if !ok || len(x.elements) != len(y.elements) {
+			case *Vector, *Tuple:
+				xs := sequenceElements(x)
+				ys := sequenceElements(r)
+				if reflect.TypeOf(l) != reflect.TypeOf(r) || len(xs) != len(ys) {
 					return returned(Boolean(false))
 				}
 				if seen[key] {
 					continue
 				}
 				seen[key] = true
-				for j := len(x.elements) - 1; j >= 0; j-- {
-					pending = append(pending, comparison{x.elements[j], y.elements[j]})
+				for j := len(xs) - 1; j >= 0; j-- {
+					pending = append(pending, comparison{xs[j], ys[j]})
 				}
 			default:
 				return returned(Boolean(false))
@@ -139,4 +141,14 @@ func compareStep(a, b Expr) evalStep {
 		return returned(Boolean(true))
 	}
 	return advance([]comparison{{a, b}}, make(map[comparison]bool))
+}
+
+func sequenceElements(v Expr) []Expr {
+	switch x := v.(type) {
+	case *Vector:
+		return x.elements
+	case *Tuple:
+		return x.elements
+	}
+	return nil
 }

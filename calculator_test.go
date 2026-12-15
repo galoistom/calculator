@@ -1641,3 +1641,24 @@ func TestEvalContinuations(t *testing.T) {
 		}
 	}
 }
+
+func TestEvalTuples(t *testing.T) {
+	for code, want := range map[string]string{
+		"(values)": "(tuple)", "(values 7)": "7", "(values 1 2)": "(tuple 1 2)",
+		"(tuple 7)": "(tuple 7)", "(tuple? (values 1))": "#f",
+		"(call-with-values (lambda () (values)) (lambda () 42))":                      "42",
+		"(call-with-values (lambda () (values 1 2 3)) +)":                             "6",
+		"(call-with-values (lambda () (call/cc (lambda (k) (k 10 20)))) +)":           "30",
+		"(apply + 10 (tuple 20 12))":                                                  "42",
+		"(tuple-ref (list->tuple '(8 9)) 1)":                                          "9",
+		"(tuple-length (tuple))":                                                      "0",
+		"(tuple->list (values 1 2))":                                                  "(listof 1 2)",
+		"(equal? (tuple (list 1)) (tuple '(1)))":                                      "#t",
+		"(equal? (tuple) (vector))":                                                   "#f",
+		"(define v (vector 0)) (define t (tuple v)) (vector-set! v 0 t) (equal? t t)": "#t",
+	} {
+		mustEval(t, code, want)
+	}
+	mustError(t, "(tuple-ref (tuple 1) 1)", "out of range")
+	mustError(t, "(list->tuple '(a . b))", "proper list")
+}
