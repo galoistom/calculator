@@ -62,8 +62,40 @@ Here the first expression in =begin= evaluates =acc= for that purpose.
         (loop (- n 1) (+ acc n)))))  ; 500000500000
 #+end_src
 
-A call inside a pending operation such as =(+ 1 (loop n))= still uses
-the Go stack. Forcing a long chain of delayed additions can also grow it.
+* Explicit evaluation machine
+=trampoline.go= stores pending work in a stack of frames. A tail call
+replaces the current instruction. A non-tail call such as the inner
+call in =(+ 1 (loop n))= keeps a frame for the pending addition.
+Non-tail recursion and delayed accumulators can still consume linear
+heap space. Run =go test -run TestMachineStack -v .= to compare Go
+stack depths for shallow and deep evaluations.
+
+From Go, pass one parsed expression to =NewMachine= or a slice of
+expressions to =NewSequenceMachine=. Both demand the final result.
+The existing =Eval= and =EvalSequence= APIs preserve lazy results.
+
+#+begin_src go
+m := NewMachine(expr, env)
+if !m.RunSteps(1000) {
+    op, value, _ := m.Current()
+    fmt.Println(op, Print(value), m.Stack())
+}
+result, err := m.Run()
+#+end_src
+
+=Step= and =RunSteps= report whether evaluation has finished. When a
+budget runs out, resume the same machine to continue. =Depth= counts
+pending frames. =Stack= lists pending operations from outermost to
+innermost, omitting completed tail calls. A machine has one owner.
+Finish or cancel it before reusing the same interpreter elsewhere.
+
+=Cancel= unwinds the stack, restores redirected ports and closes
+scoped files. Interrupted thunks and promises become pending again.
+Retrying them may repeat effects performed before cancellation.
+Completed memoized results and prior assignments survive cancellation.
+=RunContext= checks cancellation between transitions. Blocking I/O,
+parsing and individual native operations can take longer than one
+time slice. The CLI and browser entry points still run synchronously.
 
 * Pairs, lists and vectors
 =cons= evaluates both arguments and allocates one pair. Its second

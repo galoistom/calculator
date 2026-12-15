@@ -73,8 +73,33 @@ type Machine struct {
 func NewMachine(expr Expr, env *Environment) *Machine {
 	return &Machine{current: await("result", tailEval(expr, env), returned)}
 }
+
+// NewSequenceMachine runs a program with the same strict result boundary
+// as NewMachine, retaining the lexical scope across top-level forms.
+func NewSequenceMachine(exprs []Expr, env *Environment) *Machine {
+	return &Machine{current: await("result", tailSequence(exprs, env), returned)}
+}
+
+// Current exposes the upcoming expression or procedure and its environment.
+// On a return transition, the value is the result and the scope is nil.
+func (m *Machine) Current() (operation string, value Expr, env *Environment) {
+	s := m.current
+	switch s.kind {
+	case evaluate:
+		return "evaluate", s.value, s.env
+	case invoke:
+		return "invoke", s.value, s.env
+	case enter:
+		return "push", nil, nil
+	default:
+		return "return", s.value, nil
+	}
+}
+
 func (m *Machine) Done() bool { return m.current.kind == finished && len(m.stack) == 0 }
 func (m *Machine) Depth() int { return len(m.stack) }
+
+// Stack returns pending operations from the outermost to the innermost.
 func (m *Machine) Stack() []string {
 	names := make([]string, len(m.stack))
 	for i, f := range m.stack {
@@ -129,6 +154,7 @@ func (m *Machine) Step() bool {
 	return m.Done()
 }
 
+// RunSteps runs at most n transitions, leaving unfinished work resumable.
 func (m *Machine) RunSteps(n int) bool {
 	for range n {
 		if m.Step() {
@@ -137,6 +163,7 @@ func (m *Machine) RunSteps(n int) bool {
 	}
 	return m.Done()
 }
+
 func (m *Machine) Run() (Expr, error) {
 	for !m.Step() {
 	}
@@ -145,17 +172,38 @@ func (m *Machine) Run() (Expr, error) {
 
 // Cancel unwinds pending resource guards without evaluating more Lisp code.
 func (m *Machine) Cancel() {
+	m.cancel(context.Canceled)
+}
+
+// RunContext checks cancellation between transitions. A host operation
+// such as a blocking read must itself return before evaluation can stop.
+func (m *Machine) RunContext(ctx context.Context) (Expr, error) {
+	for !m.Done() {
+		if err := ctx.Err(); err != nil {
+			m.cancel(err)
+			break
+		}
+		m.Step()
+	}
+	return m.current.value, m.current.err
+}
+
+func (m *Machine) cancel(reason error) {
 	if m.Done() {
 		return
 	}
+	// A transition may have acquired a resource immediately before pausing.
+	// Install any pending guards before propagating cancellation.
 	for m.current.kind == enter {
 		m.Step()
 	}
-	m.current = finish(nil, context.Canceled)
+	m.current = finish(nil, reason)
 	m.Run()
 }
 
-func run(s evalStep) (Expr, error)                              { return (&Machine{current: s}).Run() }
+func run(s evalStep) (Expr, error) { return (&Machine{current: s}).Run() }
+
+// Eval and EvalSequence preserve the final lazy result for Go callers.
 func Eval(exp Expr, env *Environment) (Expr, error)             { return run(tailEval(exp, env)) }
 func EvalSequence(exprs []Expr, env *Environment) (Expr, error) { return run(tailSequence(exprs, env)) }
 
@@ -173,7 +221,7 @@ func forceStep(t *Thunk) evalStep {
 			return returned(value)
 		},
 		unwind: func(err error) error {
-			if errors.Is(err, context.Canceled) {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				t.state = thunkPending
 			} else {
 				*t = Thunk{state: thunkFailed, err: err}

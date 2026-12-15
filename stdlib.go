@@ -64,9 +64,11 @@ func registerBase(env *Environment) {
 		return truth(false), nil
 	})
 	primitive(env, "eqv?", 2, func(a []Expr) (Expr, error) { return truth(sameObject(a[0], a[1])), nil })
-	primitive(env, "equal?", 2, func(a []Expr) (Expr, error) {
-		ok, err := structuralEqual(a[0], a[1])
-		return truth(ok), err
+	strictSteps(env, "equal?", func(a []Expr) evalStep {
+		if len(a) != 2 {
+			return finish(nil, fmt.Errorf("equal? expects two arguments"))
+		}
+		return compareStep(a[0], a[1])
 	})
 	primitive(env, "vector-fill!", 2, func(a []Expr) (Expr, error) {
 		v, ok := a[0].(*Vector)
@@ -82,57 +84,60 @@ func registerBase(env *Environment) {
 
 // Track pairs of nodes, not individual objects. Sharing may differ between
 // structurally equal graphs. Only aggregate pointers are used as map keys.
-func structuralEqual(a, b Expr) (bool, error) {
+func compareStep(a, b Expr) evalStep {
 	type comparison struct{ left, right Expr }
 	pending := []comparison{{a, b}}
 	seen := make(map[comparison]bool)
-	for len(pending) > 0 {
-		i := len(pending) - 1
-		c := pending[i]
-		pending = pending[:i]
-		l, err := forceValue(c.left)
-		if err != nil {
-			return false, err
-		}
-		r, err := forceValue(c.right)
-		if err != nil {
-			return false, err
-		}
-		if sameObject(l, r) {
-			continue
-		}
-		key := comparison{l, r}
-		switch x := l.(type) {
-		case *String:
-			y, ok := r.(*String)
-			if !ok || !slices.Equal(x.chars, y.chars) {
-				return false, nil
+	var advance func() evalStep
+	advance = func() evalStep {
+		for len(pending) > 0 {
+			i := len(pending) - 1
+			c := pending[i]
+			if _, ok := c.left.(*Thunk); ok {
+				return await("equal? left", returned(c.left), func(v Expr) evalStep { pending[i].left = v; return advance() })
 			}
-		case *Pair:
-			y, ok := r.(*Pair)
-			if !ok {
-				return false, nil
+			if _, ok := c.right.(*Thunk); ok {
+				return await("equal? right", returned(c.right), func(v Expr) evalStep { pending[i].right = v; return advance() })
 			}
-			if seen[key] {
+			pending = pending[:i]
+			l, r := c.left, c.right
+			if sameObject(l, r) {
 				continue
 			}
-			seen[key] = true
-			pending = append(pending, comparison{x.cdr, y.cdr}, comparison{x.car, y.car})
-		case *Vector:
-			y, ok := r.(*Vector)
-			if !ok || len(x.elements) != len(y.elements) {
-				return false, nil
+			key := comparison{l, r}
+			switch x := l.(type) {
+			case *String:
+				y, ok := r.(*String)
+				if !ok || !slices.Equal(x.chars, y.chars) {
+					return returned(Boolean(false))
+				}
+			case *Pair:
+				y, ok := r.(*Pair)
+				if !ok {
+					return returned(Boolean(false))
+				}
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				pending = append(pending, comparison{x.cdr, y.cdr}, comparison{x.car, y.car})
+			case *Vector:
+				y, ok := r.(*Vector)
+				if !ok || len(x.elements) != len(y.elements) {
+					return returned(Boolean(false))
+				}
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				for j := len(x.elements) - 1; j >= 0; j-- {
+					pending = append(pending, comparison{x.elements[j], y.elements[j]})
+				}
+			default:
+				return returned(Boolean(false))
 			}
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			for j := len(x.elements) - 1; j >= 0; j-- {
-				pending = append(pending, comparison{x.elements[j], y.elements[j]})
-			}
-		default:
-			return false, nil
 		}
+		return returned(Boolean(true))
 	}
-	return true, nil
+	return advance()
 }

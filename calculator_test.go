@@ -1156,7 +1156,7 @@ func TestParseWrittenValues(t *testing.T) {
 		if len(forms) != 1 {
 			t.Fatalf("write %q produced %d expressions", text, len(forms))
 		}
-		if ok, err := structuralEqual(v, forms[0]); err != nil || !ok {
+		if ok, err := run(compareStep(v, forms[0])); err != nil || ok != Boolean(true) {
 			t.Fatalf("round trip %q via %q: %v", src, text, err)
 		}
 	}
@@ -1542,5 +1542,77 @@ func TestMachineCancelLoadAndPort(t *testing.T) {
 	}
 	if _, err := Eval(parseExpr(t, "(write 1 saved)"), env); err == nil || !strings.Contains(err.Error(), "closed") {
 		t.Fatalf("close: %v", err)
+	}
+}
+
+func TestMachineAggregateDemand(t *testing.T) {
+	for _, src := range []string{
+		"(format (lazy (loop)))",
+		"(hash-ref (make-hash) (lazy (loop)))",
+		"(equal? (lazy (loop)) '(1))",
+		"(list->string (lazy (loop)))",
+		"(caar (lazy (loop)))",
+	} {
+		t.Run(src, func(t *testing.T) {
+			env, err := InitEnvironment()
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := NewMachine(parseExpr(t, "(begin (define (lazy . xs) xs) (define (loop) (loop)) "+src+")"), env)
+			if m.RunSteps(500) || !slices.Contains(m.Stack(), "force") {
+				t.Fatalf("expected pending force, got %v", m.Stack())
+			}
+			m.Cancel()
+		})
+	}
+}
+
+func TestMachineContext(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	env.Define("stop", Action{"stop", func([]Expr) (Expr, error) { cancel(); return integer(0), nil }})
+	m := NewMachine(parseExpr(t, "(begin (stop) (error \"unreachable\"))"), env)
+	if _, err := m.RunContext(ctx); !errors.Is(err, context.Canceled) || !m.Done() {
+		t.Fatalf("expected cancellation, got %v", err)
+	}
+}
+
+func TestMachineDeepGeneratedCode(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var code Expr = integer(0)
+	const depth = 20000
+	for range depth {
+		code = makeList(Symbol{"+"}, integer(1), code)
+	}
+	env.Define("code", code)
+	v, err := NewMachine(parseExpr(t, "(eval code)"), env).Run()
+	if err != nil || !sameObject(v, integer(depth)) {
+		t.Fatalf("generated code returned %v, %v", v, err)
+	}
+}
+
+func TestMachineSequenceInspection(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewSequenceMachine(parseSequence(t, "(define x 40) (+ x 2)"), env)
+	seen := false
+	for !m.Done() {
+		op, v, scope := m.Current()
+		if op == "evaluate" && v == (Symbol{"x"}) && scope == env {
+			seen = true
+		}
+		m.Step()
+	}
+	result, err := m.Run()
+	if !seen || err != nil || Print(result) != "42" {
+		t.Fatalf("inspection: %v, result %v, error %v", seen, result, err)
 	}
 }

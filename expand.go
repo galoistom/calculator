@@ -25,7 +25,7 @@ func registerExpansion(env *Environment) {
 				return finish(nil, fmt.Errorf("%s expects one argument", name))
 			}
 			return await(name, tailEval(args[0], env), func(code Expr) evalStep {
-				if cyclicCode(code, make(map[*Pair]bool)) {
+				if cyclicCode(code) {
 					return finish(nil, fmt.Errorf("%s: cyclic code", name))
 				}
 				if name == "macroexpand-all" {
@@ -68,7 +68,7 @@ func (t *expansionTrace) expand(m Macro, args []Expr, next continuation) evalSte
 	return push(tailSequence(m.body, local), frame{name: "macro " + m.name, strict: true,
 		resume: func(code Expr) evalStep {
 			*depth--
-			if cyclicCode(code, make(map[*Pair]bool)) {
+			if cyclicCode(code) {
 				return finish(nil, fmt.Errorf("expanding %s: cyclic code", chain))
 			}
 			return next(code)

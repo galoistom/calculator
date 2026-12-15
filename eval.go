@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"strings"
 )
 
 var keywords = map[string]bool{
@@ -70,86 +69,11 @@ func initEnvironment(ioState *ports) (*Environment, error) {
 				}
 				return nil, fmt.Errorf("wrong number of arguments of make-hash, need 0, get %d", len(args))
 			}},
-		"hash-ref": {name: "hash-ref",
-			f: func(args []Expr) (Expr, error) {
-				if len(args) == 2 {
-					h, ok := args[0].(*Hash)
-					if !ok {
-						return nil, errors.New("hash-ref expects a hash")
-					}
-					key, err := render(args[1], writeMode)
-					if err != nil {
-						return nil, err
-					}
-					if a, ok := h.hash[key]; ok {
-						return a, nil
-					}
-					return Nil{}, nil
-				}
-				return nil, fmt.Errorf("wrong number of arguments of hash-ref, need 2, get %d", len(args))
-			}},
-		"hash-ref!": {name: "hash-ref!",
-			f: func(args []Expr) (Expr, error) {
-				if len(args) == 3 {
-					if h, ok := args[0].(*Hash); ok {
-						key, err := render(args[1], writeMode)
-						if err != nil {
-							return nil, err
-						}
-						if a, ok := h.hash[key]; ok {
-							return a, nil
-						}
-						h.hash[key] = args[2]
-						return Symbol{"ok"}, nil
-					}
-					return nil, errors.New("hash-ref! only accecpt hash")
-				}
-				return nil, fmt.Errorf("wrong number of arguments of hash-ref!, need 3, get %d", len(args))
-			}},
-		"hash-set!": {name: "hash-set!",
-			f: func(args []Expr) (Expr, error) {
-				if len(args) == 3 {
-					if h, ok := args[0].(*Hash); ok {
-						key, err := render(args[1], writeMode)
-						if err != nil {
-							return nil, err
-						}
-						h.hash[key] = args[2]
-						return Symbol{"ok"}, nil
-					}
-					return nil, errors.New("hash-ref! only accecpt hash")
-				}
-				return nil, fmt.Errorf("wrong number of arguments of hash-set!, need 3, get %d", len(args))
-			}},
-		"format": {name: "format",
-			f: func(args []Expr) (Expr, error) {
-				if len(args) == 1 {
-					text, err := formatValue(args[0])
-					if err != nil {
-						return nil, err
-					}
-					return newString(text), nil
-				}
-				return nil, nil
-			}},
 		"exit": {name: "exit",
 			f: func(args []Expr) (Expr, error) {
 				fmt.Println("Exited")
 				os.Exit(0)
 				return nil, nil
-			}},
-		"error": {name: "error",
-			f: func(args []Expr) (Expr, error) {
-				b := strings.Builder{}
-				b.WriteString("error:")
-				for _, a := range args {
-					text, err := formatValue(a)
-					if err != nil {
-						return nil, err
-					}
-					fmt.Fprintf(&b, " %s", text)
-				}
-				return nil, errors.New(b.String())
 			}},
 		"number?": {name: "number?",
 			f: func(args []Expr) (Expr, error) {
@@ -199,14 +123,11 @@ func initEnvironment(ioState *ports) (*Environment, error) {
 				return nil, fmt.Errorf("not expects one argument, got %d", len(args))
 			}},
 	}
-	for _, a := range composedAccessors() {
-		primitiveAction[a.name] = a
-	}
-
 	env := NewEnvironment(constants)
 	for name, action := range primitiveAction {
 		env.Define(name, action)
 	}
+	registerAccessors(env)
 	registerPairs(env)
 	registerVectors(env)
 	registerContextualActions(env)
@@ -248,55 +169,48 @@ func sameObject(a, b Expr) bool {
 	}
 }
 
-func makeAccessor(ops string) Action {
-	name := "c" + ops + "r"
-	return Action{
-		name: name,
-		f: func(args []Expr) (Expr, error) {
-			if len(args) != 1 {
-				return nil, fmt.Errorf("wrong number of arguments of %s, need 1, get %d", name, len(args))
-			}
-			var cur Expr = args[0]
-			for i := len(ops) - 1; i >= 0; i-- {
-				var err error
-				cur, err = forceValue(cur)
-				if err != nil {
-					return nil, err
-				}
-				if cur == (Nil{}) {
-					return nil, fmt.Errorf("%s: empty list", name)
-				}
-				l, ok := cur.(*Pair)
-				if !ok {
-					return nil, fmt.Errorf("%s: expected a pair", name)
-				}
-				if ops[i] == 'a' {
-					cur = l.car
-				} else {
-					cur = l.cdr
-				}
-			}
-			return cur, nil
-		},
-	}
-}
-
-func composedAccessors() []Action {
-	res := []Action{}
+func registerAccessors(env *Environment) {
 	for depth := 1; depth <= 4; depth++ {
-		for mask := 0; mask < (1 << depth); mask++ {
+		for mask := 0; mask < 1<<depth; mask++ {
 			ops := make([]byte, depth)
-			for i := 0; i < depth; i++ {
+			for i := range ops {
+				ops[i] = 'a'
 				if mask&(1<<i) != 0 {
-					ops[i] = 'a'
-				} else {
 					ops[i] = 'd'
 				}
 			}
-			res = append(res, makeAccessor(string(ops)))
+			name := "c" + string(ops) + "r"
+			strictSteps(env, name, func(args []Expr) evalStep {
+				if len(args) != 1 {
+					return finish(nil, fmt.Errorf("%s expects one argument", name))
+				}
+				return access(name, ops, args[0])
+			})
 		}
 	}
-	return res
+}
+
+func access(name string, ops []byte, v Expr) evalStep {
+	for len(ops) > 0 {
+		if _, ok := v.(*Thunk); ok {
+			return await(name, returned(v), func(value Expr) evalStep { return access(name, ops, value) })
+		}
+		if v == (Nil{}) {
+			return finish(nil, fmt.Errorf("%s: empty list", name))
+		}
+		p, ok := v.(*Pair)
+		if !ok {
+			return finish(nil, fmt.Errorf("%s: expected a pair", name))
+		}
+		last := len(ops) - 1
+		if ops[last] == 'a' {
+			v = p.car
+		} else {
+			v = p.cdr
+		}
+		ops = ops[:last]
+	}
+	return returned(v)
 }
 
 func evalAssignment(exp []Expr, env *Environment) evalStep {
@@ -571,13 +485,6 @@ func nextClause(clauses [][]Expr, env *Environment) evalStep {
 }
 
 func actualValue(exp Expr, env *Environment) (Expr, error) { return NewMachine(exp, env).Run() }
-
-func forceValue(value Expr) (Expr, error) {
-	if t, ok := value.(*Thunk); ok {
-		return run(forceStep(t))
-	}
-	return value, nil
-}
 
 func evalDefMacro(args []Expr, env *Environment) (Expr, error) {
 	if len(args) < 3 {

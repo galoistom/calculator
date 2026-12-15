@@ -17,108 +17,113 @@ const (
 	displayMode
 )
 
-type valuePrinter struct {
-	mode   printMode
-	buf    strings.Builder
-	active map[any]bool
-	force  bool
+type printTask struct {
+	value   Expr
+	prefix  string
+	closing bool
 }
 
-// User-facing output demands values, but diagnostics must not run user code.
-func formatValue(value Expr) (string, error) {
-	return render(value, replMode)
+type valuePrinter struct {
+	mode    printMode
+	buf     strings.Builder
+	active  map[Expr]bool
+	pending []printTask
+	force   bool
 }
+
+func formatValue(value Expr) (string, error) { return render(value, replMode) }
 
 func render(value Expr, mode printMode) (string, error) {
-	p := valuePrinter{mode: mode, force: true, active: make(map[any]bool)}
-	if err := p.write(value); err != nil {
-		return "", err
-	}
-	return p.buf.String(), nil
+	var text string
+	_, err := run(renderStep(value, mode, func(s string) evalStep { text = s; return returned(nil) }))
+	return text, err
 }
 
+func renderStep(value Expr, mode printMode, next func(string) evalStep) evalStep {
+	p := &valuePrinter{mode: mode, force: true, active: make(map[Expr]bool)}
+	return then("render", p.write(value), func(Expr) evalStep { return next(p.buf.String()) })
+}
+
+// Diagnostics never demand a thunk, so this path completes synchronously.
 func diagnosticValue(value Expr) string {
-	p := valuePrinter{active: make(map[any]bool)}
-	if err := p.write(value); err != nil {
+	p := valuePrinter{active: make(map[Expr]bool)}
+	if p.write(value).err != nil {
 		return "(cyclic value)"
 	}
 	return p.buf.String()
 }
 
-func (p *valuePrinter) write(v Expr) error {
-	if p.force {
-		var err error
-		v, err = forceValue(v)
-		if err != nil {
-			return err
+func (p *valuePrinter) write(value Expr) evalStep {
+	p.pending = append(p.pending, printTask{value: value})
+	for len(p.pending) > 0 {
+		i := len(p.pending) - 1
+		task := p.pending[i]
+		p.pending[i] = printTask{}
+		p.pending = p.pending[:i]
+		p.buf.WriteString(task.prefix)
+		if task.closing {
+			if task.value != nil {
+				delete(p.active, task.value)
+			}
+			p.buf.WriteByte(')')
+			continue
+		}
+		v := task.value
+		switch v.(type) {
+		case *Thunk:
+			if p.force {
+				return await("print value", returned(v), p.write)
+			}
+			p.buf.WriteString(Print(v))
+			continue
+		case *Pair, *Vector, *Hash:
+			if p.active[v] {
+				return finish(nil, errors.New("cannot print cyclic value"))
+			}
+			p.active[v] = true
+			p.pending = append(p.pending, printTask{closing: true, value: v})
+		default:
+			p.buf.WriteString(p.atom(v))
+			continue
+		}
+		switch x := v.(type) {
+		case *Pair:
+			n, end, err := spine(x)
+			if err != nil {
+				return finish(nil, err)
+			}
+			p.buf.WriteByte('(')
+			prefix := end == (Nil{}) && p.mode == replMode
+			if prefix {
+				p.buf.WriteString("listof")
+			}
+			if end != (Nil{}) {
+				p.pending = append(p.pending, printTask{prefix: " . ", value: end})
+			}
+			p.elements(snapshot(x, n), prefix)
+		case *Vector:
+			p.buf.WriteString("#(")
+			p.elements(x.elements, false)
+		case *Hash:
+			p.buf.WriteString("(hash:")
+			keys := slices.Sorted(maps.Keys(x.hash))
+			for i := len(keys) - 1; i >= 0; i-- {
+				k := keys[i]
+				p.pending = append(p.pending, printTask{closing: true}, printTask{prefix: " (" + k + ": ", value: x.hash[k]})
+			}
 		}
 	}
-	b := &p.buf
-	// Track the current path only. Sibling expressions can share a list.
-	var key any
-	switch x := v.(type) {
-	case *Pair, *Hash, *Vector:
-		key = x
-	default:
-		b.WriteString(p.atom(v))
-		return nil
-	}
-	if p.active[key] {
-		return errors.New("cannot print cyclic value")
-	}
-	p.active[key] = true
-	defer delete(p.active, key)
+	return returned(nil)
+}
 
-	switch x := v.(type) {
-	case *Pair:
-		items, end, err := spine(x)
-		if err != nil {
-			return err
+func (p *valuePrinter) elements(xs []Expr, leadingSpace bool) {
+	for i := len(xs) - 1; i >= 0; i-- {
+		task := printTask{value: xs[i]}
+		if i > 0 || leadingSpace {
+			task.prefix = " "
 		}
-		b.WriteByte('(')
-		prefix := end == (Nil{}) && p.mode == replMode
-		if prefix {
-			b.WriteString("listof")
-		}
-		values := snapshot(x, items)
-		for i, item := range values {
-			if i > 0 || prefix {
-				b.WriteByte(' ')
-			}
-			if err := p.write(item); err != nil {
-				return err
-			}
-		}
-		if end != (Nil{}) {
-			b.WriteString(" . ")
-			if err := p.write(end); err != nil {
-				return err
-			}
-		}
-	case *Vector:
-		b.WriteString("#(")
-		for i, item := range x.elements {
-			if i > 0 {
-				b.WriteByte(' ')
-			}
-			if err := p.write(item); err != nil {
-				return err
-			}
-		}
-	case *Hash:
-		b.WriteString("(hash:")
-		for _, k := range slices.Sorted(maps.Keys(x.hash)) {
-			b.WriteString(" (")
-			b.WriteString(k)
-			b.WriteString(": ")
-			if err := p.write(x.hash[k]); err != nil {
-				return err
-			}
-			b.WriteByte(')')
-		}
+		p.pending = append(p.pending, task)
 	}
-	b.WriteByte(')')
-	return nil
 }
 
 var escapeString = strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "\n", "\\n", "\r", "\\r", "\t", "\\t")
@@ -157,7 +162,7 @@ func (p *valuePrinter) atom(v Expr) string {
 
 func registerOutput(env *Environment, state *ports) {
 	for _, name := range []string{"write", "write-char", "display", "displayln", "newline"} {
-		env.Define(name, Action{name, func(args []Expr) (Expr, error) {
+		strictSteps(env, name, func(args []Expr) evalStep {
 			var explicit []Expr
 			if name == "newline" {
 				explicit = args
@@ -169,41 +174,83 @@ func registerOutput(env *Environment, state *ports) {
 				}
 			}
 			if (name == "write" || name == "write-char") && len(args) != 1 {
-				return nil, fmt.Errorf("%s expects 1 value and an optional port", name)
+				return finish(nil, fmt.Errorf("%s expects 1 value and an optional port", name))
 			}
 			p, err := state.selectPort(name, explicit, false)
 			if err != nil {
-				return nil, err
+				return finish(nil, err)
 			}
 			if name == "newline" {
 				_, err = io.WriteString(p.writer, "\n")
-				return nil, err
+				return finish(nil, err)
 			}
 			if name == "write-char" {
 				if _, ok := args[0].(Character); !ok {
-					return nil, fmt.Errorf("write-char expects a character")
+					return finish(nil, fmt.Errorf("write-char expects a character"))
 				}
 			}
 			mode := displayMode
 			if name == "write" {
 				mode = writeMode
 			}
-			for _, arg := range args {
-				if arg == nil {
-					continue
-				}
-				text, err := render(arg, mode)
-				if err != nil {
-					return nil, err
-				}
+			return renderEach(args, mode, func(text string) error {
 				if name == "displayln" {
 					text += "\n"
 				}
-				if _, err = io.WriteString(p.writer, text); err != nil {
-					return nil, err
-				}
+				_, err := io.WriteString(p.writer, text)
+				return err
+			}, func() evalStep { return returned(nil) })
+		})
+	}
+	strictSteps(env, "format", func(args []Expr) evalStep {
+		if len(args) != 1 {
+			return returned(nil)
+		}
+		return renderStep(args[0], replMode, func(s string) evalStep { return returned(newString(s)) })
+	})
+	strictSteps(env, "error", func(args []Expr) evalStep {
+		var b strings.Builder
+		b.WriteString("error:")
+		return renderEach(args, replMode, func(s string) error { b.WriteByte(' '); b.WriteString(s); return nil }, func() evalStep { return finish(nil, errors.New(b.String())) })
+	})
+	registerHashAccess(env)
+}
+
+func renderEach(args []Expr, mode printMode, emit func(string) error, done func() evalStep) evalStep {
+	for len(args) > 0 && args[0] == nil {
+		args = args[1:]
+	}
+	if len(args) == 0 {
+		return done()
+	}
+	return renderStep(args[0], mode, func(text string) evalStep {
+		if err := emit(text); err != nil {
+			return finish(nil, err)
+		}
+		return renderEach(args[1:], mode, emit, done)
+	})
+}
+
+func registerHashAccess(env *Environment) {
+	for name, n := range map[string]int{"hash-ref": 2, "hash-ref!": 3, "hash-set!": 3} {
+		strictSteps(env, name, func(args []Expr) evalStep {
+			if len(args) != n {
+				return finish(nil, fmt.Errorf("%s expects %d arguments", name, n))
 			}
-			return nil, nil
-		}})
+			h, ok := args[0].(*Hash)
+			if !ok {
+				return finish(nil, fmt.Errorf("%s expects a hash", name))
+			}
+			return renderStep(args[1], writeMode, func(key string) evalStep {
+				if v, found := h.hash[key]; found && name != "hash-set!" {
+					return returned(v)
+				}
+				if name == "hash-ref" {
+					return returned(Nil{})
+				}
+				h.hash[key] = args[2]
+				return returned(Symbol{"ok"})
+			})
+		})
 	}
 }

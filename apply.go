@@ -44,7 +44,6 @@ func applyExpressions(proc Expr, args []Expr, env *Environment) evalStep {
 		return p.call(args, env)
 	case Action:
 		return arguments(p.name, args, env, func(a []Expr) evalStep { return finish(p.f(a)) })
-
 	case Procedure:
 		a := listOfDelayedArgs(args, env)
 		vars, vals, err := bindParameters(p.parameters, a)
@@ -56,7 +55,6 @@ func applyExpressions(proc Expr, args []Expr, env *Environment) evalStep {
 			return finish(nil, err)
 		}
 		return tailSequence(p.body, newEnv)
-
 	}
 	return finish(nil, fmt.Errorf("invalid procedure: %s", Print(proc)))
 }
@@ -137,24 +135,47 @@ func evalCodeValue(args []Expr, env *Environment) evalStep {
 // Mutable pairs can form cycles through the operator or nested operands.
 // Check generated syntax once at entry, allowing shared subexpressions.
 func evalGenerated(code Expr, env *Environment) evalStep {
-	if cyclicCode(code, make(map[*Pair]bool)) {
+	if cyclicCode(code) {
 		return finish(nil, fmt.Errorf("cannot evaluate cyclic code"))
 	}
 	return tailEval(code, env)
 }
 
-func cyclicCode(code Expr, active map[*Pair]bool) bool {
-	p, ok := code.(*Pair)
-	if !ok {
-		return false
+func cyclicCode(code Expr) bool {
+	type visit struct {
+		expr    Expr
+		leaving bool
 	}
-	if visiting, seen := active[p]; seen {
-		return visiting
+	active := make(map[*Pair]bool)
+	pending := []visit{{expr: code}}
+	for len(pending) > 0 {
+		i := len(pending) - 1
+		item := pending[i]
+		pending = pending[:i]
+		p, ok := item.expr.(*Pair)
+		if !ok {
+			continue
+		}
+		if item.leaving {
+			active[p] = false
+			continue
+		}
+		if visiting, seen := active[p]; seen {
+			if visiting {
+				return true
+			}
+			continue
+		}
+		active[p] = true
+		pending = append(pending, visit{p, true}, visit{expr: p.cdr}, visit{expr: p.car})
 	}
-	active[p] = true
-	if cyclicCode(p.car, active) || cyclicCode(p.cdr, active) {
-		return true
-	}
-	active[p] = false
 	return false
+}
+
+// Strict built-ins that may demand delayed elements inside aggregates
+// schedule those demands on the caller's machine.
+func strictSteps(env *Environment, name string, next func([]Expr) evalStep) {
+	env.Define(name, contextualAction{name, func(args []Expr, caller *Environment) evalStep {
+		return arguments(name, args, caller, next)
+	}})
 }

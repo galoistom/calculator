@@ -268,12 +268,10 @@ func (s *ports) registerSource(env, interaction *Environment) {
 				if res == nil {
 					return returned(nil)
 				}
-				text, err := formatValue(res)
-				if err != nil {
-					return finish(nil, err)
-				}
-				_, err = fmt.Fprintln(s.out.writer, text)
-				return finish(res, err)
+				return renderStep(res, replMode, func(text string) evalStep {
+					_, err := fmt.Fprintln(s.out.writer, text)
+					return finish(res, err)
+				})
 			})
 		}})
 	}

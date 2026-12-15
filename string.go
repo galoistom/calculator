@@ -41,14 +41,17 @@ func registerStrings(env *Environment) {
 		}
 		return Symbol{s.Print()}, nil
 	})
-	primitive(env, "list->string", 1, func(a []Expr) (Expr, error) {
-		items, err := unpack(a[0])
+	strictSteps(env, "list->string", func(args []Expr) evalStep {
+		if len(args) != 1 {
+			return finish(nil, fmt.Errorf("list->string expects one argument"))
+		}
+		items, err := unpack(args[0])
 		if err != nil {
-			return nil, fmt.Errorf("list->string: %w", err)
+			return finish(nil, fmt.Errorf("list->string: %w", err))
 		}
 		return fromCharacters(items)
 	})
-	env.Define("string", Action{"string", fromCharacters})
+	strictSteps(env, "string", fromCharacters)
 	env.Define("make-string", Action{"make-string", makeString})
 	env.Define("string-append", Action{"string-append", appendStrings})
 	for name, n := range map[string]int{"string-length": 1, "string-ref": 2, "string-set!": 3, "substring": 3, "string-copy": 1, "string-fill!": 2, "string->list": 1} {
@@ -62,20 +65,24 @@ func registerStrings(env *Environment) {
 	}
 }
 
-func fromCharacters(values []Expr) (Expr, error) {
-	chars := make([]rune, len(values))
-	for i, item := range values {
-		v, err := forceValue(item)
-		if err != nil {
-			return nil, err
+func fromCharacters(items []Expr) evalStep {
+	chars := make([]rune, 0, len(items))
+	var advance func() evalStep
+	advance = func() evalStep {
+		for len(chars) < len(items) {
+			i := len(chars)
+			if _, ok := items[i].(*Thunk); ok {
+				return await("list->string", returned(items[i]), func(v Expr) evalStep { items[i] = v; return advance() })
+			}
+			c, ok := items[i].(Character)
+			if !ok {
+				return finish(nil, fmt.Errorf("string expects a character at index %d", i))
+			}
+			chars = append(chars, rune(c))
 		}
-		c, ok := v.(Character)
-		if !ok {
-			return nil, fmt.Errorf("string expects a character at index %d", i)
-		}
-		chars[i] = rune(c)
+		return returned(&String{chars})
 	}
-	return &String{chars}, nil
+	return advance()
 }
 
 func appendStrings(args []Expr) (Expr, error) {
