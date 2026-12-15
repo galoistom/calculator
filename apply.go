@@ -20,6 +20,7 @@ func registerContextualActions(env *Environment) {
 	}
 	env.Define("apply", contextualAction{"apply", evalFuncApply})
 	registerExpansion(env)
+	registerControl(env)
 	env.Define("eval", contextualAction{"eval", evalCodeValue})
 }
 
@@ -40,6 +41,11 @@ func applyMixed(proc Expr, prefix, values []Expr, env *Environment) evalStep {
 // applyExpressions lets the callee choose whether to force, delay or expand arguments.
 func applyExpressions(proc Expr, args []Expr, env *Environment) evalStep {
 	switch p := proc.(type) {
+	case *Continuation:
+		if len(args) != 1 {
+			return finish(nil, fmt.Errorf("continuation expects one argument"))
+		}
+		return await("continuation", tailEval(args[0], env), func(v Expr) evalStep { return evalStep{kind: transfer, target: p, value: v} })
 	case contextualAction:
 		return p.call(args, env)
 	case Action:

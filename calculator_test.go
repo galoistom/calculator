@@ -1616,3 +1616,28 @@ func TestMachineSequenceInspection(t *testing.T) {
 		t.Fatalf("inspection: %v, result %v, error %v", seen, result, err)
 	}
 }
+
+func TestEvalContinuations(t *testing.T) {
+	mustEval(t, "(+ 100 (call/cc (lambda (k) (* 2 (k 5)))))", "105")
+	mustEval(t, "(call-with-current-continuation procedure?)", "#t")
+	mustEval(t, "(call/cc (lambda (k) (for-each (lambda (x) (if (= x 2) (k x) #f)) '(1 2 3))))", "2")
+	mustEval(t, "(define p #f) (define n 0) (call/cc (lambda (exit) (set! p (delay (begin (set! n (+ n 1)) (if (= n 1) (exit 0) 42)))) (force p))) (force p)", "42")
+	for _, tc := range []struct{ code, first, second, third string }{
+		{"(+ 10 (call/cc save) 1)", "12", "13", "14"},
+		{"(map (lambda (x) (if (= x 2) (call/cc save) x)) '(7 2 8))", "(listof 7 1 8)", "(listof 7 2 8)", "(listof 7 3 8)"},
+		{"(define p (delay (call/cc save))) (force p)", "1", "1", "1"},
+		{"(define n 0) (dynamic-wind (lambda () (set! n (+ n 1))) (lambda () (call/cc save)) (lambda () (set! n (+ n 10)))) n", "11", "22", "33"},
+	} {
+		env, err := InitEnvironment()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, want := range []string{tc.first, tc.second, tc.third} {
+			code := []string{"(define saved #f) (define (save k) (set! saved k) 1) " + tc.code, "(saved 2)", "(saved 3)"}[i]
+			v, err := NewSequenceMachine(parseSequence(t, code), env).Run()
+			if err != nil || Print(v) != want {
+				t.Fatalf("%s step %d: %s %v, want %s", tc.code, i, Print(v), err, want)
+			}
+		}
+	}
+}

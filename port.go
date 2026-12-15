@@ -177,7 +177,7 @@ func (s *ports) withFile(name string, args []Expr, env *Environment) evalStep {
 			return finish(nil, fmt.Errorf("%s expects a filename", name))
 		}
 		switch values[1].(type) {
-		case Procedure, Action, contextualAction:
+		case *Continuation, Procedure, Action, contextualAction:
 		default:
 			return finish(nil, fmt.Errorf("%s expects a procedure", name))
 		}
@@ -203,10 +203,7 @@ func (s *ports) withFile(name string, args []Expr, env *Environment) evalStep {
 			}
 			return p.close()
 		}
-		return push(tailValues(values[1], params, env), frame{name: name, strict: true,
-			resume: func(v Expr) evalStep { return finish(v, closePort()) },
-			unwind: func(err error) error { return errors.Join(err, closePort()) },
-		})
+		return push(tailValues(values[1], params, env), frame{name: name, strict: true, resume: returned, guard: &extent{leave: closePort, reenter: func() error { return fmt.Errorf("%s: cannot re-enter a closed file scope", name) }}})
 	})
 }
 

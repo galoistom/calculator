@@ -65,16 +65,14 @@ func (t *expansionTrace) expand(m Macro, args []Expr, next continuation) evalSte
 	}
 	depth := local.expansionDepth
 	*depth++
-	return push(tailSequence(m.body, local), frame{name: "macro " + m.name, strict: true,
+	return push(tailSequence(m.body, local), frame{guard: &extent{leave: func() error { *depth--; return nil }, reenter: func() error { *depth++; return nil }}, name: "macro " + m.name, strict: true,
 		resume: func(code Expr) evalStep {
-			*depth--
 			if cyclicCode(code) {
 				return finish(nil, fmt.Errorf("expanding %s: cyclic code", chain))
 			}
 			return next(code)
 		},
 		unwind: func(err error) error {
-			*depth--
 			return fmt.Errorf("expanding %s: %w", chain, err)
 		}})
 }

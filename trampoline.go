@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 )
 
 type stepKind uint8
@@ -12,6 +13,9 @@ const (
 	evaluate
 	invoke
 	enter
+	capture
+	transfer
+	restore
 )
 
 // A tail transition replaces the current instruction. Only a subcomputation
@@ -23,11 +27,13 @@ type evalStep struct {
 	args    []Expr
 	err     error
 	request *request
+	target  *Continuation
 }
 
 type continuation func(Expr) evalStep
 
 type frame struct {
+	guard  *extent
 	name   string
 	strict bool
 	resume continuation
@@ -89,6 +95,10 @@ func (m *Machine) Current() (operation string, value Expr, env *Environment) {
 		return "evaluate", s.value, s.env
 	case invoke:
 		return "invoke", s.value, s.env
+	case capture:
+		return "capture", s.value, s.env
+	case transfer, restore:
+		return "transfer", s.value, nil
 	case enter:
 		return "push", nil, nil
 	default:
@@ -112,6 +122,13 @@ func (m *Machine) Stack() []string {
 func (m *Machine) Step() bool {
 	s := m.current
 	switch s.kind {
+	case capture:
+		k := &Continuation{slices.Clone(m.stack), m.trace}
+		m.current = tailValues(s.value, []Expr{k}, s.env)
+	case transfer:
+		m.transfer(s)
+	case restore:
+		m.restore(s)
 	case enter:
 		f := s.request.frame
 		f.trace = m.trace
@@ -146,9 +163,9 @@ func (m *Machine) Step() bool {
 			if f.unwind != nil {
 				s.err = f.unwind(s.err)
 			}
-			m.current = finish(nil, s.err)
+			m.current = f.guard.exit(finish(nil, s.err))
 		} else {
-			m.current = f.resume(s.value)
+			m.current = f.guard.exit(f.resume(s.value))
 		}
 	}
 	return m.Done()
@@ -207,6 +224,9 @@ func run(s evalStep) (Expr, error) { return (&Machine{current: s}).Run() }
 func Eval(exp Expr, env *Environment) (Expr, error)             { return run(tailEval(exp, env)) }
 func EvalSequence(exprs []Expr, env *Environment) (Expr, error) { return run(tailSequence(exprs, env)) }
 
+func interrupted(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
 func forceStep(t *Thunk) evalStep {
 	switch t.state {
 	case thunkEvaluating:
@@ -215,15 +235,30 @@ func forceStep(t *Thunk) evalStep {
 		return finish(t.value, t.err)
 	}
 	t.state = thunkEvaluating
-	return push(tailEval(t.exp, t.env), frame{name: "force", strict: true,
+	d := &extent{leave: func() error {
+		if t.state == thunkEvaluating {
+			t.state = thunkPending
+		}
+		return nil
+	}, reenter: func() error {
+		switch t.state {
+		case thunkPending:
+			t.state = thunkEvaluating
+		case thunkEvaluating:
+			return errors.New("cyclic thunk evaluation")
+		}
+		return nil
+	}}
+	return push(tailEval(t.exp, t.env), frame{name: "force", strict: true, guard: d,
 		resume: func(value Expr) evalStep {
+			if t.state != thunkEvaluating {
+				return finish(t.value, t.err)
+			}
 			*t = Thunk{state: thunkEvaluated, value: value}
 			return returned(value)
 		},
 		unwind: func(err error) error {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				t.state = thunkPending
-			} else {
+			if !interrupted(err) && t.state == thunkEvaluating {
 				*t = Thunk{state: thunkFailed, err: err}
 			}
 			return err

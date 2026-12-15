@@ -59,7 +59,7 @@ func primitive(env *Environment, name string, n int, f func([]Expr) (Expr, error
 func registerBase(env *Environment) {
 	primitive(env, "procedure?", 1, func(a []Expr) (Expr, error) {
 		switch a[0].(type) {
-		case Procedure, Action, contextualAction:
+		case *Continuation, Procedure, Action, contextualAction:
 			return truth(true), nil
 		}
 		return truth(false), nil

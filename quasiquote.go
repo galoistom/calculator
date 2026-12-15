@@ -32,7 +32,7 @@ func (w *templateWalker) walk(v Expr, level int) evalStep {
 		} else {
 			child = w.pair(v.(*Pair), level)
 		}
-		return then("template result", child, func(value Expr) evalStep { delete(w.path, v); return returned(value) })
+		return push(child, frame{name: "template result", resume: returned, guard: &extent{leave: func() error { delete(w.path, v); return nil }, reenter: func() error { w.path[v] = true; return nil }}})
 	})
 }
 
