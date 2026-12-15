@@ -976,7 +976,7 @@ func evalLet(exp []Expr, env *Environment) (Expr, error) {
 			return nil, err
 		}
 		recursive.Define(x.content, proc)
-		return apply(proc, values, env)
+		return applyExpressions(proc, values, env)
 	case List:
 		variables, values, err := splitVarVal(x.args)
 		if err != nil {
@@ -1148,98 +1148,11 @@ func evalCond(clauses []Expr, env *Environment) (Expr, error) {
 			if err != nil {
 				return nil, err
 			}
-			return apply(proc, []Expr{asArg(value)}, env)
+			return applyValues(proc, []Expr{value}, env)
 		}
 		return EvalSequence(body, env)
 	}
 	return Symbol{"false"}, nil
-}
-
-func primitiveApply(proc List, args []Expr) (Expr, error) {
-	if p, ok := proc.args[1].(Action); ok {
-		return p.f(args)
-	}
-	return nil, errors.New("malformed primitive procedure")
-}
-
-func apply(proc Expr, args []Expr, env *Environment) (Expr, error) {
-	switch p := proc.(type) {
-	case Action:
-		a, err := listOfArgValues(args, env)
-		if err != nil {
-			return nil, err
-		}
-		return p.f(a)
-	case Procedure:
-		a := listOfDelayedArgs(args, env)
-		vars, vals, err := bindParameters(p.parameters, a)
-		if err != nil {
-			return nil, err
-		}
-		newEnv, err := p.env.Extend(vars, vals)
-		if err != nil {
-			return nil, err
-		}
-		return EvalSequence(p.body, newEnv)
-	case Macro:
-		vars, vals, err := bindParameters(p.para, args)
-		if err != nil {
-			return nil, err
-		}
-		newEnv, err := p.defEnv.Extend(vars, vals)
-		if err != nil {
-			return nil, err
-		}
-		expansion, err := EvalSequence(p.body, newEnv)
-		if err != nil {
-			return nil, fmt.Errorf("expanding %s: %w", p.name, err)
-		}
-		expansion, err = forceValue(expansion)
-		if err != nil {
-			return nil, fmt.Errorf("expanding %s: %w", p.name, err)
-		}
-		return Eval(expansion, env)
-	}
-	return nil, fmt.Errorf("invalid procedure: %s", Print(proc))
-}
-
-func evalApply(exps []Expr, env *Environment) (Expr, error) {
-	procedure, err := actualValue(exps[0], env)
-	if err != nil {
-		return nil, err
-	}
-	return apply(procedure, exps[1:], env)
-}
-
-func delayIt(exps Expr, env *Environment) *Thunk {
-	return &Thunk{exp: exps, env: env}
-}
-
-func listOfDelayedArgs(exps []Expr, env *Environment) []Expr {
-	res := make([]Expr, len(exps))
-	for k, i := range exps {
-		res[k] = delayIt(i, env)
-	}
-	return res
-}
-
-func listOfArgValues(exps []Expr, env *Environment) ([]Expr, error) {
-	res := make([]Expr, len(exps))
-	var err error
-	for k, i := range exps {
-		res[k], err = actualValue(i, env)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return res, nil
-}
-
-func asArg(e Expr) Expr {
-	if t, ok := e.(*Thunk); ok {
-		return t
-	}
-	return &Thunk{state: thunkEvaluated, value: e}
 }
 
 func forceIt(obj *Thunk) (Expr, error) {
@@ -1305,9 +1218,9 @@ func evalListCall(name string, args []Expr, env *Environment) (Expr, error) {
 	for i := range lists[0].args {
 		row := make([]Expr, len(lists))
 		for j, list := range lists {
-			row[j] = asArg(list.args[i])
+			row[j] = list.args[i]
 		}
-		result, err := apply(proc, row, env)
+		result, err := applyValues(proc, row, env)
 		if err != nil {
 			return nil, err
 		}
@@ -1344,7 +1257,7 @@ func evalFilter(args []Expr, env *Environment) (Expr, error) {
 	l := list.args
 	res := []Expr{}
 	for _, k := range l {
-		r, err := apply(proc, []Expr{asArg(k)}, env)
+		r, err := applyValues(proc, []Expr{k}, env)
 		if err != nil {
 			return nil, err
 		}
@@ -1384,7 +1297,7 @@ func evalFold(args []Expr, env *Environment) (Expr, error) {
 		return nil, fmt.Errorf("fold expects a list as its third argument, got %T", plist)
 	}
 	for _, k := range list.args {
-		init, err = apply(proc, []Expr{asArg(init), asArg(k)}, env)
+		init, err = applyValues(proc, []Expr{init, k}, env)
 		if err != nil {
 			return nil, err
 		}
@@ -1394,31 +1307,6 @@ func evalFold(args []Expr, env *Environment) (Expr, error) {
 		}
 	}
 	return init, nil
-}
-
-func evalFuncApply(args []Expr, env *Environment) (Expr, error) {
-	if len(args) < 2 {
-		return nil, fmt.Errorf("wrong number of arguments of apply, need at least 2, get %d", len(args))
-	}
-	proc, err := actualValue(args[0], env)
-	if err != nil {
-		return nil, err
-	}
-	argList, err := actualValue(args[len(args)-1], env)
-	if err != nil {
-		return nil, err
-	}
-	lst, ok := argList.(List)
-	if !ok {
-		return nil, fmt.Errorf("apply expects a list as its last argument, got %T", argList)
-	}
-	callArgs := make([]Expr, 0, len(args)-2+len(lst.args))
-	// The prefix is unevaluated syntax. Only the final list contains values.
-	callArgs = append(callArgs, args[1:len(args)-1]...)
-	for _, e := range lst.args {
-		callArgs = append(callArgs, asArg(e))
-	}
-	return apply(proc, callArgs, env)
 }
 
 func evalQuasi(e Expr, depth int, env *Environment) (Expr, error) {

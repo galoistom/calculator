@@ -745,3 +745,11 @@ func TestEvalLetrec(t *testing.T) {
 	mustError(t, "(letrec ((x)) x)", "letrec")
 	mustError(t, "(letrec ((1 2)) 3)", "letrec")
 }
+
+func TestEvalArgumentKinds(t *testing.T) {
+	mustEval(t, "(define x 42) (apply list x '(x (+ 1 2)))", "(listof 42 'x (listof '+ 1 2))")
+	mustEval(t, "(map (lambda (v) v) '(x (+ 1 2)))", "(listof 'x (listof '+ 1 2))")
+	mustEval(t, "(cond ('x => (lambda (v) v)))", "'x")
+	mustEval(t, "(define n 0) (apply list '( (set! n 1) )) n", "0")
+	mustEval(t, "(defmacro literal (v) (list 'quote v)) (literal (/ 1 0))", "(listof '/ 1 0)")
+}
