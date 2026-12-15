@@ -1959,3 +1959,60 @@ func TestCoreBindingIDs(t *testing.T) {
 		t.Fatalf("origin: %+v", o)
 	}
 }
+
+func TestEvalMatch(t *testing.T) {
+	cases := []struct{ code, want string }{
+		{"(match '(1 2 3 end) [`(1 ,@(list xs ...) end) xs])", "(listof 2 3)"},
+		{"(match '(+ 20 22) [`(+ ,x ,y) (+ x y)] [_ 0])", "42"},
+		{"(match '(define (f x y) (+ x y)) [`(define (,name . ,args) ,@body) (list name args body)])", "(listof 'f (listof 'x 'y) (listof (listof '+ 'x 'y)))"},
+		{"(match '(let ((a 1) (b 2)) (+ a b)) [`(let ((,x ,v) ...) ,body ..1) (list x v body)])", "(listof (listof 'a 'b) (listof 1 2) (listof (listof '+ 'a 'b)))"},
+		{"(match '((a b) () (c)) [(list (list x ...) ...) x])", "(listof (listof 'a 'b) (listof) (listof 'c))"},
+		{"(match '() [(list (list x y) ...) (list x y)])", "(listof (listof) (listof))"},
+		{"(match '(1 2 3 4) [(list x ..2 y __1) (list x y)])", "(listof (listof 1 2 3) (listof 4))"},
+		{"(match '(1 2 end) [(list (? number? x) ___ 'end) x])", "(listof 1 2)"},
+		{"(match '(1 . 2) [(cons x y) (+ x y)])", "3"},
+		{"(match '(1 2 . 3) [(list* x ... tail) (list x tail)])", "(listof (listof 1 2) 3)"},
+		{"(match '(1 2) [(list x x) 0] [(list-rest a b) b])", "(listof 2)"},
+		{"(match '((1) (1)) [(list x x) x])", "(listof 1)"},
+		{"(match '(b 1 2) [(or (list 'a x y) (list 'b y x)) (list x y)])", "(listof 2 1)"},
+		{"(match (vector 1 (tuple 2 3)) [(vector x (tuple y z)) (+ x y z)])", "6"},
+		{"(match #(1 2 3) [`#(1 ,xs ...) xs])", "(listof 2 3)"},
+		{"(match 5 [(app (lambda (x) (values x (+ x 1))) a b) (+ a b)])", "11"},
+		{"(match '(1 2) [(and (? list?) (not '()) (list a b)) #:do [(define n (+ a b))] #:when (> n 0) n])", "3"},
+		{"(match 7 [x (=> next) (+ 1 (next))] [_ 42])", "42"},
+		{"(match 7 [x (=> next) (+ 1 x)] [_ 42])", "8"},
+		{"(let ((x 42)) (match 1 [x #:when #f 0] [_ x]))", "42"},
+		{"(let ((x 42)) (match 42 [(== x) 1] [_ 0]))", "1"},
+		{"(match 42 [(? number? x (? positive?)) x])", "42"},
+		{"(match 'hello ['hello 42] [_ (/ 1 0)])", "42"},
+		{"(let ((if +) (lambda -) (pair? -) (apply -) (list 9)) (match '(+ 41) [`(+ ,x) (+ x 1)] [_ 0]))", "42"},
+		{"(map (match-lambda [(list x y) (+ x y)]) '((1 2) (3 4)))", "(listof 3 7)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.code, func(t *testing.T) {
+			mustEval(t, tc.code, tc.want)
+			mustEval(t, "(eval (core-expand '"+tc.code+"))", tc.want)
+		})
+	}
+}
+
+func TestEvalMatchEffects(t *testing.T) {
+	mustEval(t, "(define n 0) (match (begin (set! n (+ n 1)) 1) [0 0] [_ n])", "1")
+	mustEval(t, "(define n 0) (define (project x) (set! n (+ n 1)) (list x x)) (match 1 [(app project (list a b)) (list a b n)])", "(listof 1 1 1)")
+	mustEval(t, "(match 1 [(cons (? (lambda (x) (/ 1 0))) _) 0] [_ 42])", "42")
+	mustEval(t, "(define xs (list 1)) (set-cdr! xs xs) (match xs [(list x ...) 0] [_ 42])", "42")
+	mustEval(t, "(define n 0) (match 1 [x (=> next) (dynamic-wind (lambda () 0) (lambda () (next)) (lambda () (set! n 42)))] [_ n])", "42")
+	mustEval(t, "(define fn (eval (core-expand '(lambda (x) (match x [0 42] [n (fn (- n 1))]))))) (fn 1000)", "42")
+	for code, msg := range map[string]string{
+		"(match 1 [2 3])":              "no matching clause",
+		"(match 1)":                    "expected clauses",
+		"(match 1 [x])":                "pattern and body",
+		"(match 1 [(or x y) 0])":       "same names",
+		"(match 1 [(list x ... x) 0])": "incompatible repetition",
+		"(match 1 [(bogus x) x])":      "invalid pattern",
+		"(match 1 [x #:when #t])":      "missing clause body",
+		"(match 1 [x (=> x) 1])":       "invalid (=> id)",
+	} {
+		mustError(t, code, msg)
+	}
+}

@@ -23,6 +23,7 @@ func loadLibrary(builtins *Environment) (*Environment, error) {
 		"stdlib/functional.scm",
 		"stdlib/number.scm",
 		"stdlib/control.scm",
+		"stdlib/match.scm",
 		"stdlib/stream.scm",
 	} {
 		data, err := library.ReadFile(path)
@@ -61,6 +62,14 @@ func primitive(env *Environment, name string, n int, f func([]Expr) (Expr, error
 }
 
 func registerBase(env *Environment) {
+	primitive(env, "bracket?", 1, func(a []Expr) (Expr, error) { return truth(isPattern(a[0])), nil })
+	primitive(env, "bracket->list", 1, func(a []Expr) (Expr, error) {
+		p, ok := a[0].(*pattern)
+		if !ok {
+			return nil, fmt.Errorf("bracket->list expects a bracket form")
+		}
+		return makeList(p.names...), nil
+	})
 	primitive(env, "procedure?", 1, func(a []Expr) (Expr, error) {
 		switch a[0].(type) {
 		case *Continuation, Procedure, Action, contextualAction:

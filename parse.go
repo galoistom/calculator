@@ -129,6 +129,17 @@ func (l *Lexer) nextToken() Token {
 	ch := l.input[l.position]
 	switch ch {
 	case '.':
+		if strings.HasPrefix(l.input[l.position:], "..") && l.position+2 < len(l.input) && isDigit(l.input[l.position+2]) {
+			start := l.position
+			l.position += 2
+			for l.position < len(l.input) && isDigit(l.input[l.position]) {
+				l.position++
+			}
+			if !l.delimited() {
+				return Token{Type: INVALID, Value: "expected delimiter after repetition count"}
+			}
+			return Token{Type: IDENT, Value: l.input[start:l.position]}
+		}
 		if strings.HasPrefix(l.input[l.position:], "...") {
 			l.position += 3
 			if !l.delimited() {
@@ -145,6 +156,15 @@ func (l *Lexer) nextToken() Token {
 		}
 		return Token{Type: DOT, Value: "."}
 	case '#':
+		for _, option := range []string{"#:when", "#:do"} {
+			if strings.HasPrefix(l.input[l.position:], option) {
+				l.position += len(option)
+				if !l.delimited() {
+					return Token{Type: INVALID, Value: "expected delimiter after " + option}
+				}
+				return Token{Type: IDENT, Value: option}
+			}
+		}
 		if l.position+1 < len(l.input) && strings.ContainsRune("eEiIbBoOdDxX", rune(l.input[l.position+1])) {
 			return l.getNumber()
 		}
