@@ -36,7 +36,7 @@ func loadLibrary(builtins *Environment) (*Environment, error) {
 		}
 		env.Define(name, value)
 	}
-	if err := registerCore(builtins, env); err != nil {
+	if err := registerCore(builtins, env, types); err != nil {
 		return nil, err
 	}
 	return NewEnvironment(env), nil

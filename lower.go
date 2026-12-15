@@ -13,9 +13,11 @@ type schemeCompiler struct {
 }
 
 type compileContext struct {
-	env    *Environment
-	origin *Origin
-	depth  int
+	env     *Environment
+	origin  *Origin
+	depth   int
+	lets    map[*Pair]bool // Only inference needs the original let generalization points.
+	letForm bool
 }
 
 func (*compileContext) exprNode()     {}
@@ -39,28 +41,40 @@ func newCompiler(standard *Environment) (*schemeCompiler, error) {
 	c.bridge()
 	return c, nil
 }
-func registerCore(builtins, standard *Environment) error {
+func registerCore(builtins, standard, types *Environment) error {
 	c, err := newCompiler(standard)
 	if err != nil {
 		return err
 	}
-	builtins.Define("core-expand", contextualAction{"core-expand", func(args []Expr, caller *Environment) evalStep {
-		if len(args) != 1 {
-			return finish(nil, fmt.Errorf("core-expand expects one argument"))
-		}
-		return await("core-expand", tailEval(args[0], caller), func(code Expr) evalStep {
-			if cyclicCode(code) {
-				return finish(nil, fmt.Errorf("core-expand: cyclic code"))
+	infer, err := types.Lookup("infer-program")
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{"core-expand", "type-infer"} {
+		builtins.Define(name, contextualAction{name, func(args []Expr, caller *Environment) evalStep {
+			if len(args) != 1 {
+				return finish(nil, fmt.Errorf("%s expects one argument", name))
 			}
-			if c.active.env != nil {
-				return compileStep(c.active, code, caller)
-			}
-			return then("bootstrap", c.bootstrap(), func(next Expr) evalStep {
-				c.active = next.(Procedure)
-				return compileStep(c.active, code, caller)
+			return await(name, tailEval(args[0], caller), func(code Expr) evalStep {
+				if cyclicCode(code) {
+					return finish(nil, fmt.Errorf("%s: cyclic code", name))
+				}
+				compile := func() evalStep {
+					if name == "core-expand" {
+						return compileStep(c.active, code, caller)
+					}
+					return inferStep(c.active, infer, code, caller, standard)
+				}
+				if c.active.env != nil {
+					return compile()
+				}
+				return then("bootstrap", c.bootstrap(), func(next Expr) evalStep {
+					c.active = next.(Procedure)
+					return compile()
+				})
 			})
-		})
-	}})
+		}})
+	}
 	builtins.Define("core?", contextualAction{"core?", func(args []Expr, caller *Environment) evalStep {
 		if len(args) != 1 {
 			return finish(nil, fmt.Errorf("core? expects one argument"))
@@ -151,6 +165,11 @@ func (c *schemeCompiler) expand(ctx *compileContext, v Expr, trace expansionTrac
 				origin.Macros = append(slices.Clip(origin.Macros), macro.name)
 				next := *ctx
 				next.origin = origin
+				if ctx.lets != nil && macro.name == "let" && len(args) > 0 {
+					derived, _ := c.derived.Lookup("let")
+					_, namedLet := args[0].(Symbol)
+					next.letForm = !namedLet && macro.rules == derived.(Macro).rules
+				}
 				return push(trace.expand(macro, args, ctx.env, returned), frame{name: "core rewrite", unwind: origin.wrap, resume: func(code Expr) evalStep { return c.expand(&next, code, trace) }})
 			}
 		}
@@ -185,6 +204,7 @@ func (c *schemeCompiler) bridge() {
 		}
 		child := *ctx
 		child.depth++
+		child.letForm = false
 		if p, ok := a[0].(*Pair); ok && p.origin != nil {
 			child.origin = p.origin
 		}
@@ -193,7 +213,10 @@ func (c *schemeCompiler) bridge() {
 	bind("syntax-tag", 1, func(ctx *compileContext, a []Expr) evalStep { return returned(syntaxTag(ctx.env, a[0])) })
 	bind("attach-origin", 1, func(ctx *compileContext, a []Expr) evalStep {
 		if p, ok := a[0].(*Pair); ok && p.origin == nil {
-			return returned(&Pair{car: p.car, cdr: p.cdr, origin: ctx.origin})
+			a[0] = &Pair{car: p.car, cdr: p.cdr, origin: ctx.origin}
+		}
+		if ctx.letForm {
+			ctx.lets[a[0].(*Pair)] = true
 		}
 		return returned(a[0])
 	})

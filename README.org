@@ -1,7 +1,7 @@
 #+title: Calculator
 this is a small project to test out the knowledge in chapter 4 of [[https://mitp-content-server.mit.edu/books/content/sectbyfn/books_pres_0/6515/sicp.zip/full-text/book/book-Z-H-4.html#%_toc_start][SICP]], it is basically a lisp interpreter that implement a sub of [[https://docs.racket-lang.org/r5rs/r5rs-std/r5rs-Z-H-2.html#%_toc_start][r5rs]], but have a few more function realted to the mathmaticall calculation
 
-See the [[file:docs/type-system-roadmap.org][Typed Scheme implementation roadmap (中文)]] for the proposed type inference and checking milestones.
+See the [[file:docs/type-system-roadmap.org][Typed Scheme implementation roadmap (中文)]] for type inference and checking milestones.
 
 * Usage
 #+begin_src bash
@@ -276,7 +276,33 @@ Pass quoted type expressions to =type-normalize= and =type-unify=. Use =write= t
 
 Repeated variable names share a type across both inputs. Each =_= introduces a fresh unknown. Unification requires equal constructors and arities and rejects infinite types such as =A= unified with =(Listof A)=. =Dynamic= does not match arbitrary types.
 
-These procedures operate on type data. Program inference and checking are still planned.
+* Inferring types without annotations
+
+Pass one quoted source expression to =type-infer=. Use =begin= to keep definitions and their uses in the same query. Each query has its own type environment. A query ending in a definition reports the binding's type.
+
+#+begin_src scheme
+(write (type-infer '(define (identity x) x)))
+;; (All (A) (-> A A))
+
+(write (type-infer '(lambda (f g) (lambda (x) (f (g x))))))
+;; (All (A B C) (-> (-> A B) (-> C A) (-> C B)))
+
+(write (type-infer '(let ((id (lambda (x) x))) (id 1) (id "hello"))))
+;; String
+
+(write (type-infer
+  '(begin
+     (define (even n) (if (zero? n) #t (odd (- n 1))))
+     (define (odd n) (if (zero? n) #f (even (- n 1))))
+     even)))
+;; (-> Integer Boolean)
+#+end_src
+
+=All= marks variables that can be chosen independently at each use. Lambda parameters and recursive calls within a dependency group share one type. A binding assigned by =set!=, even inside a closure, or initialized by a call stays monomorphic. Free letters outside =All= represent unsolved monomorphic variables.
+
+Pass source directly so inference can distinguish =let= from a lambda call. Macro expansion can run transformers. Inference never executes the quoted program body or installs its definitions in the caller.
+
+The current subset supports fixed-arity functions, scalar literals, quoted symbols and the empty list. Conditions require Boolean tests and matching branch types. The [[file:stdlib/types/infer.scm][primitive signatures]] cover selected integer, Boolean and string operations. Annotations, numeric promotion and container inference are planned. Ordinary evaluation remains dynamic.
 
 * Core Scheme
 =core-expand= takes one datum and returns executable Scheme data.

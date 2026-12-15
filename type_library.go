@@ -21,5 +21,5 @@ func newTypeLibrary(standard *Environment) (*Environment, error) {
 			})
 		})
 	})
-	return env, loadSources(env, "stdlib/types/base.scm", "stdlib/types/unify.scm")
+	return env, loadSources(env, "stdlib/types/base.scm", "stdlib/types/unify.scm", "stdlib/types/infer.scm")
 }

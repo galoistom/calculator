@@ -2243,3 +2243,66 @@ func TestTypeSubstitution(t *testing.T) {
 		t.Fatalf("lost constraint source: %v", err)
 	}
 }
+
+func TestEvalTypeInference(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for src, want := range map[string]string{
+		`(begin (begin (define (id x) x)) (id 1) (id "x"))`:                                                "String",
+		`(let ((id (lambda (x) x))) (let ((id (lambda (x) x))) (set! id (lambda (x) 1))) (id 1) (id "s"))`: "String",
+		"42": "Integer", "1/2": "Rational", "2.5": "Real", "#t": "Boolean",
+		"'name": "Symbol", "'()": "Null", "#\\a": "Char",
+		"(define (identity x) x)":                                             "(All (X) (-> X X))",
+		"(define (compose f g) (lambda (x) (f (g x))))":                       "(All (X Y Z) (-> (-> X Y) (-> Z X) (-> Z Y)))",
+		`(begin (define (id x) x) (id 1) (id "s"))`:                           "String",
+		`(let ((id (lambda (x) x))) (id "s") (id 1))`:                         "Integer",
+		`(let* ((id (lambda (x) x)) (n (id 1))) (id "s"))`:                    "String",
+		`(let ((if (lambda (x) x))) (if 1))`:                                  "Integer",
+		`(lambda (x) (let ((x "s")) (set! x "t")) x)`:                         "(All (X) (-> X X))",
+		`(lambda (x) (set! x 2) (+ x 1))`:                                     "(-> Integer Integer)",
+		`(letrec ((use (lambda (x) (id 1) (id x))) (id (lambda (y) y))) use)`: "(All (X) (-> X X))",
+		`(begin (define (even n) (if (= n 0) #t (odd (- n 1))))
+		        (define (odd n) (if (zero? n) #f (even (- n 1)))) even)`: "(-> Integer Boolean)",
+		`(letrec ((f (lambda (x) (g x))) (g (lambda (x) (if x (f #f) 1)))) g)`: "(-> Boolean Integer)",
+		`(let loop ((i 3)) (if (zero? i) #t (loop (- i 1))))`:                  "Boolean",
+		`(let ((id ((lambda (f) f) (lambda (x) x)))) id)`:                      "(-> X X)",
+		`(begin (define-syntax with-id (syntax-rules () ((_ x) (let ((id 1)) x))))
+		        (let ((id "s")) (with-id id)))`: "String",
+	} {
+		code := fmt.Sprintf("(equal? (type-infer '%s) (type-normalize '%s))", src, want)
+		v, err := NewMachine(parseExpr(t, code), env).Run()
+		if err != nil || v != Boolean(true) {
+			t.Errorf("%s: expected %s, got %v, %v", src, want, v, err)
+		}
+	}
+	for src, want := range map[string]string{
+		"(lambda (x) (x x))":                                           "occurs check",
+		"(lambda (x) (if x 1 #t))":                                     "type mismatch",
+		"(lambda (x) (set! x 1) (not x))":                              "type mismatch",
+		"(begin (define (f x) (f (lambda () x))) f)":                   "occurs check",
+		`((lambda (id) (id 1) (id "s")) (lambda (x) x))`:               "type mismatch",
+		`(let ((id ((lambda (f) f) (lambda (x) x)))) (id 1) (id "s"))`: "type mismatch",
+		`(lambda (x) (let ((f (lambda (y) (x y)))) (f 1) (f "s")))`:    "type mismatch",
+		`(begin (define (id x) x) (define (write-id) (set! id (lambda (x) x)))
+		        (id 1) (id "s"))`: "type mismatch",
+		`(let ((id (lambda (x) x))) (id 1) (set! id (lambda (x) x)) (id "s"))`: "type mismatch",
+		"(+ 1)": "arity mismatch", "undefined": "unbound type",
+		"(lambda xs xs)": "fixed symbol", "(vector 1)": "missing primitive type",
+	} {
+		_, err := NewMachine(parseExpr(t, "(type-infer '"+src+")"), env).Run()
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: expected %s, got %v", src, want, err)
+		}
+	}
+}
+
+func TestEvalTypeInferenceIsolation(t *testing.T) {
+	mustEval(t, `(define count 0)
+	  (defmacro once () (set! count (+ count 1)) 1)
+	  (type-infer '(begin (define count 0) (set! count (once)) count)) count`, "1")
+	mustEval(t, `(type-infer '(letrec ((loop (lambda () (loop)))) (if #t 1 (loop))))`, "'Integer")
+	mustEval(t, `((lambda (id) (id 1) (id "s")) (lambda (x) x))`, "s")
+	mustError(t, "(type-infer '(define special 1)) special", "unbound")
+}
