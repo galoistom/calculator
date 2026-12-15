@@ -980,3 +980,25 @@ func TestEvalGensym(t *testing.T) {
 	mustEval(t, "(defmacro swap! (a b) (let ((g (gensym))) `(let ((,g ,a)) (begin ,g (set! ,a ,b) (set! ,b ,g))))) (define g 10) (define x 20) (swap! g x) (list g x)", "(listof 20 10)")
 	mustError(t, "(gensym 1)", "gensym")
 }
+
+func TestEvalMacroExpandAll(t *testing.T) {
+	const defs = "(defmacro m (x) `(+ ,x 1)) "
+	for _, tc := range []struct{ name, src, want string }{
+		{"nested", "(m (m 1))", "(listof '+ (listof '+ 1 1) 1)"},
+		{"quote", "'(m 1)", "(listof 'quote (listof 'm 1))"},
+		{"lambda", "(lambda (m . xs) (m xs))", "(listof 'lambda ('m . 'xs) (listof 'm 'xs))"},
+		{"parallel", "(let ((m (m 1))) (m 2))", "(listof 'let (listof (listof 'm (listof '+ 1 1))) (listof 'm 2))"},
+		{"sequential", "(let* ((m 1) (x (m 2))) x)", "(listof 'let* (listof (listof 'm 1) (listof 'x (listof 'm 2))) 'x)"},
+		{"recursive", "(letrec ((m (m 1))) (m 2))", "(listof 'letrec (listof (listof 'm (listof 'm 1))) (listof 'm 2))"},
+		{"named", "(let m ((x (m 1))) (m x))", "(listof 'let 'm (listof (listof 'x (listof '+ 1 1))) (listof 'm 'x))"},
+		{"local definition", "(begin (define (m x) x) (m 2))", "(listof 'begin (listof 'define (listof 'm 'x) 'x) (listof 'm 2))"},
+		{"cond", "(cond (m (m 1)))", "(listof 'cond (listof 'm (listof '+ 1 1)))"},
+		{"quasiquote", "`#((m 1) ,(m 2) `,(m 3))", "(listof 'quasiquote #((listof 'm 1) (listof 'unquote (listof '+ 2 1)) (listof 'quasiquote (listof 'unquote (listof 'm 3)))))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { mustEval(t, defs+"(macroexpand-all '"+tc.src+")", tc.want) })
+	}
+	mustEval(t, defs+"(macroexpand-all '(begin (define m 1) (m 2))) (m 41)", "42")
+	mustError(t, "(defmacro m () '(+ (m) 1)) (macroexpand-all '(m))", "limit")
+	mustError(t, "(define xs (list 1)) (set-car! xs xs) (macroexpand-all xs)", "cyclic")
+	mustError(t, "(macroexpand-all '(let))", "missing body")
+}

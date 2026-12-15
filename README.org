@@ -114,3 +114,46 @@ Conversions allocate a new container and share nested objects.
 
 Use =vector-for-each= for side effects. Like =vector-map=, it accepts
 one or more vectors of equal length.
+
+* Inspecting macros
+Normal evaluation expands macros on demand. A transformer receives raw
+arguments and runs in its definition environment. The resulting code
+runs in the caller's environment. Unused lazy arguments and skipped
+branches stay untouched.
+
+Pass quoted code to inspect a transformation. The transformer itself
+can have side effects. The inspection procedures return syntax without
+executing the generated program.
+
+#+begin_src scheme
+(defmacro inc (x) `(+ ,x 1))
+(defmacro next (x) `(inc ,x))
+(macroexpand-1 '(next 4))        ; (listof 'inc 4)
+(macroexpand '(next 4))          ; (listof '+ 4 1)
+(macroexpand-all '(inc (inc 4))) ; (listof '+ (listof '+ 4 1) 1)
+(eval (macroexpand '(next 4)))   ; 5
+#+end_src
+
+=macroexpand-1= rewrites the outer call once. =macroexpand= repeats
+until the head no longer names a macro. Inspection leaves computed
+operators and delayed bindings unresolved. =macroexpand-all= also
+visits nested code, including skipped branches. It respects quoted
+data, quasiquote depth and local bindings. It does not run definitions
+in the inspected code to discover new macros.
+
+Use =(gensym)= to create a fresh temporary symbol. Its printed name
+(such as =#:g1=) is diagnostic. Insert the same symbol wherever its
+binding is referenced. Other names introduced by =defmacro= remain
+subject to capture.
+
+#+begin_src scheme
+(defmacro twice (expr)
+  (let ((tmp (gensym)))
+    `(let ((,tmp ,expr)) (+ ,tmp ,tmp))))
+(twice (+ 10 11))                ; 42
+#+end_src
+
+Expansion errors show up to eight recent macro names per chain.
+The interpreter limits consecutive rewrites to 1024 and nested
+transformer invocations to 128. Recursive inspection also limits syntax
+depth to 512. These checks do not bound arbitrary user computations.

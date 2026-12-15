@@ -19,7 +19,7 @@ func gensym(args []Expr) (Expr, error) {
 
 func registerExpansion(env *Environment) {
 	env.Define("gensym", Action{"gensym", gensym})
-	for _, name := range []string{"macroexpand-1", "macroexpand"} {
+	for _, name := range []string{"macroexpand-1", "macroexpand", "macroexpand-all"} {
 		env.Define(name, contextualAction{name, func(args []Expr, env *Environment) evalStep {
 			if len(args) != 1 {
 				return finish(nil, fmt.Errorf("%s expects one argument", name))
@@ -27,6 +27,12 @@ func registerExpansion(env *Environment) {
 			code, err := actualValue(args[0], env)
 			if err != nil {
 				return finish(nil, err)
+			}
+			if cyclicCode(code, make(map[*Pair]bool)) {
+				return finish(nil, fmt.Errorf("%s: cyclic code", name))
+			}
+			if name == "macroexpand-all" {
+				return finish(expandTree(code, env, 0))
 			}
 			return finish(expandHead(code, env, name == "macroexpand-1"))
 		}})
