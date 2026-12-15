@@ -18,6 +18,7 @@ func loadLibrary(builtins *Environment) (*Environment, error) {
 		"stdlib/functional.scm",
 		"stdlib/number.scm",
 		"stdlib/control.scm",
+		"stdlib/stream.scm",
 	} {
 		data, err := library.ReadFile(path)
 		if err != nil {

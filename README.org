@@ -312,3 +312,58 @@ invalid source literals raise a reader error.
 Division by zero and non-finite results raise errors. To limit memory
 growth, exact integer powers reject intermediate numerators or
 denominators larger than 16,777,216 bits.
+
+* Promises
+=(delay expression)= captures the expression and its lexical environment.
+Only =force= evaluates a promise. Printing, passing it to a strict
+procedure, or testing it with =promise?= leaves it untouched. The first
+force caches the value or error and releases the delayed expression and
+environment. A nested promise needs a separate force for each layer.
+
+#+begin_src scheme
+(define x 1)
+(define p (delay (+ x 1)))
+(set! x 41)
+(force p)                       ; 42
+(set! x 0)
+(force p)                       ; 42
+(promise? (force (delay p)))    ; #t
+#+end_src
+
+This dialect rejects forcing a non-promise or re-entering a promise
+while it is being evaluated. The latter raises a cyclic promise error.
+
+* Streams
+The embedded =stdlib/stream.scm= uses =null= for =empty-stream=.
+A nonempty stream is a pair with an evaluated head and a promised
+tail. Ordinary =cons= remains strict. Lazy procedure arguments let
+=stream-cons= delay its second argument without a macro.
+
+#+begin_src scheme
+(define squares
+  (stream-map (lambda (n) (* n n)) (integers-from 1)))
+(write (stream-take squares 5))        ; (1 4 9 16 25)
+(stream-ref squares 9)                 ; 100
+(write (stream-take (stream-filter even? squares) 3)) ; (4 16 36)
+
+(define fibs
+  (stream-cons 0
+    (stream-cons 1
+      (stream-map + fibs (stream-cdr fibs)))))
+(write (stream-take fibs 10))          ; (0 1 1 2 3 5 8 13 21 34)
+#+end_src
+
+- Construct a finite stream with =stream= or =list->stream=. Use
+  =(stream-iterate f seed)= for successive applications of a function.
+- =stream?= checks the outer shape without following the tail.
+  =stream-null?= tests for the end. =stream-car= reads the head and
+  =stream-cdr= forces and validates the tail.
+- =stream-take= returns a list of at most the requested length.
+  =stream-drop= returns the remaining stream. =stream-ref= uses
+  zero-based indices. Counts and indices must be exact nonnegative integers.
+- =stream-map= stops at the shortest input. =stream-append= defers
+  later streams until earlier ones end. =stream-filter= searches
+  immediately for its first match, so an infinite input with no match
+  will keep running.
+- Use =stream->list=, =stream-fold= and =stream-for-each= on finite
+  streams. Keeping the head reachable also retains its memoized tails.

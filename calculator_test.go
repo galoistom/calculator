@@ -1272,3 +1272,41 @@ func TestEvalPromiseFailureCached(t *testing.T) {
 		t.Fatalf("expected one attempt, got %v (%v)", n, err)
 	}
 }
+
+func TestEvalStreams(t *testing.T) {
+	for _, tc := range []struct{ name, src, want string }{
+		{"representation", "(define s (stream-cons 1 null)) (list (pair? s) (promise? (cdr s)) (stream? s) (stream? null) (stream? '(1)) (stream-null? (stream-cdr s)))", "(listof #t #t #t #t #f #t)"},
+		{"finite", "(stream->list (list->stream '(a (1 2) #f)))", "(listof 'a (listof 1 2) #f)"},
+		{"short input", "(stream-take (stream 1 2) 5)", "(listof 1 2)"},
+		{"drop", "(stream-take (stream-drop (integers-from 10) 3) 2)", "(listof 13 14)"},
+		{"past end", "(stream-drop (stream 1) 2)", "(listof)"},
+		{"map", "(stream-take (stream-map (lambda (x) (* x x)) (integers-from 1)) 5)", "(listof 1 4 9 16 25)"},
+		{"zip", "(stream->list (stream-map + (stream 1 2) (integers-from 10)))", "(listof 11 13)"},
+		{"filter", "(stream-take (stream-filter even? (integers-from 1)) 4)", "(listof 2 4 6 8)"},
+		{"append", "(stream->list (stream-append (stream 1) empty-stream (stream 2 3)))", "(listof 1 2 3)"},
+		{"iterate", "(stream-ref (stream-iterate (lambda (x) (* 2 x)) 1) 10)", "1024"},
+		{"fold", "(stream-fold + 0 (stream 1 2 3))", "6"},
+		{"for each", "(define n 0) (stream-for-each (lambda (x) (set! n (+ (* n 10) x))) (stream 1 2 3)) n", "123"},
+		{"self reference", "(define ones (stream-cons 1 ones)) (stream-take ones 4)", "(listof 1 1 1 1)"},
+		{"fibonacci", "(define fibs (stream-cons 0 (stream-cons 1 (stream-map + fibs (stream-cdr fibs))))) (stream-take fibs 10)", "(listof 0 1 1 2 3 5 8 13 21 34)"},
+		{"long skip", "(stream-ref (integers-from 0) 10000)", "10000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { mustEval(t, tc.src, tc.want) })
+	}
+}
+
+func TestEvalStreamDemand(t *testing.T) {
+	mustEval(t, "(stream-take (/ 1 0) 0)", "(listof)")
+	mustEval(t, "(stream-take (stream 1 (/ 1 0)) 1)", "(listof 1)")
+	mustEval(t, "(stream-take (stream-append (integers-from 1) (/ 1 0)) 3)", "(listof 1 2 3)")
+	mustEval(t, "(stream->list (stream-map + (stream 1) (stream-cons 2 (/ 1 0))))", "(listof 3)")
+	mustEval(t, "(define n 0) (define s (stream-cons 1 (begin (set! n (+ n 1)) (stream 2)))) (list (stream-car s) n (eq? (stream-cdr s) (stream-cdr s)) n)", "(listof 1 0 #t 1)")
+	mustEval(t, "(define n 0) (define s (stream-map (lambda (x) (set! n (+ n 1)) x) (integers-from 0))) (list n (stream-ref s 4) (stream-ref s 2) n)", "(listof 1 4 2 5)")
+	mustError(t, "(stream-cons (/ 1 0) null)", "zero")
+	mustError(t, "(stream-cdr (stream-cons 1 2))", "tail")
+	mustError(t, "(stream-car null)", "nonempty")
+	mustError(t, "(stream-ref (stream 1) 1)", "bounds")
+	mustError(t, "(stream-take (integers-from 1) -1)", "index")
+	mustError(t, "(stream-drop null 1/2)", "index")
+	mustError(t, "(stream-append '(1 2))", "expects streams")
+}
