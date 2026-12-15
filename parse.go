@@ -129,6 +129,13 @@ func (l *Lexer) nextToken() Token {
 	ch := l.input[l.position]
 	switch ch {
 	case '.':
+		if strings.HasPrefix(l.input[l.position:], "...") {
+			l.position += 3
+			if !l.delimited() {
+				return Token{Type: INVALID, Value: "expected delimiter after ..."}
+			}
+			return Token{Type: IDENT, Value: "..."}
+		}
 		if l.position+1 < len(l.input) && isDigit(l.input[l.position+1]) {
 			return l.getNumber()
 		}
@@ -244,7 +251,7 @@ func (p *Parser) Parse() (Expr, error) {
 			return nil, err
 		}
 		names := [...]string{QUOTE: "quote", QUASIQUOTE: "quasiquote", UNQUOTE: "unquote", SPLICE: "unquote-splicing"}
-		return makeList(Symbol{names[x.Type]}, content), nil
+		return makeList(Symbol{content: names[x.Type]}, content), nil
 	case STRING:
 		p.position++
 		return newString(x.Value), nil

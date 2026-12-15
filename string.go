@@ -39,7 +39,7 @@ func registerStrings(env *Environment) {
 		if len(s.chars) > 0 && s.chars[0] == 0 {
 			return nil, fmt.Errorf("string->symbol: reserved symbol prefix")
 		}
-		return Symbol{s.Print()}, nil
+		return Symbol{content: s.Print()}, nil
 	})
 	strictSteps(env, "list->string", func(args []Expr) evalStep {
 		if len(args) != 1 {
@@ -141,7 +141,7 @@ func (s *String) operation(name string, args []Expr) (Expr, error) {
 		for i := range chars {
 			chars[i] = rune(c)
 		}
-		return Symbol{"ok"}, nil
+		return Symbol{content: "ok"}, nil
 	}
 	i, err := indexValue(name, args[0])
 	if err != nil {
@@ -165,5 +165,5 @@ func (s *String) operation(name string, args []Expr) (Expr, error) {
 		return nil, fmt.Errorf("%s expects a character", name)
 	}
 	chars[i] = rune(c)
-	return Symbol{"ok"}, nil
+	return Symbol{content: "ok"}, nil
 }

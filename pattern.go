@@ -31,10 +31,10 @@ func (p *pattern) validate(seen map[string]bool) error {
 		if sym.content == "_" {
 			continue
 		}
-		if seen[sym.content] {
+		if seen[sym.key()] {
 			return fmt.Errorf("duplicate binding %s", sym.content)
 		}
-		seen[sym.content] = true
+		seen[sym.key()] = true
 	}
 	return nil
 }
@@ -49,7 +49,7 @@ func (p *pattern) match(v Expr) ([]Expr, error) {
 
 func (p *pattern) bind(env *Environment, xs []Expr) {
 	for i, v := range p.names {
-		name := v.(Symbol).content
+		name := v.(Symbol).key()
 		if name != "_" {
 			env.Define(name, xs[i])
 		}
@@ -61,16 +61,18 @@ func (p *pattern) assign(rhs Expr, env *Environment, update bool) evalStep {
 		return finish(nil, err)
 	}
 	scopes := make([]*Environment, len(p.names))
+	keys := make([]string, len(p.names))
 	if update {
 		// Resolve every destination before any RHS side effects.
 		for i, v := range p.names {
-			name := v.(Symbol).content
+			name := v.(Symbol).key()
 			if name == "_" {
 				continue
 			}
-			scope, err := env.resolve(name)
-			if err != nil {
-				return finish(nil, err)
+			scope, key := env.binding(v.(Symbol))
+			keys[i] = key
+			if scope == nil {
+				return finish(nil, fmt.Errorf("unbound variable: %s", Print(v)))
 			}
 			scopes[i] = scope
 		}
@@ -83,13 +85,13 @@ func (p *pattern) assign(rhs Expr, env *Environment, update bool) evalStep {
 		if update {
 			for i, scope := range scopes {
 				if scope != nil {
-					scope.Define(p.names[i].(Symbol).content, xs[i])
+					scope.Define(keys[i], xs[i])
 				}
 			}
 		} else {
 			p.bind(env, xs)
 		}
-		return returned(Symbol{"ok"})
+		return returned(Symbol{content: "ok"})
 	})
 }
 
@@ -110,7 +112,7 @@ func bindBody(env *Environment, names, vals, body []Expr) evalStep {
 				return finish(nil, err)
 			}
 		} else {
-			key := name.(Symbol).content
+			key := name.(Symbol).key()
 			if seen[key] {
 				return finish(nil, fmt.Errorf("duplicate binding %s", key))
 			}
@@ -137,7 +139,7 @@ func bindBody(env *Environment, names, vals, body []Expr) evalStep {
 			if p, ok := name.(*pattern); ok {
 				p.bind(local, matched[i])
 			} else {
-				local.Define(name.(Symbol).content, vals[i])
+				local.Define(name.(Symbol).key(), vals[i])
 			}
 		}
 		return tailSequence(body, local)

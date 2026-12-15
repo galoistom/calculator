@@ -150,7 +150,7 @@ func (m *Machine) Step() bool {
 		m.current = evalExpression(s.value, s.env)
 	case invoke:
 		if macro, ok := s.value.(Macro); ok {
-			m.current = m.trace.expand(macro, s.args, func(code Expr) evalStep { return tailEval(code, s.env) })
+			m.current = m.trace.expand(macro, s.args, s.env, func(code Expr) evalStep { return tailEval(code, s.env) })
 		} else {
 			m.trace = expansionTrace{}
 			m.current = applyExpressions(s.value, s.args, s.env)

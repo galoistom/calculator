@@ -68,7 +68,7 @@ func (env *Environment) Extend(names, values []Expr) (*Environment, error) {
 		if !ok {
 			return nil, fmt.Errorf("binding %d must be a symbol", i+1)
 		}
-		child.Define(sym.content, values[i])
+		child.Define(sym.key(), values[i])
 	}
 	return child, nil
 }

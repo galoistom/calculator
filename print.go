@@ -273,7 +273,7 @@ func registerHashAccess(env *Environment) {
 					return returned(Nil{})
 				}
 				h.hash[key] = args[2]
-				return returned(Symbol{"ok"})
+				return returned(Symbol{content: "ok"})
 			})
 		})
 	}

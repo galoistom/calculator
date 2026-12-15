@@ -1,0 +1,307 @@
+package main
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+)
+
+type syntaxRules struct {
+	literals map[Symbol]bool
+	rules    []syntaxRule
+}
+type syntaxRule struct {
+	pattern, template *ruleNode
+	depths            map[Symbol]int
+}
+
+// Sequence nodes retain their original shape. Repetition belongs to the
+// preceding element. vars lists the captures that determine its length.
+type ruleNode struct {
+	source Expr
+	items  []*ruleNode
+	tail   *ruleNode
+	repeat bool
+	vars   []Symbol
+}
+
+func compileSyntax(name Symbol, rhs Expr, env *Environment) (Macro, error) {
+	xs, err := unpack(rhs)
+	if err != nil || len(xs) < 3 || !named(xs[0], "syntax-rules") {
+		return Macro{}, fmt.Errorf("%s: expected syntax-rules with at least one rule", name.content)
+	}
+	literals, err := unpack(xs[1])
+	if err != nil {
+		return Macro{}, fmt.Errorf("syntax-rules: expected a literal list")
+	}
+	rules := &syntaxRules{literals: make(map[Symbol]bool)}
+	for _, v := range literals {
+		s, ok := v.(Symbol)
+		if !ok || s.content == "..." || rules.literals[s] {
+			return Macro{}, fmt.Errorf("syntax-rules: invalid or duplicate literal")
+		}
+		rules.literals[s] = true
+	}
+	for _, clause := range xs[2:] {
+		pair, err := unpack(clause)
+		if err != nil || len(pair) != 2 {
+			return Macro{}, fmt.Errorf("syntax-rules: expected (pattern template)")
+		}
+		p, ok := pair[0].(*Pair)
+		if !ok {
+			return Macro{}, fmt.Errorf("syntax-rules: expected a pattern starting with a keyword")
+		}
+		if _, ok := p.car.(Symbol); !ok || named(p.car, "...") {
+			return Macro{}, fmt.Errorf("syntax-rules: invalid pattern keyword")
+		}
+		rule := syntaxRule{depths: make(map[Symbol]int)}
+		rule.pattern, err = rule.compile(p.cdr, rules.literals, 0, false)
+		if err == nil {
+			rule.template, err = rule.compile(pair[1], rules.literals, 0, true)
+		}
+		if err != nil {
+			return Macro{}, fmt.Errorf("syntax-rules %s: %w", name.content, err)
+		}
+		rules.rules = append(rules.rules, rule)
+	}
+	return Macro{name: name.content, defEnv: env, rules: rules}, nil
+}
+func named(v Expr, name string) bool { s, ok := v.(Symbol); return ok && s.content == name }
+
+func (r *syntaxRule) compile(v Expr, literals map[Symbol]bool, depth int, template bool) (*ruleNode, error) {
+	n := &ruleNode{source: v}
+	var items []Expr
+	var tail Expr = Nil{}
+	switch x := v.(type) {
+	case Symbol:
+		if x.content == "..." {
+			return nil, fmt.Errorf("misplaced ellipsis")
+		}
+		if !template && !literals[x] && x.content != "_" {
+			if _, exists := r.depths[x]; exists {
+				return nil, fmt.Errorf("duplicate pattern variable %s", x.content)
+			}
+			r.depths[x] = depth
+		}
+		if d, ok := r.depths[x]; ok {
+			if d > depth {
+				return nil, fmt.Errorf("missing ellipsis for %s", x.content)
+			}
+			n.vars = []Symbol{x}
+		}
+		return n, nil
+	case *Pair:
+		size, end, err := spine(x)
+		if err != nil {
+			return nil, err
+		}
+		items, tail = snapshot(x, size), end
+	case *Vector:
+		items = x.elements
+	case *pattern:
+		items = x.names
+	default:
+		return n, nil
+	}
+	for i := 0; i < len(items); i++ {
+		repeat := i+1 < len(items) && named(items[i+1], "...")
+		level := depth
+		if repeat {
+			level++
+			if !template && (i+2 != len(items) || tail != (Nil{})) {
+				return nil, fmt.Errorf("pattern ellipsis must be final")
+			}
+		}
+		child, err := r.compile(items[i], literals, level, template)
+		if err != nil {
+			return nil, err
+		}
+		if repeat {
+			child.repeat = true
+			if template && !slices.ContainsFunc(child.vars, func(s Symbol) bool { return r.depths[s] > depth }) {
+				return nil, fmt.Errorf("ellipsis needs a repeated pattern variable")
+			}
+			i++
+		}
+		n.items = append(n.items, child)
+		n.vars = append(n.vars, child.vars...)
+	}
+	if tail != (Nil{}) {
+		child, err := r.compile(tail, literals, depth, template)
+		if err != nil {
+			return nil, err
+		}
+		n.tail = child
+		n.vars = append(n.vars, child.vars...)
+	}
+	return n, nil
+}
+
+// Each repetition adds one index. Record lengths separately so an empty
+// row in a nested pattern still drives its surrounding template.
+type captureKey struct {
+	name Symbol
+	path string
+}
+type ruleMatch struct {
+	rule     syntaxRule
+	def, use *Environment
+	values   map[captureKey]Expr
+	counts   map[captureKey]int
+	marks    map[*syntaxMark]*syntaxMark
+}
+
+func (r *syntaxRules) rewrite(input Expr, def, use *Environment) (Expr, error) {
+	for _, rule := range r.rules {
+		m := ruleMatch{rule, def, use, make(map[captureKey]Expr), make(map[captureKey]int), make(map[*syntaxMark]*syntaxMark)}
+		if m.match(rule.pattern, input, "") {
+			return m.emit(rule.template, []string{""})
+		}
+	}
+	return nil, fmt.Errorf("no matching syntax-rules pattern")
+}
+func indexPath(path string, i int) string { return path + "/" + strconv.Itoa(i) }
+
+func (m *ruleMatch) match(n *ruleNode, v Expr, path string) bool {
+	var items []Expr
+	switch p := n.source.(type) {
+	case Symbol:
+		if _, ok := m.rule.depths[p]; ok {
+			m.values[captureKey{p, path}] = v
+			return true
+		}
+		if p.content == "_" {
+			return true
+		}
+		id, ok := v.(Symbol)
+		if !ok {
+			return false
+		}
+		a, x := m.def.binding(p)
+		b, y := m.use.binding(id)
+		return a == b && x == y
+	case *Pair:
+		// Walk the actual spine directly so a dotted tail captures the
+		// original remainder, including the empty list.
+		for _, child := range n.items {
+			if child.repeat {
+				xs, err := unpack(v)
+				return err == nil && m.repeat(child, xs, path)
+			}
+			pair, ok := v.(*Pair)
+			if !ok || !m.match(child, pair.car, path) {
+				return false
+			}
+			v = pair.cdr
+		}
+		if n.tail != nil {
+			return m.match(n.tail, v, path)
+		}
+		return v == (Nil{})
+	case *Vector:
+		x, ok := v.(*Vector)
+		if !ok {
+			return false
+		}
+		items = x.elements
+	case *pattern:
+		x, ok := v.(*pattern)
+		if !ok {
+			return false
+		}
+		items = x.names
+	case *String:
+		x, ok := v.(*String)
+		return ok && slices.Equal(p.chars, x.chars)
+	default:
+		return sameObject(n.source, v)
+	}
+	for i, child := range n.items {
+		if child.repeat {
+			return m.repeat(child, items[i:], path)
+		}
+		if i >= len(items) || !m.match(child, items[i], path) {
+			return false
+		}
+	}
+	return len(items) == len(n.items)
+}
+
+func (m *ruleMatch) repeat(n *ruleNode, xs []Expr, path string) bool {
+	for _, s := range n.vars {
+		m.counts[captureKey{s, path}] = len(xs)
+	}
+	for i, x := range xs {
+		if !m.match(n, x, indexPath(path, i)) {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *ruleMatch) emit(n *ruleNode, paths []string) (Expr, error) {
+	depth := len(paths) - 1
+	path := paths[depth]
+	switch s := n.source.(type) {
+	case Symbol:
+		if d, ok := m.rule.depths[s]; ok {
+			return m.values[captureKey{s, paths[d]}], nil
+		}
+		if s.content == "&rest" || s.content == "_" {
+			return s, nil
+		}
+		mark := m.marks[s.mark]
+		if mark == nil {
+			mark = &syntaxMark{fmt.Sprintf("\x00s%d:", nextSymbol.Add(1)), m.def, s.mark}
+			m.marks[s.mark] = mark
+		}
+		s.mark = mark
+		return s, nil
+	case *Pair, *Vector, *pattern:
+	default:
+		return n.source, nil
+	}
+	var out []Expr
+	for _, child := range n.items {
+		count := 1
+		if child.repeat {
+			count = -1
+			for _, s := range child.vars {
+				if m.rule.depths[s] <= depth {
+					continue
+				}
+				length := m.counts[captureKey{s, path}]
+				if count >= 0 && count != length {
+					return nil, fmt.Errorf("inconsistent ellipsis lengths")
+				}
+				count = length
+			}
+		}
+		for i := 0; i < count; i++ {
+			sub := paths
+			if child.repeat {
+				sub = append(paths, indexPath(path, i))
+			}
+			v, err := m.emit(child, sub)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, v)
+		}
+	}
+	switch n.source.(type) {
+	case *Vector:
+		return &Vector{out}, nil
+	case *pattern:
+		return &pattern{out}, nil
+	}
+	var tail Expr = Nil{}
+	if n.tail != nil {
+		v, err := m.emit(n.tail, paths)
+		if err != nil {
+			return nil, err
+		}
+		tail = v
+	}
+	return prepend(out, tail), nil
+}

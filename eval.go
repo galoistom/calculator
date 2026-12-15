@@ -8,7 +8,7 @@ import (
 )
 
 var keywords = map[string]bool{
-	"let-values": true, "define-values": true, "delay": true, "quote": true, "quasiquote": true, "unquote": true, "unquote-splicing": true,
+	"let-values": true, "define-values": true, "define-syntax": true, "let-syntax": true, "letrec-syntax": true, "syntax-rules": true, "delay": true, "quote": true, "quasiquote": true, "unquote": true, "unquote-splicing": true,
 	"set!": true, "define": true, "let": true, "let*": true, "letrec": true, "if": true, "and": true, "or": true,
 	"lambda": true, "begin": true, "defmacro": true, "cond": true,
 }
@@ -20,7 +20,7 @@ func isKeyword(name Symbol) bool {
 func validateParameters(params []Expr) error {
 	for i, param := range params {
 		if p, ok := param.(*pattern); ok {
-			if i > 0 && params[i-1] == (Symbol{"&rest"}) {
+			if i > 0 && params[i-1] == (Symbol{content: "&rest"}) {
 				return errors.New("rest parameter must be a symbol")
 			}
 			if err := p.validate(make(map[string]bool)); err != nil {
@@ -41,7 +41,7 @@ func validateParameters(params []Expr) error {
 
 func bindParameters(parameters, args []Expr) ([]Expr, []Expr, error) {
 	n := len(parameters)
-	rest := n >= 2 && parameters[n-2] == (Symbol{"&rest"})
+	rest := n >= 2 && parameters[n-2] == (Symbol{content: "&rest"})
 	if rest {
 		n -= 2
 	}
@@ -172,6 +172,9 @@ func sameObject(a, b Expr) bool {
 		return ok && x.env == y.env && len(x.body) > 0 && len(y.body) > 0 && &x.body[0] == &y.body[0]
 	case Macro:
 		y, ok := b.(Macro)
+		if x.rules != nil {
+			return ok && x.rules == y.rules
+		}
 		return ok && x.defEnv == y.defEnv && len(x.body) > 0 && len(y.body) > 0 && &x.body[0] == &y.body[0]
 	default:
 		return a == b
@@ -234,11 +237,11 @@ func evalAssignment(exp []Expr, env *Environment) evalStep {
 		return finish(nil, errors.New("set! requires a variable name"))
 	}
 	// Resolve before evaluating the RHS, which may introduce a binding.
-	scope, err := env.resolve(target.content)
-	if err != nil {
-		return finish(nil, err)
+	scope, key := env.binding(target)
+	if scope == nil {
+		return finish(nil, fmt.Errorf("unbound variable: %s", target.Print()))
 	}
-	return await("set!", tailEval(exp[1], env), func(v Expr) evalStep { return finish(Symbol{"ok"}, scope.Set(target.content, v)) })
+	return await("set!", tailEval(exp[1], env), func(v Expr) evalStep { return finish(Symbol{content: "ok"}, scope.Set(key, v)) })
 }
 
 func definitionVariable(exp []Expr) (Symbol, error) {
@@ -261,7 +264,7 @@ func definitionVariable(exp []Expr) (Symbol, error) {
 
 func definitionValue(exp []Expr) Expr {
 	if x, ok := exp[0].(*Pair); ok {
-		return &Pair{Symbol{"lambda"}, &Pair{x.cdr, makeList(exp[1:]...)}}
+		return &Pair{Symbol{content: "lambda"}, &Pair{x.cdr, makeList(exp[1:]...)}}
 	}
 	return exp[1]
 }
@@ -285,8 +288,8 @@ func evalDefinition(exp []Expr, env *Environment) evalStep {
 	}
 	// Definitions preserve delayed results until the binding is demanded.
 	return push(tailEval(definitionValue(exp), env), frame{name: "define", resume: func(v Expr) evalStep {
-		env.Define(name.content, v)
-		return returned(Symbol{"ok"})
+		env.Define(name.key(), v)
+		return returned(Symbol{content: "ok"})
 	}})
 }
 
@@ -345,10 +348,10 @@ func evalLetrec(args []Expr, env *Environment) evalStep {
 		if err != nil {
 			return finish(nil, fmt.Errorf("letrec: %w", err))
 		}
-		if local.hasLocal(name.content) {
+		if local.hasLocal(name.key()) {
 			return finish(nil, fmt.Errorf("letrec: duplicate binding %s", name.content))
 		}
-		local.Define(name.content, delayIt(value, local))
+		local.Define(name.key(), delayIt(value, local))
 	}
 	return tailSequence(args[1:], local)
 }
@@ -382,7 +385,7 @@ func evalLet(exp []Expr, env *Environment) evalStep {
 	}
 	proc := Procedure{exp[1:], variables, scope}
 	// Only the body sees the recursive name. Initial arguments capture the caller.
-	scope.Define(name.content, proc)
+	scope.Define(name.key(), proc)
 	return tailCall(proc, values, env)
 }
 
@@ -401,7 +404,7 @@ func evalLetStar(exps []Expr, env *Environment) evalStep {
 			return finish(nil, fmt.Errorf("let*: %w", err))
 		}
 		next := NewEnvironment(local)
-		next.Define(name.content, delayIt(value, local))
+		next.Define(name.key(), delayIt(value, local))
 		local = next
 	}
 	return tailSequence(exps[1:], local)
@@ -447,7 +450,7 @@ func parameters(v Expr) ([]Expr, error) {
 		if _, ok := end.(Symbol); !ok {
 			return nil, errors.New("expected a symbol as rest parameter")
 		}
-		params = append(params, Symbol{"&rest"}, end)
+		params = append(params, Symbol{content: "&rest"}, end)
 	}
 	return params, validateParameters(params)
 }
@@ -480,10 +483,10 @@ func evalCond(clauses []Expr, env *Environment) evalStep {
 			return finish(nil, errors.New("cond: expected a non-empty clause"))
 		}
 		test, body := list[0], list[1:]
-		if test == (Symbol{"else"}) && (i != len(clauses)-1 || len(body) == 0) {
+		if named(test, "else") && (i != len(clauses)-1 || len(body) == 0) {
 			return finish(nil, errors.New("cond: else must be last and have a body"))
 		}
-		if len(body) > 0 && body[0] == (Symbol{"=>"}) && len(body) != 2 {
+		if len(body) > 0 && named(body[0], "=>") && len(body) != 2 {
 			return finish(nil, errors.New("cond: => requires one recipient"))
 		}
 	}
@@ -495,7 +498,7 @@ func nextClause(clauses [][]Expr, env *Environment) evalStep {
 		return returned(Boolean(false))
 	}
 	test, body := clauses[0][0], clauses[0][1:]
-	if test == (Symbol{"else"}) {
+	if named(test, "else") {
 		return tailSequence(body, env)
 	}
 	return await("cond", tailEval(test, env), func(v Expr) evalStep {
@@ -505,7 +508,7 @@ func nextClause(clauses [][]Expr, env *Environment) evalStep {
 		if len(body) == 0 {
 			return returned(v)
 		}
-		if body[0] == (Symbol{"=>"}) {
+		if named(body[0], "=>") {
 			return await("cond =>", tailEval(body[1], env), func(proc Expr) evalStep { return tailValues(proc, []Expr{v}, env) })
 		}
 		return tailSequence(body, env)
@@ -534,8 +537,8 @@ func evalDefMacro(args []Expr, env *Environment) (Expr, error) {
 			return nil, errors.New("defmacro: parameters must be symbols")
 		}
 	}
-	macro := Macro{name.content, params, args[2:], env}
-	env.Define(name.content, macro)
+	macro := Macro{name: name.content, para: params, body: args[2:], defEnv: env}
+	env.Define(name.key(), macro)
 	return macro, nil
 }
 
@@ -547,7 +550,7 @@ func evalExpression(exp Expr, env *Environment) evalStep {
 	case *Tuple, *Continuation, *Port, eofObject, *Environment, Boolean, Character, *Promise, *Vector, *Thunk, Number, *String, Action, contextualAction, Procedure, Macro:
 		return finish(x, nil)
 	case Symbol:
-		if v, err := env.Lookup(x.content); err == nil {
+		if v, err := env.lookupSymbol(x); err == nil {
 			return finish(v, nil)
 		}
 		if isKeyword(x) {
@@ -563,7 +566,7 @@ func evalExpression(exp Expr, env *Environment) evalStep {
 		}
 		// Only unshadowed syntax bypasses normal procedure application.
 		if head, ok := items[0].(Symbol); ok && isKeyword(head) {
-			if _, err := env.Lookup(head.content); err != nil {
+			if _, err := env.lookupSymbol(head); err != nil {
 				return evalSpecialForm(head.content, items[1:], env)
 			}
 		}
@@ -582,6 +585,8 @@ func evalSpecialForm(name string, args []Expr, env *Environment) evalStep {
 		}
 	}
 	switch name {
+	case "define-syntax", "let-syntax", "letrec-syntax", "syntax-rules":
+		return evalSyntax(name, args, env)
 	case "delay":
 		if len(args) != 1 {
 			return finish(nil, errors.New("delay expects one expression"))
@@ -591,7 +596,7 @@ func evalSpecialForm(name string, args []Expr, env *Environment) evalStep {
 		if len(args) != 1 {
 			return finish(nil, errors.New("quote expects one argument"))
 		}
-		return finish(args[0], nil)
+		return returned(syntaxDatum(args[0]))
 	case "quasiquote":
 		if len(args) != 1 {
 			return finish(nil, errors.New("quasiquote expects one argument"))

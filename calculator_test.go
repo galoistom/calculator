@@ -631,11 +631,11 @@ func TestLazyFailureCached(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if _, err := actualValue(Symbol{"x"}, env); err == nil || !strings.Contains(err.Error(), "division by zero") {
+		if _, err := actualValue(Symbol{content: "x"}, env); err == nil || !strings.Contains(err.Error(), "division by zero") {
 			t.Fatalf("forcing x: %v", err)
 		}
 	}
-	n, err := actualValue(Symbol{"n"}, env)
+	n, err := actualValue(Symbol{content: "n"}, env)
 	if err != nil || Print(n) != "1" {
 		t.Fatalf("n = %v, %v; want 1", n, err)
 	}
@@ -708,17 +708,17 @@ func TestEnvironmentBindings(t *testing.T) {
 	if v, err := child.Lookup("x"); err != nil || v != nil {
 		t.Fatalf("null binding: %v, %v", v, err)
 	}
-	if err := child.Set("x", Symbol{"updated"}); err != nil {
+	if err := child.Set("x", Symbol{content: "updated"}); err != nil {
 		t.Fatal(err)
 	}
-	child.Define("x", Symbol{"local"})
-	if v, err := root.Lookup("x"); err != nil || v != (Symbol{"updated"}) {
+	child.Define("x", Symbol{content: "local"})
+	if v, err := root.Lookup("x"); err != nil || v != (Symbol{content: "updated"}) {
 		t.Fatalf("parent binding: %v, %v", v, err)
 	}
 	if err := child.Set("missing", nil); err == nil {
 		t.Fatal("set created an unbound name")
 	}
-	if _, err := child.Extend([]Expr{Symbol{"a"}}, nil); err == nil {
+	if _, err := child.Extend([]Expr{Symbol{content: "a"}}, nil); err == nil {
 		t.Fatal("accepted missing value")
 	}
 	if _, err := child.Extend([]Expr{integer(1)}, []Expr{nil}); err == nil {
@@ -1272,7 +1272,7 @@ func TestEvalPromiseFailureCached(t *testing.T) {
 			t.Fatalf("force: %v", err)
 		}
 	}
-	if n, err := actualValue(Symbol{"n"}, env); err != nil || Print(n) != "1" {
+	if n, err := actualValue(Symbol{content: "n"}, env); err != nil || Print(n) != "1" {
 		t.Fatalf("expected one attempt, got %v (%v)", n, err)
 	}
 }
@@ -1588,7 +1588,7 @@ func TestMachineDeepGeneratedCode(t *testing.T) {
 	var code Expr = integer(0)
 	const depth = 20000
 	for range depth {
-		code = makeList(Symbol{"+"}, integer(1), code)
+		code = makeList(Symbol{content: "+"}, integer(1), code)
 	}
 	env.Define("code", code)
 	v, err := NewMachine(parseExpr(t, "(eval code)"), env).Run()
@@ -1606,7 +1606,7 @@ func TestMachineSequenceInspection(t *testing.T) {
 	seen := false
 	for !m.Done() {
 		op, v, scope := m.Current()
-		if op == "evaluate" && v == (Symbol{"x"}) && scope == env {
+		if op == "evaluate" && v == (Symbol{content: "x"}) && scope == env {
 			seen = true
 		}
 		m.Step()
@@ -1776,5 +1776,68 @@ func TestEvalDeepContinuation(t *testing.T) {
 		if err != nil || Print(v) != fmt.Sprint(10000+i) {
 			t.Fatalf("resume %d: %v %v", i, v, err)
 		}
+	}
+}
+
+func TestEvalSyntaxHygiene(t *testing.T) {
+	const inc = "(define-syntax inc (syntax-rules () ((_ x) (+ x 1)))) "
+	for code, want := range map[string]string{
+		inc + "(let ((+ -)) (inc 10))":                                                              "11",
+		inc + "(let ((+ -)) (eval (macroexpand '(inc 10))))":                                        "11",
+		inc + "(macroexpand-all '(inc (inc 1)))":                                                    "(listof '+ (listof '+ 1 1) 1)",
+		inc + "(defmacro next (x) `(inc ,x)) (next 41)":                                             "42",
+		"(defmacro add1 (x) `(+ 1 ,x)) (define-syntax m (syntax-rules () ((_ x) (add1 x)))) (m 41)": "42",
+		`(define-syntax swap! (syntax-rules ()
+ ((_ a b) (let ((tmp a)) (begin tmp (set! a b) (set! b tmp))))))
+ (define tmp 1) (define y 2) (swap! tmp y) (list tmp y)`: "(listof 2 1)",
+		`(define-syntax protect (syntax-rules () ((_ body) (let ((tmp 1)) (+ body tmp)))))
+ (let ((tmp 40) (let 99) (+ -)) (protect (protect tmp)))`: "42",
+		`(define-syntax choose (syntax-rules () ((_ x y) (if x y 0))))
+ (let ((if +)) (choose #t 42))`: "42",
+		`(define x 0) (define-syntax bump (syntax-rules () ((_) (set! x (+ x 1)))))
+ (let ((x 100)) (bump)) x`: "1",
+		`(define-syntax f (syntax-rules () ((_ arg) ((lambda (x) (+ x arg)) 2))))
+ (let ((x 40)) (f x))`: "42",
+		`(define-syntax fst (syntax-rules () ((_ expr) (let (([a _] expr)) a))))
+ (fst (values 42 1))`: "42",
+		`(define-syntax label (syntax-rules () ((_ x) '(tag x)))) (equal? (label tea) '(tag tea))`: "#t",
+		`(define-syntax check (syntax-rules (tag) ((_ tag) 1) ((_ x) 2)))
+ (list (check tag) (let ((tag 0)) (check tag)))`: "(listof 1 2)",
+		`(define tag 1) (define-syntax check (syntax-rules (tag) ((_ tag) 1) ((_ x) 2)))
+ (list (check tag) (let ((tag 1)) (check tag)))`: "(listof 1 2)",
+		`(define-syntax get (syntax-rules () ((_) 1)))
+ (let-syntax ((get (syntax-rules () ((_) 2))) (call (syntax-rules () ((_) (get))))) (call))`: "1",
+		`(letrec-syntax ((even (syntax-rules () ((_) #t) ((_ a b ...) (odd b ...))))
+ (odd (syntax-rules () ((_) #f) ((_ a b ...) (even b ...))))) (even a b c d))`: "#t",
+		`(let ((x 42)) (let-syntax ((get (syntax-rules () ((_) x)))) (let ((x 9)) (get))))`: "42",
+	} {
+		mustEval(t, code, want)
+	}
+}
+
+func TestEvalSyntaxRepetition(t *testing.T) {
+	for code, want := range map[string]string{
+		"(define-syntax all (syntax-rules () ((_ x ...) (list x ...)))) (all)":                                                                           "(listof)",
+		"(define-syntax all (syntax-rules () ((_ x ...) (list x ...)))) (all 1 2 3)":                                                                     "(listof 1 2 3)",
+		"(define-syntax rows (syntax-rules () ((_ ((x ...) ...)) (list (list x ...) ...)))) (rows ((1 2) () (3)))":                                       "(listof (listof 1 2) (listof) (listof 3))",
+		"(define-syntax zip (syntax-rules () ((_ (x ...) (y ...)) (list (+ x y) ...)))) (zip (1 2) (3 4))":                                               "(listof 4 6)",
+		"(define-syntax v (syntax-rules () ((_ #(x ...)) #(0 x ...)))) (v #(1 2))":                                                                       "#(0 1 2)",
+		"(define-syntax rest (syntax-rules () ((_ (a . b)) 'b))) (rest (1 . 42))":                                                                        "42",
+		"(define-syntax pick (syntax-rules () ((_ 1) 7) ((_ \"abc\") 8) ((_ _) 9))) (list (pick 1) (pick \"abc\") (pick 2))":                             "(listof 7 8 9)",
+		"(define-syntax mylet (syntax-rules () ((_ ((name val) ...) body ...) ((lambda (name ...) body ...) val ...)))) (mylet ((x 10) (y 32)) (+ x y))": "42",
+	} {
+		mustEval(t, code, want)
+	}
+	for code, msg := range map[string]string{
+		"(define-syntax a (syntax-rules () ((_ x x) x)))":                                             "duplicate pattern",
+		"(define-syntax a (syntax-rules () ((_ x ...) x)))":                                           "missing ellipsis",
+		"(define-syntax a (syntax-rules () ((_ x) (list x ...))))":                                    "repeated pattern",
+		"(define-syntax a (syntax-rules () ((_ x ... y) x)))":                                         "final",
+		"(define-syntax a (syntax-rules () ((_ x) x))) (a)":                                           "no matching",
+		"(define-syntax a (syntax-rules () ((_) (a)))) (a)":                                           "expansion limit",
+		"(define-syntax zip (syntax-rules () ((_ (x ...) (y ...)) (list (+ x y) ...)))) (zip (1) ())": "inconsistent",
+		"(let-syntax ((f (syntax-rules () ((_) 42)))) (f)) (f)":                                       "unbound",
+	} {
+		mustError(t, code, msg)
 	}
 }

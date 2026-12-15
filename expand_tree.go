@@ -26,7 +26,7 @@ func expandForm(code Expr, env *Environment, depth int) evalStep {
 	}
 	head, _ := items[0].(Symbol)
 	name := head.content
-	if _, err := env.Lookup(name); err == nil {
+	if _, err := env.lookupSymbol(head); err == nil {
 		name = ""
 	}
 	if name == "define-values" || name == "let-values" {
@@ -35,13 +35,22 @@ func expandForm(code Expr, env *Environment, depth int) evalStep {
 			return finish(nil, err)
 		}
 		name = simple
-		items = append([]Expr{Symbol{name}}, args...)
+		items = append([]Expr{Symbol{content: name}}, args...)
 	}
 	start := 0
 	sequence := false
 	switch name {
-	case "quote":
+	case "define-syntax", "syntax-rules", "quote":
 		return returned(code)
+	case "let-syntax", "letrec-syntax":
+		if len(items) < 3 {
+			return finish(nil, fmt.Errorf("%s: missing body", name))
+		}
+		local, err := syntaxScope(name, items[1], env)
+		if err != nil {
+			return finish(nil, err)
+		}
+		return expandItems(items, 2, local, depth, true)
 	case "quasiquote":
 		if len(items) != 2 {
 			return finish(nil, fmt.Errorf("quasiquote expects one argument"))
@@ -179,24 +188,24 @@ func expandBindings(items []Expr, env *Environment, depth int) evalStep {
 func mask(env *Environment, v Expr) {
 	if p, ok := v.(*pattern); ok {
 		for _, n := range p.names {
-			if n != (Symbol{"_"}) {
+			if n != (Symbol{content: "_"}) {
 				if sym, ok := n.(Symbol); ok {
-					env.Define(sym.content, nil)
+					env.Define(sym.key(), nil)
 				}
 			}
 		}
 	}
 	if sym, ok := v.(Symbol); ok {
-		env.Define(sym.content, nil)
+		env.Define(sym.key(), nil)
 	}
 }
 
 func maskDefinition(env *Environment, code Expr) {
 	p, ok := code.(*Pair)
-	if !ok || p.car != (Symbol{"define"}) && p.car != (Symbol{"defmacro"}) {
+	if !ok || p.car != (Symbol{content: "define"}) && p.car != (Symbol{content: "defmacro"}) {
 		return
 	}
-	if _, err := env.Lookup(p.car.(Symbol).content); err == nil {
+	if _, err := env.lookupSymbol(p.car.(Symbol)); err == nil {
 		return
 	}
 	if args, ok := p.cdr.(*Pair); ok {

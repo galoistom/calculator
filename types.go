@@ -33,6 +33,7 @@ func truth(b bool) Boolean { return Boolean(b) }
 
 type Symbol struct {
 	content string
+	mark    *syntaxMark
 }
 
 func (Symbol) exprNode() {}
@@ -97,6 +98,7 @@ func (t *Thunk) Print() string {
 }
 
 type Macro struct {
+	rules  *syntaxRules
 	name   string
 	para   []Expr
 	body   []Expr

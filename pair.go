@@ -107,7 +107,7 @@ func pairOp(name string, args []Expr) (Expr, error) {
 		} else {
 			p.cdr = args[1]
 		}
-		return Symbol{"ok"}, nil
+		return Symbol{content: "ok"}, nil
 	}
 	n, err := listLength(args[0])
 	if name == "list?" {

@@ -114,7 +114,7 @@ func vectorOp(name string, args []Expr) (Expr, error) {
 	}
 	if name == "vector-set!" {
 		v.elements[i] = args[2]
-		return Symbol{"ok"}, nil
+		return Symbol{content: "ok"}, nil
 	}
 	return v.elements[i], nil
 }

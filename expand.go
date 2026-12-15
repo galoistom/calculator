@@ -14,7 +14,7 @@ func gensym(args []Expr) (Expr, error) {
 	if len(args) != 0 {
 		return nil, fmt.Errorf("gensym expects no arguments")
 	}
-	return Symbol{fmt.Sprintf("\x00g%d", nextSymbol.Add(1))}, nil
+	return Symbol{content: fmt.Sprintf("\x00g%d", nextSymbol.Add(1))}, nil
 }
 
 func registerExpansion(env *Environment) {
@@ -45,7 +45,7 @@ type expansionTrace struct {
 	names []string
 }
 
-func (t *expansionTrace) expand(m Macro, args []Expr, next continuation) evalStep {
+func (t *expansionTrace) expand(m Macro, args []Expr, use *Environment, next continuation) evalStep {
 	t.steps++
 	if len(t.names) == 8 {
 		t.names = t.names[1:]
@@ -54,6 +54,13 @@ func (t *expansionTrace) expand(m Macro, args []Expr, next continuation) evalSte
 	chain := strings.Join(t.names, " -> ")
 	if t.steps > expansionLimit || *m.defEnv.expansionDepth >= 128 {
 		return finish(nil, fmt.Errorf("macro expansion limit exceeded (%s)", chain))
+	}
+	if m.rules != nil {
+		code, err := m.rules.rewrite(makeList(args...), m.defEnv, use)
+		if err != nil {
+			return finish(nil, fmt.Errorf("expanding %s: %w", chain, err))
+		}
+		return then("syntax "+m.name, returned(code), next)
 	}
 	vars, vals, err := bindParameters(m.para, args)
 	if err != nil {
@@ -87,7 +94,7 @@ func expandHead(code Expr, env *Environment, once bool) evalStep {
 		}
 		head := p.car
 		if sym, ok := head.(Symbol); ok {
-			head, _ = env.Lookup(sym.content)
+			head, _ = env.lookupSymbol(sym)
 		}
 		m, ok := head.(Macro)
 		if !ok {
@@ -98,9 +105,9 @@ func expandHead(code Expr, env *Environment, once bool) evalStep {
 			return finish(nil, fmt.Errorf("expanding %s: %w", m.name, err))
 		}
 		if once {
-			return trace.expand(m, args, returned)
+			return trace.expand(m, args, env, returned)
 		}
-		return trace.expand(m, args, func(v Expr) evalStep { return visit(v, trace) })
+		return trace.expand(m, args, env, func(v Expr) evalStep { return visit(v, trace) })
 	}
 	return visit(code, expansionTrace{})
 }

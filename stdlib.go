@@ -80,7 +80,7 @@ func registerBase(env *Environment) {
 		for i := range v.elements {
 			v.elements[i] = a[1]
 		}
-		return Symbol{"ok"}, nil
+		return Symbol{content: "ok"}, nil
 	})
 }
 
