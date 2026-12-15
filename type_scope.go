@@ -105,7 +105,11 @@ func literalType(v Expr) (Expr, error) {
 	name := ""
 	switch x := v.(type) {
 	case Boolean:
-		name = "Boolean"
+		if x {
+			name = "True"
+		} else {
+			name = "False"
+		}
 	case Character:
 		name = "Char"
 	case *String:

@@ -37,7 +37,7 @@ func TestTypedCLI(t *testing.T) {
 		t.Fatalf("missing diagnostic: %v", err)
 	}
 	input := "(: inc (-> Integer _))\n(define (inc x)\n (+ x 1))\n(define bad (inc #f))\n(inc 41)\n'exit\n"
-	if err := runCLI(input, "--typed", "-r"); err != nil || !strings.HasSuffix(out.String(), "42\n") || !strings.Contains(diagnostics.String(), "expected Integer, got Boolean") {
+	if err := runCLI(input, "--typed", "-r"); err != nil || !strings.HasSuffix(out.String(), "42\n") || !strings.Contains(diagnostics.String(), "expected Integer, got False") {
 		t.Fatalf("repl: %s %s %v", out.String(), diagnostics.String(), err)
 	}
 }

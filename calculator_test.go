@@ -2252,7 +2252,7 @@ func TestEvalTypeInference(t *testing.T) {
 	for src, want := range map[string]string{
 		`(begin (begin (define (id x) x)) (id 1) (id "x"))`:                                                "String",
 		`(let ((id (lambda (x) x))) (let ((id (lambda (x) x))) (set! id (lambda (x) 1))) (id 1) (id "s"))`: "String",
-		"42": "Integer", "1/2": "Rational", "2.5": "Real", "#t": "Boolean",
+		"42": "Integer", "1/2": "Rational", "2.5": "Real", "#t": "True",
 		"'name": "Symbol", "'()": "Null", "#\\a": "Char",
 		"(define (identity x) x)":                                             "(All (X) (-> X X))",
 		"(define (compose f g) (lambda (x) (f (g x))))":                       "(All (X Y Z) (-> (-> X Y) (-> Z X) (-> Z Y)))",
@@ -2264,9 +2264,9 @@ func TestEvalTypeInference(t *testing.T) {
 		`(lambda (x) (set! x 2) (+ x 1))`:                                     "(-> Integer Integer)",
 		`(letrec ((use (lambda (x) (id 1) (id x))) (id (lambda (y) y))) use)`: "(All (X) (-> X X))",
 		`(begin (define (even n) (if (= n 0) #t (odd (- n 1))))
-		        (define (odd n) (if (zero? n) #f (even (- n 1)))) even)`: "(-> Integer Boolean)",
+		        (define (odd n) (if (zero? n) #f (even (- n 1)))) even)`: "(-> Number Boolean)",
 		`(letrec ((f (lambda (x) (g x))) (g (lambda (x) (if x (f #f) 1)))) g)`: "(-> Boolean Integer)",
-		`(let loop ((i 3)) (if (zero? i) #t (loop (- i 1))))`:                  "Boolean",
+		`(let loop ((i 3)) (if (zero? i) #t (loop (- i 1))))`:                  "True",
 		`(let ((id ((lambda (f) f) (lambda (x) x)))) id)`:                      "(-> X X)",
 		`(begin (define-syntax with-id (syntax-rules () ((_ x) (let ((id 1)) x))))
 		        (let ((id "s")) (with-id id)))`: "String",
@@ -2279,7 +2279,7 @@ func TestEvalTypeInference(t *testing.T) {
 	}
 	for src, want := range map[string]string{
 		"(lambda (x) (x x))":                                           "occurs check",
-		"(lambda (x) (if x 1 #t))":                                     "type mismatch",
+		"(lambda (x) (if 1 x #t))":                                     "type mismatch",
 		"(lambda (x) (set! x 1) (not x))":                              "type mismatch",
 		"(begin (define (f x) (f (lambda () x))) f)":                   "occurs check",
 		`((lambda (id) (id 1) (id "s")) (lambda (x) x))`:               "type mismatch",
@@ -2288,7 +2288,7 @@ func TestEvalTypeInference(t *testing.T) {
 		`(begin (define (id x) x) (define (write-id) (set! id (lambda (x) x)))
 		        (id 1) (id "s"))`: "type mismatch",
 		`(let ((id (lambda (x) x))) (id 1) (set! id (lambda (x) x)) (id "s"))`: "type mismatch",
-		"(+ 1)": "arity mismatch", "undefined": "unbound type",
+		"(/)": "arity mismatch", "undefined": "unbound type",
 		"(lambda xs xs)": "fixed symbol", "(vector 1)": "missing primitive type",
 	} {
 		_, err := NewMachine(parseExpr(t, "(type-infer '"+src+")"), env).Run()
@@ -2317,13 +2317,13 @@ func TestEvalTypeChecking(t *testing.T) {
 		`(define (width [s : String]) (string-length s))`:                       `(-> String Integer)`,
 		`(define (same x) : Integer x)`:                                         `(-> Integer Integer)`,
 		`(lambda ([x : String] y) y)`:                                           `(All (X) (-> String X X))`,
-		`(lambda ([x : _] [y : _]) (string-length x) (+ y 1))`:                  `(-> String Integer Integer)`,
+		`(lambda ([x : _] [y : _]) (string-length x) (+ y 1))`:                  `(-> String Number Number)`,
 		`(ann (lambda (x) x) (-> _ String))`:                                    `(-> String String)`,
 		`(begin (define n : Integer 1) n)`:                                      "Integer",
 		`(let (([s : String] "abc")) (string-length s))`:                        "Integer",
 		`(let ((ann (lambda (x) x))) (ann 1))`:                                  "Integer",
 		`(begin (define (apply1 f x) (f x)) (apply1 (lambda (x) x) "hi"))`:      "String",
-		`(begin (: f (-> _ _)) (define (f x) (if (zero? x) #t (f (- x 1)))) f)`: "(-> Integer Boolean)",
+		`(begin (: f (-> _ _)) (define (f x) (if (zero? x) #t (f (- x 1)))) f)`: "(-> Number True)",
 		`(begin (define id (ann (lambda (x) x) (-> _ _))) (id 1) (id "s"))`:     "String",
 	} {
 		code := fmt.Sprintf("(equal? (type-of '%s) (type-normalize '%s))", src, want)
@@ -2337,12 +2337,12 @@ func TestEvalTypeChecking(t *testing.T) {
 		`(ann 42 Blah)`:                   "invalid type expression",
 		`(ann 42)`:                        "ann expects",
 		`(lambda ([x :]) x)`:              "expected [name : type]",
-		`(lambda ([x : String]) (+ x 1))`: "call to +: expected Integer, got String",
+		`(lambda ([x : String]) (+ x 1))`: "call to +: expected Number, got String",
 		`(begin (: x Integer) (: x String) (define x 1))`:                           "duplicate signature",
 		`(begin (: x Integer) 1)`:                                                   "missing definition",
 		`(begin (: x String) (define x 1))`:                                         "expected String, got Integer",
 		`(define (f [x : String]) : Integer x)`:                                     "expected Integer, got String",
-		`(begin (define (apply1 f x) (f x)) (apply1 (lambda ([x : String]) x) 42))`: "expected Integer, got String",
+		`(begin (define (apply1 f x) (f x)) (apply1 (lambda ([x : String]) x) 42))`: "expected String, got Integer",
 		`(let (([n : Integer] "bad")) n)`:                                           "expected Integer, got String",
 		`(begin (define-syntax m (syntax-rules () ((_ x) (ann x String)))) (m 42))`: "via [m]",
 	} {
@@ -2417,4 +2417,87 @@ func TestEvalTypedErasure(t *testing.T) {
 	}
 	mustEval(t, `(begin (define x 0) (define (twice y) (+ y y))
 	  (twice (begin (set! x (+ x 1)) x)) x)`, "1")
+}
+
+func TestEvalTypePromotion(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for src, want := range map[string]string{
+		"(define (square x) (* x x))":                                                 "(-> Number Number)",
+		"(define (square [x : Integer]) (* x x))":                                     "(-> Integer Integer)",
+		"(define (square x) : Rational (* x x))":                                      "(-> Rational Rational)",
+		"(define (factorial n) (if (= n 0) 1 (* n (factorial (- n 1)))))":             "(-> Number Number)",
+		"(define (factorial [n : Integer]) (if (= n 0) 1 (* n (factorial (- n 1)))))": "(-> Integer Integer)",
+		"(lambda (x) (let ((y (* x 2))) (quotient y 1)))":                             "(-> Integer Integer)",
+		"(lambda (x) (* x 2) (< x 1))":                                                "(-> Real Boolean)",
+		"(lambda (x) (< x 1) (* x 2))":                                                "(-> Real Real)",
+		"(lambda (x) (+ x x) (* x 2))":                                                "(-> Number Number)",
+		"(lambda (x) (+ x x) (string-length x))":                                      "(-> String Integer)",
+		"(lambda ([x : String]) (+ x x))":                                             "(-> String String)",
+		"(lambda ([x : Nothing]) x)":                                                  "(-> Nothing Nothing)",
+		"(lambda (x) (if x 1 #t))":                                                    "(-> Boolean (U Integer True))",
+		"(lambda (x) (if x #t #f))":                                                   "(-> Boolean Boolean)",
+		`(if #t 1 "x")`:                                                               "(U Integer String)",
+		`(if #f (if #t 1 "x") 1/2)`:                                                   "(U String Rational)",
+		"(if #t 1 1.0)":                                                               "Real",
+		"(+ 1)":                                                                       "Integer", "(+)": "Integer", "(*)": "Integer", "(- 1/3)": "Rational",
+		"(/ 1 2)": "Rational", "(/ 2 1)": "Rational", "(/ 2)": "Rational",
+		"(+ 1 1/2 1.5)": "Real", "(* 1 #e1.5)": "Rational", "(* 1 #i2)": "Real",
+		"(+ 1+2i 2.0)": "Complex", "(min 1 1/2)": "Rational", "(quotient 5 2)": "Integer",
+		"(ann 1 Any)": "Any", "(ann #f False)": "False",
+		"(let ((+ (lambda (x) x))) (+ #t))":                     "True",
+		"(ann (lambda ([x : Number]) 1) (-> Integer Rational))": "(-> Integer Rational)",
+		"(ann (lambda (x) x) (U String (-> Integer Integer)))":  "(U String (-> Integer Integer))",
+	} {
+		code := fmt.Sprintf("(type-of '%s)", src)
+		got, err := NewMachine(parseExpr(t, code), env).Run()
+		if err != nil {
+			t.Errorf("%s: %v", src, err)
+			continue
+		}
+		text, err := render(got, writeMode)
+		if err != nil || text != want {
+			t.Errorf("%s: got %s, want %s (%v)", src, text, want, err)
+		}
+	}
+	for src, want := range map[string]string{
+		"(ann (/ 4 2) Integer)": "expected Integer, got Rational",
+		"(ann 2.0 Rational)":    "expected Rational, got Real",
+		"(ann #f True)":         "expected True, got False",
+		"(ann 1 Nothing)":       "expected Nothing, got Integer",
+		"(lambda (x) (+ x x))":  "annotate an argument",
+		"(ann (lambda (x) x) (U (-> String String) (-> Integer Integer)))": "annotate the lambda",
+		"(ann (lambda ([x : Integer]) x) (-> Number Number))":              "type mismatch",
+		"(ann (lambda (x) 1.5) (-> Integer Rational))":                     "type mismatch",
+		"(lambda ([x : Any]) (* x x))":                                     "type mismatch",
+		"(quotient 1/2 2)":                                                 "type mismatch",
+		"(< 1+2i 2)":                                                       "expected Real, got Complex",
+		`(* (if #t 1 "x") 2)`:                                              "type mismatch",
+		"(= 42)":                                                           "arity mismatch",
+	} {
+		_, err := NewMachine(parseExpr(t, "(type-check '"+src+")"), env).Run()
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: expected %s, got %v", src, want, err)
+		}
+	}
+}
+
+func TestEvalTypeSubtyping(t *testing.T) {
+	mustEval(t, `(and (type-subtype? 'Integer 'Rational)
+	  (type-subtype? 'Rational 'Real) (type-subtype? 'Real 'Complex)
+	  (type-subtype? 'Complex 'Number) (not (type-subtype? 'Number 'Complex))
+	  (type-subtype? 'Nothing 'String) (type-subtype? 'String 'Any)
+	  (type-subtype? 'True 'Boolean)
+	  (type-subtype? '(U String Integer) '(U Real String))
+	  (not (type-subtype? '(U String Integer) 'Real))
+	  (type-subtype? '(-> Number Integer) '(-> Integer Number))
+	  (not (type-subtype? '(-> Integer Number) '(-> Number Integer)))
+	  (equal? (type-normalize '(U (U Integer Rational) String String Number Nothing)) '(U String Number))
+	  (eq? (type-normalize '(U True False)) 'Boolean)
+	  (eq? (type-normalize '(U)) 'Nothing)
+	  (eq? (type-normalize '(U Integer Any)) 'Any))`, "#t")
+	mustError(t, `(type-unify 'Integer 'Number)`, "cannot unify")
+	mustError(t, `(type-subtype? '_ 'String)`, "closed monotypes")
 }

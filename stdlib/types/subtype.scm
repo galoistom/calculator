@@ -1,0 +1,43 @@
+; Closed subtype checks never substitute an unknown. Inference handles
+; flexible variables separately, before using this relation.
+(define numeric-tower '(Integer Rational Real Complex Number))
+(define (numeric-type? t) (memq t numeric-tower))
+(define (all-types? pred xs)
+  (or (null? xs) (and (pred (car xs)) (all-types? pred (cdr xs)))))
+(define (some-type? pred xs)
+  (and (pair? xs) (or (pred (car xs)) (some-type? pred (cdr xs)))))
+
+(define (arrow-subtype? left right)
+  (define (walk a b)
+    (if (null? (cdr a)) (subtype? (car a) (car b))
+        (and (subtype? (car b) (car a)) (walk (cdr a) (cdr b)))))
+  (and (= (length left) (length right)) (walk (cdr left) (cdr right))))
+
+(define (subtype? a b)
+  (cond ((or (equal? a b) (eq? b 'Any) (eq? a 'Nothing)) #t)
+        ((type-tag? a 'U) (all-types? (lambda (x) (subtype? x b)) (cdr a)))
+        ((type-tag? b 'U) (some-type? (lambda (x) (subtype? a x)) (cdr b)))
+        ((numeric-type? a) (if (memq b (memq a numeric-tower)) #t #f))
+        ((memq a '(True False)) (eq? b 'Boolean))
+        ((and (type-tag? a '->) (type-tag? b '->)) (arrow-subtype? a b))
+        (else #f)))
+
+; Keep the first occurrence order for unrelated alternatives.
+(define (union-type members)
+  (define (insert acc t)
+    (cond ((type-tag? t 'U) (fold insert acc (cdr t)))
+          ((or (eq? t 'Nothing) (some-type? (lambda (x) (subtype? t x)) acc)) acc)
+          ((or (and (eq? t 'True) (memq 'False acc))
+               (and (eq? t 'False) (memq 'True acc))) (insert acc 'Boolean))
+          (else (cons t (filter (lambda (x) (not (subtype? x t))) acc)))))
+  (define result (fold insert null members))
+  (cond ((null? result) 'Nothing)
+        ((null? (cdr result)) (car result))
+        (else (cons 'U (reverse result)))))
+
+(define (type-subtype? left right)
+  (define read (make-type-reader))
+  (define a (monotype (read left)))
+  (define b (monotype (read right)))
+  (if (or (pair? (type-free a)) (pair? (type-free b)))
+      (error "expected closed monotypes") (subtype? a b)))

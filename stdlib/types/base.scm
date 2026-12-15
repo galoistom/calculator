@@ -44,6 +44,7 @@
           ((type-variable-name? t) (variable t bound))
           ((not (and (pair? t) (list? t) (symbol? (car t))))
            (error "invalid type expression" t))
+          ((eq? (car t) 'U) (union-type (map (lambda (arg) (parse arg bound #f)) (cdr t))))
           ((eq? (car t) 'All)
            (if (and top (= (length t) 3) (list? (cadr t)) (pair? (cadr t)))
                (let ((vars (reverse (fold quantify null (cadr t)))))
@@ -66,6 +67,7 @@
 (define (type-map leaf t)
   (cond ((symbol? t) t)
         ((memq (car t) '(TVar Hole Bound)) (leaf t))
+        ((type-tag? t 'U) (union-type (map (lambda (x) (type-map leaf x)) (cdr t))))
         ((type-tag? t 'All) (list 'All (cadr t) (type-map leaf (caddr t))))
         (else (cons (car t) (map (lambda (x) (type-map leaf x)) (cdr t))))))
 

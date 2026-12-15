@@ -37,7 +37,7 @@ func newTypeLibrary(standard *Environment) (*Environment, error) {
 			})
 		})
 	}
-	if err := loadSources(env, "stdlib/types/base.scm", "stdlib/types/unify.scm", "stdlib/types/infer.scm"); err != nil {
+	if err := loadSources(env, "stdlib/types/base.scm", "stdlib/types/subtype.scm", "stdlib/types/unify.scm", "stdlib/types/numeric.scm", "stdlib/types/infer.scm"); err != nil {
 		return nil, err
 	}
 	parse, err := env.Lookup("parse-annotation")

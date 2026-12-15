@@ -29,7 +29,7 @@ func loadLibrary(builtins *Environment) (*Environment, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range []string{"type-normalize", "type-unify"} {
+	for _, name := range []string{"type-normalize", "type-unify", "type-subtype?"} {
 		value, err := types.Lookup(name)
 		if err != nil {
 			return nil, err

@@ -296,14 +296,36 @@ Pass one quoted source expression to =type-infer=. Use =begin= to keep definitio
      (define (even n) (if (zero? n) #t (odd (- n 1))))
      (define (odd n) (if (zero? n) #f (even (- n 1))))
      even)))
-;; (-> Integer Boolean)
+;; (-> Number Boolean)
 #+end_src
 
 =All= marks variables that can be chosen independently at each use. Lambda parameters and recursive calls within a dependency group share one type. A binding assigned by =set!=, even inside a closure, or initialized by a call stays monomorphic. Free letters outside =All= represent unsolved monomorphic variables.
 
 Pass source directly so inference can distinguish =let= from a lambda call. Macro expansion can run transformers. Inference never executes the quoted program body or installs its definitions in the caller.
 
-The current subset supports fixed-arity functions, scalar literals, quoted symbols and the empty list. Conditions require Boolean tests and matching branch types. The [[file:stdlib/types/infer.scm][primitive signatures]] cover selected integer, Boolean and string operations. Numeric promotion and container inference are planned. Ordinary evaluation remains dynamic.
+The current subset supports fixed-arity functions, scalar literals, quoted symbols and the empty list. Conditions require Boolean tests. Branches can have different types. Container inference is planned. Ordinary evaluation remains dynamic.
+
+* Numeric inference, subtypes and unions
+
+#+begin_src scheme
+(write (type-of '(define (square x) (* x x))))
+;; (-> Number Number)
+(write (type-of '(define (square [x : Integer]) (* x x))))
+;; (-> Integer Integer)
+(write (type-of '(if #t 1 "missing")))
+;; (U Integer String)
+(write (type-normalize '(U Integer (U Real String) Nothing)))
+;; (U Real String)
+(type-subtype? '(-> Number Integer) '(-> Integer Real))  ; #t
+#+end_src
+
+The numeric tower is =Integer <: Rational <: Real <: Complex <: Number=. Exact integers and fractions use the first two levels. Inexact real literals such as =2.0= use =Real=. Both exact and inexact non-real literals use =Complex=.
+
+Direct arithmetic calls promote operands to a common type. Exact integer division has type =Rational= even if a particular result is integral. Use =quotient= for integer division. Ordering requires real operands. Unannotated numeric inputs take the widest type allowed by all uses. A result annotation can narrow the inputs.
+
+=+= also concatenates strings. If both interpretations remain possible, annotate a parameter or operand, for example =(lambda ([x : Number]) (+ x x))=. A primitive passed as a value uses its fixed [[file:stdlib/types/infer.scm][signature]] when available. The [[file:stdlib/types/numeric.scm][overload rules]] apply to direct calls.
+
+=type-subtype?= compares closed monotypes. Function arguments are contravariant and results covariant. =Any= is the top type and =Nothing= the bottom. Boolean literals have singleton types =True= and =False=. Their union simplifies to =Boolean=. Nested unions flatten and redundant alternatives disappear. =type-unify= still checks equality.
 
 * Partial annotations and type checking
 
