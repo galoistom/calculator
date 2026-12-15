@@ -10,20 +10,18 @@ var environment *Environment
 var show bool
 var output io.Writer = os.Stdout
 
-func process(code string) (Expr, error) { return processIn(code, environment) }
+func process(code string) (Expr, error) {
+	return run(await("result", sourceStep(code, environment), returned))
+}
 
-func processIn(code string, env *Environment) (Expr, error) {
-	l := Lexer{input: code}
-	p := Parser{tokens: l.GetToken(), position: 0}
-	exp, err := p.ParseSequence()
+func sourceStep(code string, env *Environment) evalStep {
+	lexer := Lexer{input: code}
+	parser := Parser{tokens: lexer.GetToken()}
+	exprs, err := parser.ParseSequence()
 	if err != nil {
-		return nil, err
+		return finish(nil, err)
 	}
-	res, err := EvalSequence(exp, env)
-	if err != nil {
-		return nil, err
-	}
-	return forceValue(res)
+	return tailSequence(exprs, env)
 }
 
 func Process(code string) (Expr, error) {

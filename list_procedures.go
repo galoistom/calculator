@@ -1,135 +1,101 @@
 package main
 
-import (
-	"errors"
-	"fmt"
-)
+import "fmt"
 
-func evalListCall(name string, args []Expr, env *Environment) (Expr, error) {
-	if len(args) < 2 {
-		return nil, fmt.Errorf("%s expects a procedure and at least one list", name)
-	}
-	proc, err := actualValue(args[0], env)
-	if err != nil {
-		return nil, err
+// Collect each input once, in order. A callback runs as a child of the
+// current machine. Only its result frame advances the iteration.
+func sequenceCall(name string, args []Expr, env *Environment) evalStep {
+	offset := 1
+	switch name {
+	case "filter":
+		if len(args) != 2 {
+			return finish(nil, fmt.Errorf("filter expects a procedure and a list"))
+		}
+	case "fold":
+		if len(args) != 3 {
+			return finish(nil, fmt.Errorf("fold expects three arguments"))
+		}
+		offset = 2
+	default:
+		if len(args) < 2 {
+			return finish(nil, fmt.Errorf("%s expects a procedure and at least one list", name))
+		}
 	}
 	vector := name == "vector-map" || name == "vector-for-each"
-	collect := name == "map" || name == "vector-map"
-	lists := make([][]Expr, len(args)-1)
-	for i, arg := range args[1:] {
-		value, err := actualValue(arg, env)
-		if err != nil {
-			return nil, err
+	inputs := make([][]Expr, len(args)-offset)
+	var proc, acc Expr
+	var collect func(int) evalStep
+	collect = func(i int) evalStep {
+		if i == len(args) {
+			return iterate(name, proc, acc, inputs, env)
 		}
-		if vector {
-			v, ok := value.(*Vector)
-			if !ok {
-				return nil, fmt.Errorf("%s expects a vector at argument %d", name, i+2)
+		return await(name+" input", tailEval(args[i], env), func(v Expr) evalStep {
+			switch {
+			case i == 0:
+				proc = v
+			case i < offset:
+				acc = v
+			default:
+				j := i - offset
+				if vector {
+					x, ok := v.(*Vector)
+					if !ok {
+						return finish(nil, fmt.Errorf("%s expects a vector at argument %d", name, i+1))
+					}
+					inputs[j] = x.elements
+				} else {
+					list, err := unpack(v)
+					if err != nil {
+						return finish(nil, fmt.Errorf("%s expects a list at argument %d: %w", name, i+1, err))
+					}
+					inputs[j] = list
+				}
+				if j > 0 && len(inputs[j]) != len(inputs[0]) {
+					return finish(nil, fmt.Errorf("%s expects sequences of equal length", name))
+				}
 			}
-			lists[i] = v.elements
-		} else {
-			lists[i], err = unpack(value)
-			if err != nil {
-				return nil, fmt.Errorf("%s expects a list at argument %d: %w", name, i+2, err)
-			}
-		}
-		if i > 0 && len(lists[i]) != len(lists[0]) {
-			return nil, fmt.Errorf("%s expects sequences of equal length", name)
-		}
+			return collect(i + 1)
+		})
 	}
+	return collect(0)
+}
+
+func iterate(name string, proc, acc Expr, inputs [][]Expr, env *Environment) evalStep {
 	var results []Expr
-	if collect {
-		results = make([]Expr, len(lists[0]))
-	}
-	for i := range lists[0] {
-		row := make([]Expr, len(lists))
-		for j, list := range lists {
-			row[j] = list[i]
+	var advance func(int) evalStep
+	advance = func(i int) evalStep {
+		if i == len(inputs[0]) {
+			switch name {
+			case "fold":
+				return returned(acc)
+			case "for-each", "vector-for-each":
+				return returned(nil)
+			case "vector-map":
+				return returned(&Vector{results})
+			default:
+				return returned(makeList(results...))
+			}
 		}
-		result, err := applyValues(proc, row, env)
-		if err != nil {
-			return nil, err
+		row := make([]Expr, 0, len(inputs)+1)
+		if name == "fold" {
+			row = append(row, acc)
 		}
-		result, err = forceValue(result)
-		if err != nil {
-			return nil, err
+		for _, xs := range inputs {
+			row = append(row, xs[i])
 		}
-		if collect {
-			results[i] = result
-		}
+		return await(name, tailValues(proc, row, env), func(v Expr) evalStep {
+			switch name {
+			case "filter":
+				if isTrue(v) {
+					results = append(results, row[0])
+				}
+			case "fold":
+				acc = v
+			case "map", "vector-map":
+				results = append(results, v)
+			}
+			return advance(i + 1)
+		})
 	}
-	if !collect {
-		return nil, nil
-	}
-	if vector {
-		return &Vector{results}, nil
-	}
-	return makeList(results...), nil
-}
-
-func evalFilter(args []Expr, env *Environment) (Expr, error) {
-	if len(args) != 2 {
-		return nil, errors.New("filter expects a procedure and a list")
-	}
-	proc, err := actualValue(args[0], env)
-	if err != nil {
-		return nil, err
-	}
-	xs, err := actualValue(args[1], env)
-	if err != nil {
-		return nil, err
-	}
-	l, err := unpack(xs)
-	if err != nil {
-		return nil, errors.New("filter expects a list")
-	}
-
-	res := []Expr{}
-	for _, k := range l {
-		r, err := applyValues(proc, []Expr{k}, env)
-		if err != nil {
-			return nil, err
-		}
-		r, err = forceValue(r)
-		if err != nil {
-			return nil, err
-		}
-		if isTrue(r) {
-			res = append(res, k)
-		}
-	}
-	return makeList(res...), nil
-}
-
-func evalFold(args []Expr, env *Environment) (Expr, error) {
-	if len(args) != 3 {
-		return nil, fmt.Errorf("wrong number of arguments of fold, need 3, get %d", len(args))
-	}
-	proc, err := actualValue(args[0], env)
-	if err != nil {
-		return nil, err
-	}
-	init, err := actualValue(args[1], env)
-	if err != nil {
-		return nil, err
-	}
-	plist, err := actualValue(args[2], env)
-	if err != nil {
-		return nil, err
-	}
-	list, err := unpack(plist)
-	if err != nil {
-		return nil, fmt.Errorf("fold expects a list as its third argument, got %T", plist)
-	}
-	for _, k := range list {
-		init, err = applyValues(proc, []Expr{init, k}, env)
-		if err != nil {
-			return nil, err
-		}
-		init, err = forceValue(init)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return init, nil
+	return advance(0)
 }

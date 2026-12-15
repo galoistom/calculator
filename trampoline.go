@@ -54,6 +54,11 @@ func push(child evalStep, f frame) evalStep {
 func await(name string, child evalStep, next continuation) evalStep {
 	return push(child, frame{name: name, strict: true, resume: next})
 }
+
+// Syntax and definitions pass raw data through without demanding thunks.
+func then(name string, child evalStep, next continuation) evalStep {
+	return push(child, frame{name: name, resume: next})
+}
 func returned(v Expr) evalStep { return finish(v, nil) }
 
 // Machine owns a single evaluation. Pause by retaining it between calls to
@@ -92,12 +97,7 @@ func (m *Machine) Step() bool {
 		m.current = evalExpression(s.value, s.env)
 	case invoke:
 		if macro, ok := s.value.(Macro); ok {
-			code, err := m.trace.expand(macro, s.args)
-			if err != nil {
-				m.current = finish(nil, err)
-			} else {
-				m.current = tailEval(code, s.env)
-			}
+			m.current = m.trace.expand(macro, s.args, func(code Expr) evalStep { return tailEval(code, s.env) })
 		} else {
 			m.trace = expansionTrace{}
 			m.current = applyExpressions(s.value, s.args, s.env)

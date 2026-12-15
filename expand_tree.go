@@ -4,25 +4,23 @@ import "fmt"
 
 // This explicit inspection pass walks syntax only. Bindings mask outer
 // macros without evaluating initializers or modifying the caller's scope.
-func expandTree(code Expr, env *Environment, depth int) (Expr, error) {
+func expandTree(code Expr, env *Environment, depth int) evalStep {
 	if depth >= 512 {
-		return nil, fmt.Errorf("macro expansion limit exceeded in syntax tree")
+		return finish(nil, fmt.Errorf("macro expansion limit exceeded in syntax tree"))
 	}
-	if _, ok := code.(*Pair); !ok {
-		return code, nil
-	}
-	code, err := expandHead(code, env, false)
-	if err != nil {
-		return nil, err
-	}
-	if _, ok := code.(*Pair); !ok {
-		return code, nil
-	}
+	return then("expand syntax", expandHead(code, env, false), func(code Expr) evalStep {
+		if _, ok := code.(*Pair); !ok {
+			return returned(code)
+		}
+		return expandForm(code, env, depth+1)
+	})
+}
+
+func expandForm(code Expr, env *Environment, depth int) evalStep {
 	items, err := unpack(code)
 	if err != nil {
-		return nil, fmt.Errorf("macroexpand-all: %w", err)
+		return finish(nil, fmt.Errorf("macroexpand-all: %w", err))
 	}
-	depth++
 	head, _ := items[0].(Symbol)
 	name := head.content
 	if _, err := env.Lookup(name); err == nil {
@@ -32,27 +30,24 @@ func expandTree(code Expr, env *Environment, depth int) (Expr, error) {
 	sequence := false
 	switch name {
 	case "quote":
-		return code, nil
+		return returned(code)
 	case "quasiquote":
 		if len(items) != 2 {
-			return nil, fmt.Errorf("quasiquote expects one argument")
+			return finish(nil, fmt.Errorf("quasiquote expects one argument"))
 		}
-		value, err := expandTemplate(items[1], env, 1, depth, make(map[Expr]bool))
-		if err != nil {
-			return nil, err
-		}
-		return makeList(head, value), nil
+		template := newTemplate(env, depth)
+		return then("expand template", template.walk(items[1], 1), func(value Expr) evalStep { return returned(makeList(head, value)) })
 	case "define", "defmacro", "lambda":
 		sequence = true
 		if len(items) < 3 {
-			return nil, fmt.Errorf("%s: missing body", name)
+			return finish(nil, fmt.Errorf("%s: missing body", name))
 		}
 		start = 2
 		env = NewEnvironment(env)
 		formals := items[1]
 		if name == "defmacro" {
 			if len(items) < 4 {
-				return nil, fmt.Errorf("defmacro: missing body")
+				return finish(nil, fmt.Errorf("defmacro: missing body"))
 			}
 			start = 3
 			formals = items[2]
@@ -66,54 +61,55 @@ func expandTree(code Expr, env *Environment, depth int) (Expr, error) {
 		}
 		params, err := parameters(formals)
 		if err != nil {
-			return nil, err
+			return finish(nil, err)
 		}
 		for _, param := range params {
 			mask(env, param)
 		}
 	case "let", "let*", "letrec":
-		sequence = true
-		env, start, err = expandBindings(items, env, depth)
-		if err != nil {
-			return nil, err
-		}
+		return expandBindings(items, env, depth)
 	case "set!":
 		start = 2
 	case "cond":
-		for i := 1; i < len(items); i++ {
-			clause, err := unpack(items[i])
-			if err != nil {
-				return nil, err
-			}
-			for j, part := range clause {
-				clause[j], err = expandTree(part, env, depth)
-				if err != nil {
-					return nil, err
-				}
-			}
-			items[i] = makeList(clause...)
-		}
-		return makeList(items...), nil
+		return expandClauses(items, 1, env, depth)
 	case "begin":
 		sequence = true
 		env = NewEnvironment(env)
 		start = 1
 	}
-	for i := start; i < len(items); i++ {
-		items[i], err = expandTree(items[i], env, depth)
-		if err != nil {
-			return nil, err
-		}
-		if sequence {
-			maskDefinition(env, items[i])
-		}
+	return expandItems(items, start, env, depth, sequence)
+}
+
+func expandItems(items []Expr, i int, env *Environment, depth int, sequence bool) evalStep {
+	if i >= len(items) {
+		return returned(makeList(items...))
 	}
-	return makeList(items...), nil
+	return then("expand item", expandTree(items[i], env, depth), func(v Expr) evalStep {
+		items[i] = v
+		if sequence {
+			maskDefinition(env, v)
+		}
+		return expandItems(items, i+1, env, depth, sequence)
+	})
+}
+
+func expandClauses(items []Expr, i int, env *Environment, depth int) evalStep {
+	if i == len(items) {
+		return returned(makeList(items...))
+	}
+	clause, err := unpack(items[i])
+	if err != nil {
+		return finish(nil, err)
+	}
+	return then("expand clause", expandItems(clause, 0, env, depth, false), func(v Expr) evalStep {
+		items[i] = v
+		return expandClauses(items, i+1, env, depth)
+	})
 }
 
 // Initializers see the outer scope in let, earlier bindings in let*,
 // and all bindings in letrec. A named let masks its name only in the body.
-func expandBindings(items []Expr, env *Environment, depth int) (*Environment, int, error) {
+func expandBindings(items []Expr, env *Environment, depth int) evalStep {
 	name := items[0].(Symbol).content
 	start := 2
 	local := NewEnvironment(env)
@@ -124,39 +120,42 @@ func expandBindings(items []Expr, env *Environment, depth int) (*Environment, in
 		}
 	}
 	if len(items) <= start {
-		return nil, 0, fmt.Errorf("%s: missing body", name)
+		return finish(nil, fmt.Errorf("%s: missing body", name))
 	}
 	bindings, err := unpack(items[start-1])
 	if err != nil {
-		return nil, 0, err
+		return finish(nil, err)
 	}
 	if name == "letrec" {
 		for _, binding := range bindings {
 			sym, _, err := parseBinding(binding)
 			if err != nil {
-				return nil, 0, err
+				return finish(nil, err)
 			}
 			mask(local, sym)
 		}
 	}
-	for i, binding := range bindings {
-		sym, rhs, err := parseBinding(binding)
+	var advance func(int) evalStep
+	advance = func(i int) evalStep {
+		if i == len(bindings) {
+			items[start-1] = makeList(bindings...)
+			return expandItems(items, start, local, depth, true)
+		}
+		sym, rhs, err := parseBinding(bindings[i])
 		if err != nil {
-			return nil, 0, err
+			return finish(nil, err)
 		}
 		scope := local
 		if name == "let" {
 			scope = env
 		}
-		rhs, err = expandTree(rhs, scope, depth)
-		if err != nil {
-			return nil, 0, err
-		}
-		bindings[i] = makeList(sym, rhs)
-		mask(local, sym)
+		return then("expand binding", expandTree(rhs, scope, depth), func(v Expr) evalStep {
+			bindings[i] = makeList(sym, v)
+			mask(local, sym)
+			return advance(i + 1)
+		})
 	}
-	items[start-1] = makeList(bindings...)
-	return local, start, nil
+	return advance(0)
 }
 
 func mask(env *Environment, v Expr) {
@@ -180,64 +179,4 @@ func maskDefinition(env *Environment, code Expr) {
 		}
 		mask(env, target)
 	}
-}
-
-// Only unquoted positions at the matching nesting level contain executable code.
-func expandTemplate(v Expr, env *Environment, level, depth int, path map[Expr]bool) (Expr, error) {
-	switch v.(type) {
-	case *Pair, *Vector:
-		if path[v] {
-			return nil, fmt.Errorf("cyclic quasiquote")
-		}
-		path[v] = true
-		defer delete(path, v)
-	default:
-		return v, nil
-	}
-	if vector, ok := v.(*Vector); ok {
-		values := make([]Expr, len(vector.elements))
-		for i, item := range vector.elements {
-			value, err := expandTemplate(item, env, level, depth, path)
-			if err != nil {
-				return nil, err
-			}
-			values[i] = value
-		}
-		return &Vector{values}, nil
-	}
-	p := v.(*Pair)
-	if sym, ok := p.car.(Symbol); ok {
-		switch sym.content {
-		case "quasiquote", "unquote", "unquote-splicing":
-			arg, ok := p.cdr.(*Pair)
-			if !ok || arg.cdr != (Nil{}) {
-				return nil, fmt.Errorf("%s expects one argument", sym.content)
-			}
-			if sym.content == "quasiquote" {
-				level++
-			} else {
-				level--
-			}
-			var value Expr
-			var err error
-			if level == 0 {
-				value, err = expandTree(arg.car, env, depth)
-			} else {
-				value, err = expandTemplate(arg.car, env, level, depth, path)
-			}
-			if err != nil {
-				return nil, err
-			}
-			return makeList(sym, value), nil
-		}
-	}
-	a, err := expandTemplate(p.car, env, level, depth, path)
-	if err != nil {
-		return nil, err
-	}
-	d, err := expandTemplate(p.cdr, env, level, depth, path)
-	if err != nil {
-		return nil, err
-	}
-	return &Pair{a, d}, nil
 }

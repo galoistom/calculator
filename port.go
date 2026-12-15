@@ -162,112 +162,120 @@ func (s *ports) register(env *Environment) {
 	}
 	for _, name := range []string{"call-with-input-file", "call-with-output-file", "with-input-from-file", "with-output-to-file"} {
 		env.Define(name, contextualAction{name, func(args []Expr, caller *Environment) evalStep {
-			return finish(s.withFile(name, args, caller))
+			return s.withFile(name, args, caller)
 		}})
 	}
 }
 
-func (s *ports) withFile(name string, args []Expr, env *Environment) (result Expr, err error) {
+func (s *ports) withFile(name string, args []Expr, env *Environment) evalStep {
 	if len(args) != 2 {
-		return nil, fmt.Errorf("%s expects a filename and procedure", name)
+		return finish(nil, fmt.Errorf("%s expects a filename and procedure", name))
 	}
-	values, err := listOfArgValues(args, env)
-	if err != nil {
-		return nil, err
-	}
-	path, ok := values[0].(*String)
-	if !ok {
-		return nil, fmt.Errorf("%s expects a filename", name)
-	}
-	switch values[1].(type) {
-	case Procedure, Action, contextualAction:
-	default:
-		return nil, fmt.Errorf("%s expects a procedure", name)
-	}
-	input := strings.Contains(name, "input")
-	p, err := s.open(path.Print(), input)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { err = errors.Join(err, p.close()) }()
-	params := []Expr{p}
-	if strings.HasPrefix(name, "with-") {
-		params = nil
-		savedIn, savedOut := s.in, s.out
-		defer func() { s.in, s.out = savedIn, savedOut }()
-		if input {
-			s.in = p
-		} else {
-			s.out = p
+	return arguments(name, args, env, func(values []Expr) evalStep {
+		path, ok := values[0].(*String)
+		if !ok {
+			return finish(nil, fmt.Errorf("%s expects a filename", name))
 		}
-	}
-	result, err = applyValues(values[1], params, env)
-	if err != nil {
-		return nil, err
-	}
-	return forceValue(result)
+		switch values[1].(type) {
+		case Procedure, Action, contextualAction:
+		default:
+			return finish(nil, fmt.Errorf("%s expects a procedure", name))
+		}
+		input := strings.Contains(name, "input")
+		p, err := s.open(path.Print(), input)
+		if err != nil {
+			return finish(nil, err)
+		}
+		params := []Expr{p}
+		redirect := strings.HasPrefix(name, "with-")
+		savedIn, savedOut := s.in, s.out
+		if redirect {
+			params = nil
+			if input {
+				s.in = p
+			} else {
+				s.out = p
+			}
+		}
+		closePort := func() error {
+			if redirect {
+				s.in, s.out = savedIn, savedOut
+			}
+			return p.close()
+		}
+		return push(tailValues(values[1], params, env), frame{name: name, strict: true,
+			resume: func(v Expr) evalStep { return finish(v, closePort()) },
+			unwind: func(err error) error { return errors.Join(err, closePort()) },
+		})
+	})
 }
 
 // The legacy line interface shares the datum reader's buffer. Source files
 // and REPL lines evaluate in this interpreter's interaction environment.
 func (s *ports) registerSource(env, interaction *Environment) {
-	primitive(env, "load", 1, func(args []Expr) (Expr, error) {
-		path, ok := args[0].(*String)
-		if !ok {
-			return nil, fmt.Errorf("load expects a filename")
+	env.Define("load", contextualAction{"load", func(args []Expr, env *Environment) evalStep {
+		if len(args) != 1 {
+			return finish(nil, fmt.Errorf("load expects a filename"))
 		}
-		p, err := s.open(path.Print(), true)
-		if err != nil {
-			return nil, err
-		}
-		defer p.close()
-		data, err := io.ReadAll(p.reader)
-		if err != nil {
-			return nil, err
-		}
-		value, err := processIn(string(data), interaction)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path.Print(), err)
-		}
-		return value, nil
-	})
+		return await("load filename", tailEval(args[0], env), func(v Expr) evalStep {
+			path, ok := v.(*String)
+			if !ok {
+				return finish(nil, fmt.Errorf("load expects a filename"))
+			}
+			file := path.Print()
+			p, err := s.open(file, true)
+			if err != nil {
+				return finish(nil, err)
+			}
+			data, err := io.ReadAll(p.reader)
+			if err = errors.Join(err, p.close()); err != nil {
+				return finish(nil, err)
+			}
+			return push(sourceStep(string(data), interaction), frame{name: "load", strict: true, resume: returned,
+				unwind: func(err error) error { return fmt.Errorf("%s: %w", file, err) }})
+		})
+	}})
 	for _, name := range []string{"readline", "readline-raw"} {
-		primitive(env, name, 0, func([]Expr) (Expr, error) {
+		env.Define(name, contextualAction{name, func(args []Expr, _ *Environment) evalStep {
+			if len(args) != 0 {
+				return finish(nil, fmt.Errorf("%s expects no arguments", name))
+			}
 			p, err := s.selectPort(name, nil, true)
 			if err != nil {
-				return nil, err
+				return finish(nil, err)
 			}
 			if s.out.closed {
-				return nil, fmt.Errorf("%s: closed output port", name)
+				return finish(nil, fmt.Errorf("%s: closed output port", name))
 			}
 			if _, err := fmt.Fprint(s.out.writer, "input:"); err != nil {
-				return nil, err
+				return finish(nil, err)
 			}
 			line, err := p.reader.ReadString('\n')
 			if err != nil {
 				if !errors.Is(err, io.EOF) {
-					return nil, err
+					return finish(nil, err)
 				}
 				if len(line) == 0 {
-					return eofObject{}, nil
+					return returned(eofObject{})
 				}
 			}
 			if name == "readline-raw" {
 				lexer := Lexer{input: line}
 				parser := Parser{tokens: lexer.GetToken()}
-				return parser.Parse()
+				return finish(parser.Parse())
 			}
-			res, err := processIn(line, interaction)
-			if err != nil || res == nil {
-				return res, err
-			}
-			text, err := formatValue(res)
-			if err != nil {
-				return nil, err
-			}
-			_, err = fmt.Fprintln(s.out.writer, text)
-			return res, err
-		})
+			return await("readline", sourceStep(line, interaction), func(res Expr) evalStep {
+				if res == nil {
+					return returned(nil)
+				}
+				text, err := formatValue(res)
+				if err != nil {
+					return finish(nil, err)
+				}
+				_, err = fmt.Fprintln(s.out.writer, text)
+				return finish(res, err)
+			})
+		}})
 	}
 }
 

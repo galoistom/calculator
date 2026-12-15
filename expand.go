@@ -24,17 +24,15 @@ func registerExpansion(env *Environment) {
 			if len(args) != 1 {
 				return finish(nil, fmt.Errorf("%s expects one argument", name))
 			}
-			code, err := actualValue(args[0], env)
-			if err != nil {
-				return finish(nil, err)
-			}
-			if cyclicCode(code, make(map[*Pair]bool)) {
-				return finish(nil, fmt.Errorf("%s: cyclic code", name))
-			}
-			if name == "macroexpand-all" {
-				return finish(expandTree(code, env, 0))
-			}
-			return finish(expandHead(code, env, name == "macroexpand-1"))
+			return await(name, tailEval(args[0], env), func(code Expr) evalStep {
+				if cyclicCode(code, make(map[*Pair]bool)) {
+					return finish(nil, fmt.Errorf("%s: cyclic code", name))
+				}
+				if name == "macroexpand-all" {
+					return expandTree(code, env, 0)
+				}
+				return expandHead(code, env, name == "macroexpand-1")
+			})
 		}})
 	}
 }
@@ -47,52 +45,48 @@ type expansionTrace struct {
 	names []string
 }
 
-func (t *expansionTrace) expand(m Macro, args []Expr) (Expr, error) {
+func (t *expansionTrace) expand(m Macro, args []Expr, next continuation) evalStep {
 	t.steps++
 	if len(t.names) == 8 {
 		t.names = t.names[1:]
 	}
 	t.names = append(t.names, m.name)
+	chain := strings.Join(t.names, " -> ")
 	if t.steps > expansionLimit || *m.defEnv.expansionDepth >= 128 {
-		return nil, fmt.Errorf("macro expansion limit exceeded (%s)", strings.Join(t.names, " -> "))
+		return finish(nil, fmt.Errorf("macro expansion limit exceeded (%s)", chain))
 	}
-	code, err := expandMacro(m, args)
-	if err == nil && cyclicCode(code, make(map[*Pair]bool)) {
-		err = fmt.Errorf("cyclic code")
-	}
-	if err != nil {
-		return nil, fmt.Errorf("expanding %s: %w", strings.Join(t.names, " -> "), err)
-	}
-	return code, nil
-}
-
-// Only the transformer runs here. Its result belongs to the caller.
-func expandMacro(m Macro, args []Expr) (Expr, error) {
 	vars, vals, err := bindParameters(m.para, args)
 	if err != nil {
-		return nil, err
+		return finish(nil, fmt.Errorf("expanding %s: %w", chain, err))
 	}
 	local, err := m.defEnv.Extend(vars, vals)
 	if err != nil {
-		return nil, err
+		return finish(nil, err)
 	}
 	depth := local.expansionDepth
 	*depth++
-	defer func() { *depth-- }()
-	code, err := EvalSequence(m.body, local)
-	if err != nil {
-		return nil, err
-	}
-	return forceValue(code)
+	return push(tailSequence(m.body, local), frame{name: "macro " + m.name, strict: true,
+		resume: func(code Expr) evalStep {
+			*depth--
+			if cyclicCode(code, make(map[*Pair]bool)) {
+				return finish(nil, fmt.Errorf("expanding %s: cyclic code", chain))
+			}
+			return next(code)
+		},
+		unwind: func(err error) error {
+			*depth--
+			return fmt.Errorf("expanding %s: %w", chain, err)
+		}})
 }
 
 // Inspection never evaluates a computed operator or forces a delayed binding.
-func expandHead(code Expr, env *Environment, once bool) (Expr, error) {
+func expandHead(code Expr, env *Environment, once bool) evalStep {
 	var trace expansionTrace
-	for {
+	var visit continuation
+	visit = func(code Expr) evalStep {
 		p, ok := code.(*Pair)
 		if !ok {
-			return code, nil
+			return returned(code)
 		}
 		head := p.car
 		if sym, ok := head.(Symbol); ok {
@@ -100,15 +94,16 @@ func expandHead(code Expr, env *Environment, once bool) (Expr, error) {
 		}
 		m, ok := head.(Macro)
 		if !ok {
-			return code, nil
+			return returned(code)
 		}
 		args, err := unpack(p.cdr)
 		if err != nil {
-			return nil, fmt.Errorf("expanding %s: %w", m.name, err)
+			return finish(nil, fmt.Errorf("expanding %s: %w", m.name, err))
 		}
-		code, err = trace.expand(m, args)
-		if err != nil || once {
-			return code, err
+		if once {
+			return trace.expand(m, args, returned)
 		}
+		return trace.expand(m, args, visit)
 	}
+	return visit(code)
 }

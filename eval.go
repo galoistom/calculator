@@ -649,14 +649,12 @@ func evalSpecialForm(name string, args []Expr, env *Environment) evalStep {
 		if len(args) != 1 {
 			return finish(nil, errors.New("quasiquote expects one argument"))
 		}
-		res, err := evalQuasi(args[0], 1, env)
-		if err != nil {
-			return finish(nil, err)
-		}
-		if _, ok := res.(*splice); ok {
-			return finish(nil, errors.New("unquote-splicing is not allowed at top level of a quasiquote"))
-		}
-		return finish(res, nil)
+		return then("quasiquote", newTemplate(env, 0).walk(args[0], 1), func(res Expr) evalStep {
+			if _, ok := res.(*splice); ok {
+				return finish(nil, errors.New("unquote-splicing is not allowed at top level of a quasiquote"))
+			}
+			return returned(res)
+		})
 	case "set!":
 		return evalAssignment(args, env)
 	case "define":

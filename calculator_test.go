@@ -1498,3 +1498,49 @@ func TestMachineStack(t *testing.T) {
 		})
 	}
 }
+
+func TestMachineCancelNestedWork(t *testing.T) {
+	for _, tc := range []struct{ name, src string }{
+		{"macro", "(begin (defmacro spin () (let loop () (loop))) (spin))"},
+		{"inspect", "(begin (defmacro spin () (let loop () (loop))) (macroexpand-all '(list (spin))))"},
+		{"unquote", "(quasiquote (a (unquote (let loop () (loop)))))"},
+		{"map", "(map (lambda (x) (let loop () (loop))) '(1))"},
+		{"fold", "(fold (lambda (a x) (let loop () (loop))) 0 '(1))"},
+		{"filter", "(filter (lambda (x) (let loop () (loop))) '(1))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, err := InitEnvironment()
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := NewMachine(parseExpr(t, tc.src), env)
+			if m.RunSteps(1000) {
+				t.Fatal("unexpected completion")
+			}
+			m.Cancel()
+			if _, err := m.Run(); !errors.Is(err, context.Canceled) || *env.expansionDepth != 0 {
+				t.Fatalf("cancel: %v depth %d", err, *env.expansionDepth)
+			}
+		})
+	}
+}
+
+func TestMachineCancelLoadAndPort(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	code := fmt.Sprintf("(begin (define old (current-output-port)) (define saved #f) (call-with-output-file %q (lambda (p) (write '(let loop () (loop)) p))) (with-output-to-file %q (lambda () (set! saved (current-output-port)) (load %q))))", dir+"/loop", dir+"/out", dir+"/loop")
+	m := NewMachine(parseExpr(t, code), env)
+	if m.RunSteps(2000) || !slices.Contains(m.Stack(), "load") {
+		t.Fatalf("expected suspended load, stack %v", m.Stack())
+	}
+	m.Cancel()
+	if v, err := actualValue(parseExpr(t, "(eq? old (current-output-port))"), env); err != nil || v != Boolean(true) {
+		t.Fatalf("restore: %v %v", v, err)
+	}
+	if _, err := Eval(parseExpr(t, "(write 1 saved)"), env); err == nil || !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("close: %v", err)
+	}
+}

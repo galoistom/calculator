@@ -13,27 +13,17 @@ func (contextualAction) exprNode()       {}
 func (a contextualAction) Print() string { return a.name }
 
 func registerContextualActions(env *Environment) {
-	for _, name := range []string{"map", "for-each", "vector-map", "vector-for-each"} {
+	for _, name := range []string{"map", "for-each", "vector-map", "vector-for-each", "filter", "fold"} {
 		env.Define(name, contextualAction{name, func(args []Expr, env *Environment) evalStep {
-			return finish(evalListCall(name, args, env))
+			return sequenceCall(name, args, env)
 		}})
 	}
-	env.Define("filter", contextualAction{"filter", func(args []Expr, env *Environment) evalStep {
-		return finish(evalFilter(args, env))
-	}})
-	env.Define("fold", contextualAction{"fold", func(args []Expr, env *Environment) evalStep {
-		return finish(evalFold(args, env))
-	}})
 	env.Define("apply", contextualAction{"apply", evalFuncApply})
 	registerExpansion(env)
 	env.Define("eval", contextualAction{"eval", evalCodeValue})
 }
 
-// applyValues protects data such as symbols and lists from being evaluated as code.
-func applyValues(proc Expr, values []Expr, env *Environment) (Expr, error) {
-	return run(tailValues(proc, values, env))
-}
-
+// Protect data values from interpretation as code.
 func tailValues(proc Expr, values []Expr, env *Environment) evalStep {
 	return applyMixed(proc, nil, values, env)
 }
@@ -104,18 +94,6 @@ func listOfDelayedArgs(exps []Expr, env *Environment) []Expr {
 		}
 	}
 	return res
-}
-
-func listOfArgValues(exps []Expr, env *Environment) ([]Expr, error) {
-	res := make([]Expr, len(exps))
-	var err error
-	for k, i := range exps {
-		res[k], err = actualValue(i, env)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return res, nil
 }
 
 func asArg(e Expr) Expr {
