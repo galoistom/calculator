@@ -72,3 +72,28 @@ func (env *Environment) Extend(names, values []Expr) (*Environment, error) {
 	}
 	return child, nil
 }
+
+// An environment is an opaque handle. Equality uses scope identity.
+func (*Environment) exprNode()     {}
+func (*Environment) Print() string { return "#<environment>" }
+
+func registerEnvironments(builtins, interaction *Environment) {
+	primitive(builtins, "environment?", 1, func(args []Expr) (Expr, error) {
+		_, ok := args[0].(*Environment)
+		return truth(ok), nil
+	})
+	primitive(builtins, "interaction-environment", 0, func([]Expr) (Expr, error) {
+		return interaction, nil
+	})
+	for _, name := range []string{"scheme-report-environment", "null-environment"} {
+		primitive(builtins, name, 1, func(args []Expr) (Expr, error) {
+			if !sameObject(args[0], integer(5)) {
+				return nil, fmt.Errorf("%s supports only version 5", name)
+			}
+			if name == "null-environment" {
+				return NewEnvironment(nil), nil
+			}
+			return InitEnvironment()
+		})
+	}
+}

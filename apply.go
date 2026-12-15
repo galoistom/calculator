@@ -137,12 +137,23 @@ func evalFuncApply(args []Expr, env *Environment) evalStep {
 }
 
 func evalCodeValue(args []Expr, env *Environment) evalStep {
-	if len(args) != 1 {
-		return finish(nil, fmt.Errorf("eval expects one argument"))
+	if len(args) < 1 || len(args) > 2 {
+		return finish(nil, fmt.Errorf("eval expects one argument and an optional environment"))
 	}
 	code, err := actualValue(args[0], env)
 	if err != nil {
 		return finish(nil, err)
+	}
+	if len(args) == 2 {
+		target, err := actualValue(args[1], env)
+		if err != nil {
+			return finish(nil, err)
+		}
+		scope, ok := target.(*Environment)
+		if !ok {
+			return finish(nil, fmt.Errorf("eval expects an environment as its second argument"))
+		}
+		env = scope
 	}
 	return evalGenerated(code, env)
 }

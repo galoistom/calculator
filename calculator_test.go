@@ -788,7 +788,7 @@ func TestEvalFirstClassApplyAndEval(t *testing.T) {
 	mustEval(t, "((lambda (run x) (run '(+ x 2))) eval 40)", "42")
 	mustEval(t, "(let ((x 41)) (define run eval) (let ((eval +)) (run 'x)))", "41")
 	mustEval(t, "(list (symbol? apply) (symbol? 'apply) (eq? eval apply))", "(listof #f #t #f)")
-	mustError(t, "(define run eval) (run 1 2)", "eval expects one argument")
+	mustError(t, "(define run eval) (run 1 2)", "eval expects an environment")
 	mustError(t, "(define run apply) (run + 1)", "expects a list")
 }
 
@@ -1309,4 +1309,16 @@ func TestEvalStreamDemand(t *testing.T) {
 	mustError(t, "(stream-take (integers-from 1) -1)", "index")
 	mustError(t, "(stream-drop null 1/2)", "index")
 	mustError(t, "(stream-append '(1 2))", "expects streams")
+}
+
+func TestEvalEnvironmentObjects(t *testing.T) {
+	mustEval(t, "(define x 40) (let ((x 1)) (list (eval 'x) (eval 'x (interaction-environment))))", "(listof 1 40)")
+	mustEval(t, "(define e (scheme-report-environment 5)) (eval '(define x 40) e) (apply eval (list '(+ x 2) e))", "42")
+	mustEval(t, "(define e (null-environment 5)) (eval '((lambda (x) (if #t x 1)) 42) e)", "42")
+	mustEval(t, "(define + 1) (eval '(gcd 42 84) (scheme-report-environment 5))", "42")
+	mustEval(t, "(environment? (interaction-environment))", "#t")
+	mustError(t, "(eval '(+ 1 2) (null-environment 5))", "unbound")
+	mustError(t, "(eval '(define x 1) (scheme-report-environment 5)) x", "unbound")
+	mustError(t, "(scheme-report-environment 4)", "version")
+	mustError(t, "(eval 1 2 3)", "eval")
 }

@@ -271,7 +271,12 @@ func InitEnvironment() (*Environment, error) {
 	registerCharacters(env)
 	registerStrings(env)
 	registerOutput(env)
-	return loadLibrary(env)
+	interaction, err := loadLibrary(env)
+	if err != nil {
+		return nil, err
+	}
+	registerEnvironments(env, interaction)
+	return interaction, nil
 }
 
 func sameObject(a, b Expr) bool {
@@ -694,7 +699,7 @@ func evalExpression(exp Expr, env *Environment) evalStep {
 		return finish(nil, nil)
 	}
 	switch x := exp.(type) {
-	case Boolean, Character, *Promise, *Vector, *Thunk, Number, *String, Action, contextualAction, Procedure, Macro:
+	case *Environment, Boolean, Character, *Promise, *Vector, *Thunk, Number, *String, Action, contextualAction, Procedure, Macro:
 		return finish(x, nil)
 	case Symbol:
 		if v, err := env.Lookup(x.content); err == nil {
