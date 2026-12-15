@@ -173,6 +173,7 @@ type TokenType int
 const (
 	INVALID TokenType = iota
 	LPAREN
+	VECTOR
 	RPAREN
 	NUMBER
 	IDENT

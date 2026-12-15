@@ -861,3 +861,17 @@ func TestTailCallResults(t *testing.T) {
 	// Non-tail calls still have work to do after the nested evaluation returns.
 	mustEval(t, "(let loop ((n 20)) (if (= n 0) 0 (+ n (loop (- n 1)))))", "210")
 }
+
+func TestEvalVectors(t *testing.T) {
+	mustEval(t, "#(1 2 #(3))", "#(1 2 #(3))")
+	mustEval(t, "(vector (+ 1 2) 4)", "#(3 4)")
+	mustEval(t, "(define v (make-vector 3 0)) (define w v) (vector-set! w 1 42) v", "#(0 42 0)")
+	mustEval(t, "(define v (vector 1 2 3)) (define c (vector-copy v 1 3)) (vector-set! v 2 0) c", "#(2 3)")
+	mustEval(t, "(vector-map + #(1 2) #(3 4))", "#(4 6)")
+	mustEval(t, "(define n 0) (vector-for-each (lambda (x) (set! n (+ n x))) #(1 2)) n", "3")
+	mustEval(t, "(vector (vector? #()) (vector-length #(1 2)) (vector-ref #(3) 0))", "#('true 2 3)")
+	mustError(t, "(vector-map + #() #(1))", "length")
+	mustError(t, "(vector-set! #() 0 3)", "index")
+	mustError(t, "(vector-ref #(1) -1)", "index")
+	mustError(t, "(define v (vector 1)) (vector-set! v 0 v) v", "cyclic")
+}

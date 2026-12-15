@@ -48,7 +48,7 @@ func (p *valuePrinter) write(v Expr) error {
 			return nil
 		}
 		key = &x.args[0]
-	case *Hash:
+	case *Hash, *Vector:
 		key = x
 	default:
 		b.WriteString(Print(v))
@@ -65,6 +65,16 @@ func (p *valuePrinter) write(v Expr) error {
 		b.WriteString("(listof")
 		for _, item := range x.args {
 			b.WriteByte(' ')
+			if err := p.write(item); err != nil {
+				return err
+			}
+		}
+	case *Vector:
+		b.WriteString("#(")
+		for i, item := range x.elements {
+			if i > 0 {
+				b.WriteByte(' ')
+			}
 			if err := p.write(item); err != nil {
 				return err
 			}

@@ -726,6 +726,7 @@ func InitEnvironment() (*Environment, error) {
 	for name, action := range primitiveAction {
 		env.Define(name, action)
 	}
+	registerVectors(env)
 	registerContextualActions(env)
 	return env, nil
 }
@@ -1284,7 +1285,7 @@ func evalExpression(exp Expr, env *Environment) evalStep {
 		return finish(nil, nil)
 	}
 	switch x := exp.(type) {
-	case *Thunk, Number, String, Action, contextualAction, Procedure, Macro:
+	case *Vector, *Thunk, Number, String, Action, contextualAction, Procedure, Macro:
 		return finish(x, nil)
 	case Symbol:
 		if v, err := env.Lookup(x.content); err == nil {

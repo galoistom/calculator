@@ -13,7 +13,7 @@ func (contextualAction) exprNode()       {}
 func (a contextualAction) Print() string { return a.name }
 
 func registerContextualActions(env *Environment) {
-	for _, name := range []string{"map", "for-each"} {
+	for _, name := range []string{"map", "for-each", "vector-map", "vector-for-each"} {
 		env.Define(name, contextualAction{name, func(args []Expr, env *Environment) evalStep {
 			return finish(evalListCall(name, args, env))
 		}})

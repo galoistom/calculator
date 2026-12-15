@@ -13,29 +13,39 @@ func evalListCall(name string, args []Expr, env *Environment) (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	lists := make([]List, len(args)-1)
+	vector := name == "vector-map" || name == "vector-for-each"
+	collect := name == "map" || name == "vector-map"
+	lists := make([][]Expr, len(args)-1)
 	for i, arg := range args[1:] {
 		value, err := actualValue(arg, env)
 		if err != nil {
 			return nil, err
 		}
-		list, ok := value.(List)
-		if !ok {
-			return nil, fmt.Errorf("%s expects a list at argument %d", name, i+2)
+		if vector {
+			v, ok := value.(*Vector)
+			if !ok {
+				return nil, fmt.Errorf("%s expects a vector at argument %d", name, i+2)
+			}
+			lists[i] = v.elements
+		} else {
+			l, ok := value.(List)
+			if !ok {
+				return nil, fmt.Errorf("%s expects a list at argument %d", name, i+2)
+			}
+			lists[i] = l.args
 		}
-		if i > 0 && len(list.args) != len(lists[0].args) {
-			return nil, fmt.Errorf("%s expects lists of equal length", name)
+		if i > 0 && len(lists[i]) != len(lists[0]) {
+			return nil, fmt.Errorf("%s expects sequences of equal length", name)
 		}
-		lists[i] = list
 	}
 	var results []Expr
-	if name == "map" {
-		results = make([]Expr, len(lists[0].args))
+	if collect {
+		results = make([]Expr, len(lists[0]))
 	}
-	for i := range lists[0].args {
+	for i := range lists[0] {
 		row := make([]Expr, len(lists))
 		for j, list := range lists {
-			row[j] = list.args[i]
+			row[j] = list[i]
 		}
 		result, err := applyValues(proc, row, env)
 		if err != nil {
@@ -45,12 +55,15 @@ func evalListCall(name string, args []Expr, env *Environment) (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		if name == "map" {
+		if collect {
 			results[i] = result
 		}
 	}
-	if name == "for-each" {
+	if !collect {
 		return nil, nil
+	}
+	if vector {
+		return &Vector{results}, nil
 	}
 	return List{results}, nil
 }

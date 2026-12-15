@@ -124,6 +124,11 @@ func (l *Lexer) nextToken() Token {
 	}
 	ch := l.input[l.position]
 	switch ch {
+	case '#':
+		if l.position+1 < len(l.input) && l.input[l.position+1] == '(' {
+			l.position += 2
+			return Token{Type: VECTOR, Value: "#("}
+		}
 	case '(':
 		l.position++
 		return Token{Type: LPAREN, Value: "("}
@@ -203,7 +208,7 @@ func (p *Parser) Parse() (Expr, error) {
 	case STRING:
 		p.position++
 		return String{content: x.Value}, nil
-	case LPAREN:
+	case VECTOR, LPAREN:
 		p.position++
 		res := List{args: []Expr{}}
 		for {
@@ -221,6 +226,9 @@ func (p *Parser) Parse() (Expr, error) {
 			res.args = append(res.args, t)
 		}
 		p.position++
+		if x.Type == VECTOR {
+			return &Vector{res.args}, nil
+		}
 		return res, nil
 	case EOF:
 		p.position++
