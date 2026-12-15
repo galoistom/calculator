@@ -18,11 +18,12 @@ type syntaxRule struct {
 // Sequence nodes retain their original shape. Repetition belongs to the
 // preceding element. vars lists the captures that determine its length.
 type ruleNode struct {
-	source Expr
-	items  []*ruleNode
-	tail   *ruleNode
-	repeat bool
-	vars   []Symbol
+	source  Expr
+	items   []*ruleNode
+	tail    *ruleNode
+	repeat  bool
+	literal bool
+	vars    []Symbol
 }
 
 func compileSyntax(name Symbol, rhs Expr, env *Environment) (Macro, error) {
@@ -55,9 +56,9 @@ func compileSyntax(name Symbol, rhs Expr, env *Environment) (Macro, error) {
 			return Macro{}, fmt.Errorf("syntax-rules: invalid pattern keyword")
 		}
 		rule := syntaxRule{depths: make(map[Symbol]int)}
-		rule.pattern, err = rule.compile(p.cdr, rules.literals, 0, false)
+		rule.pattern, err = rule.compile(p.cdr, rules.literals, 0, false, make(map[Expr]bool))
 		if err == nil {
-			rule.template, err = rule.compile(pair[1], rules.literals, 0, true)
+			rule.template, err = rule.compile(pair[1], rules.literals, 0, true, make(map[Expr]bool))
 		}
 		if err != nil {
 			return Macro{}, fmt.Errorf("syntax-rules %s: %w", name.content, err)
@@ -66,9 +67,10 @@ func compileSyntax(name Symbol, rhs Expr, env *Environment) (Macro, error) {
 	}
 	return Macro{name: name.content, defEnv: env, rules: rules}, nil
 }
+
 func named(v Expr, name string) bool { s, ok := v.(Symbol); return ok && s.content == name }
 
-func (r *syntaxRule) compile(v Expr, literals map[Symbol]bool, depth int, template bool) (*ruleNode, error) {
+func (r *syntaxRule) compile(v Expr, literals map[Symbol]bool, depth int, template bool, active map[Expr]bool) (*ruleNode, error) {
 	n := &ruleNode{source: v}
 	var items []Expr
 	var tail Expr = Nil{}
@@ -77,6 +79,7 @@ func (r *syntaxRule) compile(v Expr, literals map[Symbol]bool, depth int, templa
 		if x.content == "..." {
 			return nil, fmt.Errorf("misplaced ellipsis")
 		}
+		n.literal = literals[x]
 		if !template && !literals[x] && x.content != "_" {
 			if _, exists := r.depths[x]; exists {
 				return nil, fmt.Errorf("duplicate pattern variable %s", x.content)
@@ -103,6 +106,11 @@ func (r *syntaxRule) compile(v Expr, literals map[Symbol]bool, depth int, templa
 	default:
 		return n, nil
 	}
+	if active[v] {
+		return nil, fmt.Errorf("cyclic syntax-rules clause")
+	}
+	active[v] = true
+	defer delete(active, v)
 	for i := 0; i < len(items); i++ {
 		repeat := i+1 < len(items) && named(items[i+1], "...")
 		level := depth
@@ -112,7 +120,7 @@ func (r *syntaxRule) compile(v Expr, literals map[Symbol]bool, depth int, templa
 				return nil, fmt.Errorf("pattern ellipsis must be final")
 			}
 		}
-		child, err := r.compile(items[i], literals, level, template)
+		child, err := r.compile(items[i], literals, level, template, active)
 		if err != nil {
 			return nil, err
 		}
@@ -127,7 +135,7 @@ func (r *syntaxRule) compile(v Expr, literals map[Symbol]bool, depth int, templa
 		n.vars = append(n.vars, child.vars...)
 	}
 	if tail != (Nil{}) {
-		child, err := r.compile(tail, literals, depth, template)
+		child, err := r.compile(tail, literals, depth, template, active)
 		if err != nil {
 			return nil, err
 		}
@@ -160,6 +168,7 @@ func (r *syntaxRules) rewrite(input Expr, def, use *Environment) (Expr, error) {
 	}
 	return nil, fmt.Errorf("no matching syntax-rules pattern")
 }
+
 func indexPath(path string, i int) string { return path + "/" + strconv.Itoa(i) }
 
 func (m *ruleMatch) match(n *ruleNode, v Expr, path string) bool {
@@ -170,7 +179,7 @@ func (m *ruleMatch) match(n *ruleNode, v Expr, path string) bool {
 			m.values[captureKey{p, path}] = v
 			return true
 		}
-		if p.content == "_" {
+		if p.content == "_" && !n.literal {
 			return true
 		}
 		id, ok := v.(Symbol)
@@ -247,7 +256,7 @@ func (m *ruleMatch) emit(n *ruleNode, paths []string) (Expr, error) {
 		if d, ok := m.rule.depths[s]; ok {
 			return m.values[captureKey{s, paths[d]}], nil
 		}
-		if s.content == "&rest" || s.content == "_" {
+		if s.content == "&rest" {
 			return s, nil
 		}
 		mark := m.marks[s.mark]

@@ -8,7 +8,9 @@ import (
 )
 
 var keywords = map[string]bool{
-	"let-values": true, "define-values": true, "define-syntax": true, "let-syntax": true, "letrec-syntax": true, "syntax-rules": true, "delay": true, "quote": true, "quasiquote": true, "unquote": true, "unquote-splicing": true,
+	"let-values": true, "define-values": true,
+	"define-syntax": true, "let-syntax": true, "letrec-syntax": true, "syntax-rules": true,
+	"delay": true, "quote": true, "quasiquote": true, "unquote": true, "unquote-splicing": true,
 	"set!": true, "define": true, "let": true, "let*": true, "letrec": true, "if": true, "and": true, "or": true,
 	"lambda": true, "begin": true, "defmacro": true, "cond": true,
 }
@@ -547,8 +549,10 @@ func evalExpression(exp Expr, env *Environment) evalStep {
 		return finish(nil, nil)
 	}
 	switch x := exp.(type) {
-	case *Tuple, *Continuation, *Port, eofObject, *Environment, Boolean, Character, *Promise, *Vector, *Thunk, Number, *String, Action, contextualAction, Procedure, Macro:
+	case *Tuple, *Continuation, *Port, eofObject, *Environment, Boolean, Character, *Promise, *Thunk, Number, *String, Action, contextualAction, Procedure, Macro:
 		return finish(x, nil)
+	case *Vector:
+		return returned(syntaxDatum(x))
 	case Symbol:
 		if v, err := env.lookupSymbol(x); err == nil {
 			return finish(v, nil)

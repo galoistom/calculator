@@ -49,9 +49,8 @@ func (p *pattern) match(v Expr) ([]Expr, error) {
 
 func (p *pattern) bind(env *Environment, xs []Expr) {
 	for i, v := range p.names {
-		name := v.(Symbol).key()
-		if name != "_" {
-			env.Define(name, xs[i])
+		if !named(v, "_") {
+			env.Define(v.(Symbol).key(), xs[i])
 		}
 	}
 }
@@ -65,8 +64,7 @@ func (p *pattern) assign(rhs Expr, env *Environment, update bool) evalStep {
 	if update {
 		// Resolve every destination before any RHS side effects.
 		for i, v := range p.names {
-			name := v.(Symbol).key()
-			if name == "_" {
+			if named(v, "_") {
 				continue
 			}
 			scope, key := env.binding(v.(Symbol))

@@ -188,7 +188,7 @@ func expandBindings(items []Expr, env *Environment, depth int) evalStep {
 func mask(env *Environment, v Expr) {
 	if p, ok := v.(*pattern); ok {
 		for _, n := range p.names {
-			if n != (Symbol{content: "_"}) {
+			if !named(n, "_") {
 				if sym, ok := n.(Symbol); ok {
 					env.Define(sym.key(), nil)
 				}
@@ -202,7 +202,7 @@ func mask(env *Environment, v Expr) {
 
 func maskDefinition(env *Environment, code Expr) {
 	p, ok := code.(*Pair)
-	if !ok || p.car != (Symbol{content: "define"}) && p.car != (Symbol{content: "defmacro"}) {
+	if !ok || !named(p.car, "define") && !named(p.car, "defmacro") && !named(p.car, "define-syntax") {
 		return
 	}
 	if _, err := env.lookupSymbol(p.car.(Symbol)); err == nil {

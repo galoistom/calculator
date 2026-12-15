@@ -1780,6 +1780,12 @@ func TestEvalDeepContinuation(t *testing.T) {
 }
 
 func TestEvalSyntaxHygiene(t *testing.T) {
+	mustEval(t, "(define-syntax m (syntax-rules () ((_) #(tag)))) (equal? (m) #(tag))", "#t")
+	mustEval(t, "(define-syntax m (syntax-rules () ((_ x) `(tag ,x)))) (equal? (m 1) '(tag 1))", "#t")
+	mustEval(t, "(define-syntax m (syntax-rules () ((_ x) (let ((_ 1)) (+ _ x))))) (let ((_ 41)) (m _))", "42")
+	mustEval(t, "(define-syntax m (syntax-rules () ((_ x) (set! [x _] (values 42 0))))) (define a 0) (m a) a", "42")
+	mustEval(t, "(define-syntax m (syntax-rules (_) ((_ _) 1) ((_ x) 2))) (list (m _) (m z))", "(listof 1 2)")
+	mustError(t, "(define v (vector 0)) (vector-set! v 0 v) (eval (list 'define-syntax 'm (list 'syntax-rules '() (list '(_) v))))", "cyclic")
 	const inc = "(define-syntax inc (syntax-rules () ((_ x) (+ x 1)))) "
 	for code, want := range map[string]string{
 		inc + "(let ((+ -)) (inc 10))":                                                              "11",

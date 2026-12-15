@@ -16,6 +16,11 @@ func newTemplate(env *Environment, inspectDepth int) *templateWalker {
 
 func (w *templateWalker) walk(v Expr, level int) evalStep {
 	switch v.(type) {
+	case Symbol:
+		if w.inspectDepth == 0 {
+			return returned(syntaxDatum(v))
+		}
+		return returned(v)
 	case *Pair, *Vector:
 		if w.path[v] {
 			return finish(nil, fmt.Errorf("cyclic quasiquote"))
@@ -83,6 +88,9 @@ func (w *templateWalker) pair(p *Pair, level int) evalStep {
 				child = expandTree(arg.car, w.env, w.inspectDepth)
 			} else {
 				child = w.walk(arg.car, level)
+			}
+			if w.inspectDepth == 0 {
+				sym.mark = nil
 			}
 			return then("nested quote", child, func(inner Expr) evalStep { return returned(makeList(sym, inner)) })
 		}

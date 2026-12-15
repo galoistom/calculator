@@ -212,8 +212,67 @@ Conversions allocate a new container and share nested objects.
 Use =vector-for-each= for side effects. Like =vector-map=, it accepts
 one or more vectors of equal length.
 
+* Hygienic macros
+Use =define-syntax= with =syntax-rules= for pattern-based macros.
+Rules are tried in order against unevaluated syntax. The first match
+supplies the template. Caller expressions retain their bindings.
+Each expansion gives template identifiers a fresh mark. Free names
+resolve in the transformer's definition environment.
+
+#+begin_src scheme
+(define-syntax inc
+  (syntax-rules ()
+    ((_ x) (+ x 1))))
+(let ((+ -)) (inc 10))              ; 11
+
+(define-syntax swap!
+  (syntax-rules ()
+    ((_ a b)
+     (let ((tmp a))
+       (begin tmp (set! a b) (set! b tmp))))))
+(define tmp 1)
+(define y 2)
+(swap! tmp y)
+(list tmp y)                         ; (listof 2 1)
+#+end_src
+
+The first expression in =begin= forces the saved value before either
+assignment. The macro's temporary and the caller's =tmp= are distinct.
+
+The first pattern position stands for the macro keyword. Elsewhere
+=_= is a wildcard unless listed as a literal. Literal identifiers
+match by lexical binding, or by spelling if both are unbound. Other
+identifiers capture syntax and must appear only once in the pattern.
+
+#+begin_src scheme
+(define-syntax collect
+  (syntax-rules (from)
+    ((_ from x ...) (list x ...))))
+(collect from)                       ; (listof)
+(collect from 1 2 3)                 ; (listof 1 2 3)
+#+end_src
+
+Patterns support lists, dotted tails, vectors and bracket targets.
+A repeated pattern followed by =...= must come last at its level.
+Nested repetitions preserve empty groups. Variables repeated together
+in a template must have matching lengths.
+
+=let-syntax= defines local macros whose transformers see the outer
+scope. =letrec-syntax= also makes the local macros visible to one
+another. Both limit the bindings to the body.
+
+#+begin_src scheme
+(let-syntax ((twice (syntax-rules () ((_ x) (* 2 x)))))
+  (twice 21))                        ; 42
+#+end_src
+
+The inspection procedures below support both macro systems. Printed
+identifiers omit marks. Pass the returned syntax directly to =eval=
+to preserve its binding information. Keep using =defmacro= when the
+transformer needs to run arbitrary Scheme code.
+
 * Inspecting macros
-Normal evaluation expands macros on demand. A transformer receives raw
+Normal evaluation expands macros on demand. A =defmacro= transformer receives raw
 arguments and runs in its definition environment. The resulting code
 runs in the caller's environment. Unused lazy arguments and skipped
 branches stay untouched.
