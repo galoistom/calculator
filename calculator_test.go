@@ -2109,3 +2109,45 @@ func TestCompilerBootstrap(t *testing.T) {
 		t.Logf("stage %d compiled compiler.scm and passed execution checks", generation)
 	}
 }
+
+func TestCompilerBootstrapRetry(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := parseExpr(t, "(eval (core-expand '(let ((x 40)) (+ x 2))))")
+	interrupted := NewMachine(src, env)
+	if interrupted.RunSteps(1000) || !slices.Contains(interrupted.Stack(), "bootstrap") {
+		t.Fatalf("expected pending bootstrap, got %v", interrupted.Stack())
+	}
+	interrupted.Cancel()
+	if _, err := interrupted.Run(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel: %v", err)
+	}
+	// User definitions must be invisible to the compiler and visible to
+	// expressions it compiles. Neither partial nor completed loads leak names.
+	for _, name := range []string{"lower", "expand-head", "core-id", "body", "template", "map", "match"} {
+		env.Define(name, integer(42))
+	}
+	for i := range 2 {
+		m := NewMachine(src, env)
+		started := false
+		for !m.Done() {
+			if m.current.kind == enter && m.current.request.frame.name == "bootstrap" {
+				started = true
+			}
+			m.Step()
+		}
+		v, err := m.Run()
+		if started != (i == 0) || err != nil || Print(v) != "42" {
+			t.Fatalf("call %d: bootstrap=%v result=%v err=%v", i, started, v, err)
+		}
+	}
+	if _, err := env.Lookup("bind-formals"); err == nil {
+		t.Fatal("leaked compiler bridge")
+	}
+	v, err := NewMachine(parseExpr(t, "(eval (core-expand '(+ lower map)))"), env).Run()
+	if err != nil || Print(v) != "84" {
+		t.Fatalf("caller bindings: %v %v", v, err)
+	}
+}

@@ -321,6 +321,37 @@ Parsed list forms carry a source span. Generated forms track the macro
 invocation chain. Reanalyze after mutating a program or changing its
 environment. The pass limits nested syntax to 512 levels.
 
+** Bootstrapping the front end
+The first =core-expand= in an interpreter builds its compiler in memory.
+
+1. The ordinary evaluator loads =stdlib/compiler.scm= into a private
+   scope with access to the standard library. This is stage zero.
+2. Stage zero lowers that same source to Core Scheme. The host validates
+   the result and loads it into a fresh scope to produce stage one.
+3. Stage one compiles the requested expression and all subsequent requests
+   in that interpreter. Interrupting bootstrap leaves the compiler
+   unpublished, so a later request can retry.
+
+The Scheme source controls traversal, sequencing, function shorthand,
+local bindings, =cond=, quasiquote and code generation. It uses =match=
+to parse clauses and recursive binding groups. The private macros in
+=stdlib/syntax.scm= handle derived forms, including =let-values= and
+=define-values=. The Go host supplies the reader, evaluator, hygienic
+macro execution, lexical environment operations, source tracking and
+Core validation. The output runs on the existing evaluation machine.
+No bytecode or executable file is produced.
+
+Run this check after changing the compiler or its host interface.
+
+#+begin_src bash
+go test -run '^TestCompilerBootstrap' -count=1 -v .
+#+end_src
+
+The test uses stage one to compile the same source again. It compares
+the generated syntax and binding IDs after normalizing fresh names,
+then runs programs compiled by both generations. A separate test
+interrupts startup and checks retry, reuse and scope isolation.
+
 * Hygienic macros
 Use =define-syntax= with =syntax-rules= for pattern-based macros.
 Rules are tried in order against unevaluated syntax. The first match
