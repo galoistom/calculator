@@ -212,6 +212,57 @@ Conversions allocate a new container and share nested objects.
 Use =vector-for-each= for side effects. Like =vector-map=, it accepts
 one or more vectors of equal length.
 
+* Pattern matching
+=match= evaluates its subject once and tries clauses in order. Each
+clause has a pattern, optional guards and one or more body expressions.
+Square brackets and parentheses both work as clause delimiters.
+A missing match raises an error. Use =_= for a catch-all clause.
+
+#+begin_src scheme
+(match '(let ((x 40) (y 2)) (+ x y))
+  [`(let ((,names ,rhs) ...) ,body ..1)
+   `((lambda ,names ,@body) ,@rhs)]
+  [_ (error "expected let")])
+; ((lambda (x y) (+ x y)) 40 2)
+
+(match (tuple 40 2)
+  [(tuple (? number? a) (? number? b))
+   #:do [(define total (+ a b))]
+   #:when (positive? total)
+   total]
+  [_ 0])                               ; 42
+
+(map (match-lambda [(cons a b) (+ a b)]) '((1 . 2) (3 . 4)))
+; (listof 3 7)
+#+end_src
+
+This dialect implements a subset of [[https://docs.racket-lang.org/reference/match.html][Racket match]] in =stdlib/match.scm=.
+- An identifier binds a value. Reusing a name in a pattern requires
+  =equal?= values. Quote a symbol to match it literally. Use =(== expr)=
+  to compare with an existing value.
+- Use =cons=, =list=, =list*= or =list-rest= for pairs and lists.
+  =vector= and the local =tuple= pattern match indexed sequences.
+  In quasiquote, identifiers are literal and commas introduce patterns.
+- A repeated pattern collects each variable into a list. Use =...= or
+  =___= for zero or more, and =..1= or =__1= for one or more. Counts
+  can be larger. Repetition tries the longest prefix first and backs
+  up to satisfy later patterns. Nested groups retain empty lists.
+- Combine patterns with =and=, =or= and =not=. Alternatives must bind
+  the same names. Use =(? predicate pat ...)= to test the input and
+  =(app f pat)= to match a computed result. Multiple result patterns
+  in =app= unpack a tuple.
+- Place =(=> retry)= immediately after the pattern to bind a procedure
+  that abandons the clause and tries the next one. Guards and bodies
+  see the captures. Avoid mutating the subject during matching.
+- The reader recognizes =#:when= and =#:do= as option symbols.
+  Racket structures, hash patterns, regexps and user-defined match
+  expanders are outside this subset.
+
+Run =go run . -f examples/desugar.scm= to try a small Scheme compiler
+pass. It expands the matcher once with =core-expand= before traversing
+the input, rewrites a function definition and a local binding, then
+evaluates the generated program. The final result is 42.
+
 * Core Scheme
 =core-expand= takes one datum and returns executable Scheme data.
 Use =write= to see the syntax, =car= and =cdr= to inspect it, and
