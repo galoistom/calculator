@@ -160,6 +160,10 @@ func initEnvironment(ioState *ports) (*Environment, error) {
 
 func sameObject(a, b Expr) bool {
 	switch x := a.(type) {
+	case Symbol:
+		// Syntax marks guide lexical resolution. Lisp data comparisons use
+		// symbol spellings, including the private names of generated symbols.
+		return named(b, x.content)
 	case Number:
 		y, ok := b.(Number)
 		return ok && x.exact() == y.exact() && x.equal(y)

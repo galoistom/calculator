@@ -1863,6 +1863,12 @@ func TestParseSourceSpan(t *testing.T) {
 }
 
 func TestEvalCoreExpand(t *testing.T) {
+	mustEval(t, "(eq? (car (core-expand '(and a b))) 'if)", "#t")
+	mustEval(t, "(equal? (core-expand '(define (id x) x)) '(define id (lambda (x) x)))", "#t")
+	mustEval(t, "(eval (core-expand (core-expand '(let ((x 40)) (+ x 2)))))", "42")
+	mustError(t, "(core-expand '(let ((x)) x))", "1:15 via [let]")
+	mustEval(t, "(define n 0) (defmacro m () (set! n (+ n 1)) 42) (define code (core-expand '(m))) (list (eval code) (eval code) n)", "(listof 42 42 1)")
+	mustEval(t, "(define n 0) (define p (make-promise (lambda () (set! n (+ n 1)) n))) (list n (force p) (force p))", "(listof 0 1 1)")
 	mustEval(t, "(core-expand '(define (abs x) (cond ((< x 0) (- x)) (else x))))", "(listof 'define 'abs (listof 'lambda (listof 'x) (listof 'if (listof '< 'x 0) (listof '- 'x) 'x)))")
 	mustEval(t, "(define code (core-expand '(let ((x 40)) (+ x 2)))) (list (pair? code) (pair? (car code)) (core? code) (eval code))", "(listof #t #t #t 42)")
 	mustEval(t, "(define code (core-expand '(+ 1 2))) (set-car! (cdr code) 40) (eval code)", "42")
@@ -1883,6 +1889,11 @@ func TestEvalCoreExpand(t *testing.T) {
 
 func TestEvalCoreEquivalence(t *testing.T) {
 	cases := []string{
+		"(begin (define x 42) (define-syntax get (syntax-rules () ((_) x))) (let ((x 1)) (get)))",
+		"(begin (define x 42) (define p (delay (define x 3))) (force p) x)",
+		"(begin (or #f (define x 4)) x)",
+		"(begin (cond (#f) (else (define x 4))) x)",
+		"(begin (define x 1) (define (f n) (if (= n 0) x (f (- n 1)))) (f 42))",
 		"(let ((x 1) (skip (/ 1 0))) (+ x 41))",
 		"(let* ((x 40) (x (+ x 2))) x)",
 		"(let ((loop 42)) (let loop ((n loop)) n))",

@@ -64,7 +64,13 @@ func coreFormals(v Expr, env *Environment) Expr {
 func maskCoreDefinition(env *Environment, v Expr) {
 	switch x := v.(type) {
 	case Symbol:
-		env.Define(x.key(), coreLocal{x})
+		key := x.key()
+		if x.mark != nil && x.mark.local {
+			original := x
+			original.mark = x.mark.previous
+			key = original.key()
+		}
+		env.Define(key, coreLocal{x})
 	case *pattern:
 		for _, n := range x.names {
 			if !named(n, "_") {

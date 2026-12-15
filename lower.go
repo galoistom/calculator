@@ -97,7 +97,8 @@ func (c corePass) head(v Expr, env *Environment, o *Origin, depth int, trace exp
 				*origin = *o
 			}
 			origin.Macros = append(slices.Clip(origin.Macros), macro.name)
-			return trace.expand(macro, args, env, func(code Expr) evalStep { return c.head(code, env, origin, depth, trace) })
+			step := trace.expand(macro, args, env, returned)
+			return push(step, frame{name: "core rewrite", unwind: origin.wrap, resume: func(code Expr) evalStep { return c.head(code, env, origin, depth, trace) }})
 		}
 	}
 	if name == "define-values" || name == "let-values" {
@@ -149,7 +150,7 @@ func (c corePass) head(v Expr, env *Environment, o *Origin, depth int, trace exp
 		local := env
 		if name == "define" {
 			local = NewEnvironment(env)
-			maskCoreDefinition(local, target)
+			target = coreTarget(target, local, true)
 		} else {
 			target = coreTarget(target, env, false)
 		}
@@ -262,14 +263,21 @@ func (c corePass) cond(args []Expr) (Expr, error) {
 		}
 		if len(body) == 0 || named(body[0], "=>") {
 			tmp, _ := gensym(nil)
+			fallback, _ := gensym(nil)
+			params := []Expr{tmp, fallback}
+			operands := []Expr{test, c.form("lambda", Nil{}, rest)}
 			yes := tmp
 			if len(body) > 0 {
 				if len(body) != 2 {
 					return nil, fmt.Errorf("cond: => requires one recipient")
 				}
-				yes = makeList(body[1], tmp)
+				receiver, _ := gensym(nil)
+				params = append(params, receiver)
+				operands = append(operands, c.form("lambda", Nil{}, body[1]))
+				yes = makeList(c.form("core-run", receiver), tmp)
 			}
-			rest = makeList(c.form("lambda", makeList(tmp), c.form("if", tmp, yes, rest)), test)
+			fn := c.form("lambda", makeList(params...), c.form("if", tmp, yes, c.form("core-run", fallback)))
+			rest = &Pair{car: fn, cdr: makeList(operands...)}
 		} else {
 			rest = c.form("if", test, c.body(body), rest)
 		}

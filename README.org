@@ -212,6 +212,64 @@ Conversions allocate a new container and share nested objects.
 Use =vector-for-each= for side effects. Like =vector-map=, it accepts
 one or more vectors of equal length.
 
+* Core Scheme
+=core-expand= takes one datum and returns executable Scheme data.
+Use =write= to see the syntax, =car= and =cdr= to inspect it, and
+=eval= to run it in the same environment.
+
+#+begin_src scheme
+(define code
+  (core-expand
+    '(define (magnitude-of x)
+       (cond ((< x 0) (- x)) (else x)))))
+(write code)  ; (define magnitude-of (lambda (x) (if (< x 0) (- x) x)))
+(pair? code)  ; #t
+(core? code)  ; #t
+(eval code)
+(magnitude-of -42)  ; 42
+#+end_src
+
+Core expressions are literals, variable references, applications and
+seven special forms. A body with several expressions uses =begin=.
+
+#+begin_src scheme
+(lambda formals body)
+(if test consequent alternative)
+(define target expression)
+(set! target expression)
+(begin expression ...)
+(letrec ((name expression) ...) body)
+(quote datum)
+#+end_src
+
+Targets support bracket destructuring. Lambda formals also support
+rest parameters. Pair, Nil, Symbol and the other runtime values keep
+their existing representations. Procedures such as =cons=, =apply=
+and =call/cc= remain calls.
+
+The private hygienic macros in =stdlib/syntax.scm= lower =let=,
+named =let=, =let*=, =and=, =or= and =delay=. The pass also lowers
+function definitions, =cond=, multiple-value bindings and quasiquote.
+Generated identifiers carry lexical information. Symbol comparisons
+use their spelling. Printing and reading a program loses the marks
+and private runtime references, so pass the original result to =eval=.
+
+Normal evaluation still expands on demand. Explicit expansion visits
+skipped branches and delayed arguments. It can execute =defmacro=
+transformers, including their side effects. It does not execute ordinary
+initializers to discover runtime definitions. Put transformer declarations
+and their uses in one =begin= to share an expansion scope. Declarations
+there do not install macros in the caller. Use =let-syntax= or
+=letrec-syntax= for local transformers.
+
+=core?= checks structure against the current environment without expanding
+macros or running the program. Unknown variable references are allowed.
+The Go API =AnalyzeCore(code, env)= returns identifier occurrences with
+per-analysis binding IDs. Zero denotes unresolved dynamic references.
+Parsed list forms carry a source span. Generated forms track the macro
+invocation chain. Reanalyze after mutating a program or changing its
+environment. The pass limits nested syntax to 512 levels.
+
 * Hygienic macros
 Use =define-syntax= with =syntax-rules= for pattern-based macros.
 Rules are tried in order against unevaluated syntax. The first match

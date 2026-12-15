@@ -24,7 +24,9 @@
     ((_) #f)
     ((_ x) x)
     ((_ x y rest ...)
-     ((lambda (saved) (if saved saved (or y rest ...))) x))))
+     ((lambda (saved fallback)
+        (if saved saved (core-run fallback)))
+      x (lambda () (or y rest ...))))))
 
 (define-syntax delay
   (syntax-rules ()
