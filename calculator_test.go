@@ -724,3 +724,24 @@ func TestEvalNamedLetScope(t *testing.T) {
 	mustError(t, "(let loop ((x loop)) x)", "unbound variable")
 	mustError(t, "(let loop () 1) loop", "unbound variable")
 }
+
+func TestEvalLetrec(t *testing.T) {
+	mustEval(t, `(letrec ((even? (lambda (n) (if (= n 0) true (odd? (- n 1)))))
+                          (odd? (lambda (n) (if (= n 0) false (even? (- n 1))))))
+                  (list (even? 100) (odd? 11) (even? 3)))`, "(listof 'true 'true 'false)")
+	mustEval(t, "(letrec ((x (+ y 1)) (y 41)) x)", "42")
+	mustEval(t, "(letrec ((x (/ 1 0)) (y y)) 42)", "42")
+	mustEval(t, "(define n 0) (letrec ((x (begin (set! n (+ n 1)) 21))) (list (+ x x) n))", "(listof 42 1)")
+	mustEval(t, "(define x 7) (letrec ((x 1)) (set! x 2) x) x", "7")
+	mustEval(t, "(letrec () 1 2)", "2")
+	mustEval(t, "(define f (letrec ((x 42)) (lambda () x))) (f)", "42")
+	mustEval(t, "(let ((letrec +)) (letrec 40 2))", "42")
+	mustError(t, "(letrec ((x 1)) x) x", "unbound variable")
+	mustError(t, "(define x 1) (letrec ((x x)) x)", "cyclic thunk")
+	mustError(t, "(letrec ((x y) (y x)) x)", "cyclic thunk")
+	mustError(t, "(letrec ((x 1) (x 2)) x)", "duplicate")
+	mustError(t, "(letrec ((x 1)))", "letrec")
+	mustError(t, "(letrec x 1)", "letrec")
+	mustError(t, "(letrec ((x)) x)", "letrec")
+	mustError(t, "(letrec ((1 2)) 3)", "letrec")
+}

@@ -17,9 +17,14 @@ func (env *Environment) Define(name string, value Expr) {
 	env.bindings[name] = value
 }
 
+func (env *Environment) hasLocal(name string) bool {
+	_, ok := env.bindings[name]
+	return ok
+}
+
 func (env *Environment) resolve(name string) (*Environment, error) {
 	for scope := env; scope != nil; scope = scope.parent {
-		if _, ok := scope.bindings[name]; ok {
+		if scope.hasLocal(name) {
 			return scope, nil
 		}
 	}

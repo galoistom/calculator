@@ -11,7 +11,7 @@ import (
 
 var keywords = map[string]bool{
 	"quote": true, "quasiquote": true, "unquote": true, "unquote-splicing": true,
-	"set!": true, "define": true, "let": true, "if": true, "and": true, "or": true,
+	"set!": true, "define": true, "let": true, "letrec": true, "if": true, "and": true, "or": true,
 	"lambda": true, "begin": true, "defmacro": true, "cond": true,
 	"map": true, "for-each": true, "filter": true, "fold": true, "eval": true, "apply": true,
 }
@@ -902,27 +902,53 @@ func sequenceToExp(exp []Expr) Expr {
 	}
 }
 
-func splitVarVal(exp []Expr) ([]Expr, []Expr, error) {
-	variables := []Expr{}
-	values := []Expr{}
-	for _, i := range exp {
-		switch j := i.(type) {
-		case List:
-			if len(j.args) != 2 {
-				return nil, nil, errors.New("let: each binding must be a (name value) pair")
-			}
-			values = append(values, j.args[1])
-			switch k := j.args[0].(type) {
-			case Symbol:
-				variables = append(variables, k)
-			default:
-				return nil, nil, errors.New("let: binding name must be a symbol")
-			}
-		default:
-			return nil, nil, errors.New("let: binding must be a list of (name value)")
-		}
+func parseBinding(expr Expr) (Symbol, Expr, error) {
+	pair, ok := expr.(List)
+	if !ok || len(pair.args) != 2 {
+		return Symbol{}, nil, errors.New("each binding must be a (name value) pair")
 	}
-	return variables, values, nil
+	name, ok := pair.args[0].(Symbol)
+	if !ok {
+		return Symbol{}, nil, errors.New("binding name must be a symbol")
+	}
+	return name, pair.args[1], nil
+}
+
+func splitVarVal(exp []Expr) ([]Expr, []Expr, error) {
+	names := make([]Expr, len(exp))
+	values := make([]Expr, len(exp))
+	for i, binding := range exp {
+		name, value, err := parseBinding(binding)
+		if err != nil {
+			return nil, nil, fmt.Errorf("let: %w", err)
+		}
+		names[i], values[i] = name, value
+	}
+	return names, values, nil
+}
+
+func evalLetrec(args []Expr, env *Environment) (Expr, error) {
+	if len(args) < 2 {
+		return nil, errors.New("letrec: expected bindings and a body")
+	}
+	bindings, ok := args[0].(List)
+	if !ok {
+		return nil, errors.New("letrec: expected a list of bindings")
+	}
+
+	// Every initializer captures the same scope. None runs until the body demands it.
+	local := NewEnvironment(env)
+	for _, binding := range bindings.args {
+		name, value, err := parseBinding(binding)
+		if err != nil {
+			return nil, fmt.Errorf("letrec: %w", err)
+		}
+		if local.hasLocal(name.content) {
+			return nil, fmt.Errorf("letrec: duplicate binding %s", name.content)
+		}
+		local.Define(name.content, delayIt(value, local))
+	}
+	return EvalSequence(args[1:], local)
 }
 
 func evalLet(exp []Expr, env *Environment) (Expr, error) {
@@ -1531,6 +1557,8 @@ func Eval(exp Expr, env *Environment) (Expr, error) {
 				return Symbol{"ok"}, evalDefinition(x.args[1:], env)
 			case "let":
 				return evalLet(x.args[1:], env)
+			case "letrec":
+				return evalLetrec(x.args[1:], env)
 			case "let*":
 				return evalLetStar(x.args[1:], env)
 			case "if":

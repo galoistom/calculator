@@ -10,3 +10,20 @@ where option can be:
 - "-e/--eval" to read from commandline arguments
 - "-r/--repl" to start a simple repl
 - "-h/--help" to get help
+
+* Local bindings
+=let= and named =let= evaluate initializers in the outer scope. In =let*=,
+each initializer can also refer to preceding bindings.
+
+=letrec= shares one local scope across all initializers and the body.
+Each initializer runs at most once, when its value is first needed.
+This permits forward references and mutually recursive functions.
+
+#+begin_src scheme
+(letrec ((x (+ y 1))
+         (y 41))
+  x)  ; 42
+#+end_src
+
+Duplicate names are rejected. A cycle such as =(letrec ((x x)) x)=
+raises an error when forced. An unused initializer stays unevaluated.
