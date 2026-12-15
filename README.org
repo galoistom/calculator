@@ -43,3 +43,24 @@ to other names. Quote a name such as ='map= to get the symbol itself.
 =eval= evaluates one expression in the caller's scope. =apply= passes
 the final list's elements as values. Earlier arguments follow the target
 procedure's evaluation rules, so an unused lazy argument stays unevaluated.
+
+* Tail calls and lazy arguments
+The evaluator runs tail calls in a loop, including calls between mutually
+recursive procedures and calls through =apply=. To check stack depth,
+run =go test -run TestTailCallStack -v .=.
+
+A delayed accumulator can still retain earlier environments. To bound
+memory in a long numeric loop, force the accumulator at each iteration.
+Here the first expression in =begin= evaluates =acc= for that purpose.
+
+#+begin_src scheme
+(let loop ((n 1000000) (acc 0))
+  (begin
+    acc
+    (if (= n 0)
+        acc
+        (loop (- n 1) (+ acc n)))))  ; 500000500000
+#+end_src
+
+A call inside a pending operation such as =(+ 1 (loop n))= still uses
+the Go stack. Forcing a long chain of delayed additions can also grow it.

@@ -851,3 +851,13 @@ func TestTailBooleanResults(t *testing.T) {
 	mustError(t, "(or false (and true (/ 1 0)))", "division by zero")
 	mustError(t, "(and true (lambda (x) x))", "as a boolean")
 }
+
+func TestTailCallResults(t *testing.T) {
+	mustEval(t, "(let loop ((n 10000) (acc 0)) acc (if (= n 0) acc (loop (- n 1) (+ acc n))))", "50005000")
+	mustEval(t, "(let loop ((n 1000) (unused 1)) (if (= n 0) 42 (loop (- n 1) (/ 1 0))))", "42")
+	mustError(t, "(let loop ((n 1000)) (if (= n 0) (/ 1 0) (loop (- n 1))))", "division by zero")
+	// An escaped closure must still see the binding from the previous iteration.
+	mustEval(t, "(let loop ((n 5) (get (lambda () 0))) (if (= n 0) (get) (loop (- n 1) (lambda () n))))", "1")
+	// Non-tail calls still have work to do after the nested evaluation returns.
+	mustEval(t, "(let loop ((n 20)) (if (= n 0) 0 (+ n (loop (- n 1)))))", "210")
+}
