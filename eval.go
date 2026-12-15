@@ -1046,44 +1046,44 @@ func evalIf(exp []Expr, env *Environment) evalStep {
 	}
 }
 
-func evalOr(exp []Expr, env *Environment) (Expr, error) {
-	if len(exp) == 0 {
-		return nil, errors.New("or expects at least one argument")
+func booleanValue(value Expr) (Expr, error) {
+	value, err := forceValue(value)
+	if err != nil {
+		return nil, err
 	}
-	for _, e := range exp {
-		res, err := actualValue(e, env)
-		if err != nil {
-			return nil, err
-		}
-		r, err := evalTrue(res)
-		if err != nil {
-			return nil, err
-		}
-		if r {
-			return Symbol{"true"}, nil
-		}
+	truth, err := evalTrue(value)
+	if err != nil {
+		return nil, err
+	}
+	if truth {
+		return Symbol{"true"}, nil
 	}
 	return Symbol{"false"}, nil
 }
 
-func evalAnd(exp []Expr, env *Environment) (Expr, error) {
-	if len(exp) == 0 {
-		return nil, errors.New("and expects at least one argument")
+func evalLogical(name string, args []Expr, env *Environment) evalStep {
+	if len(args) == 0 {
+		return finish(nil, fmt.Errorf("%s expects at least one argument", name))
 	}
-	for _, e := range exp {
-		res, err := actualValue(e, env)
+	stop := Symbol{"false"}
+	if name == "or" {
+		stop = Symbol{"true"}
+	}
+	last := len(args) - 1
+	for _, arg := range args[:last] {
+		value, err := Eval(arg, env)
 		if err != nil {
-			return nil, err
+			return finish(nil, err)
 		}
-		r, err := evalTrue(res)
+		result, err := booleanValue(value)
 		if err != nil {
-			return nil, err
+			return finish(nil, err)
 		}
-		if !r {
-			return Symbol{"false"}, nil
+		if result == stop {
+			return finish(result, nil)
 		}
 	}
-	return Symbol{"true"}, nil
+	return evalStep{kind: evaluateBoolean, value: args[last], env: env}
 }
 
 func makeProcedure(par Expr, body []Expr, env *Environment) (Expr, error) {
@@ -1341,10 +1341,8 @@ func evalSpecialForm(name string, args []Expr, env *Environment) evalStep {
 		return evalLetStar(args, env)
 	case "if":
 		return evalIf(args, env)
-	case "and":
-		return finish(evalAnd(args, env))
-	case "or":
-		return finish(evalOr(args, env))
+	case "and", "or":
+		return evalLogical(name, args, env)
 	case "lambda":
 		if len(args) < 2 {
 			return finish(nil, errors.New("lambda: expected parameters and a body"))

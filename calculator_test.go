@@ -809,6 +809,8 @@ func TestTailCallStack(t *testing.T) {
 		{"eval alias", "(define run eval) (let loop ((n %d)) (if (= n 0) (depth) (run '(loop (- n 1)))))"},
 		{"macro", "(defmacro again (x) (list 'loop x)) (let loop ((n %d)) (if (= n 0) (depth) (again (- n 1))))"},
 		{"computed operator", "(let loop ((n %d)) (if (= n 0) (depth) ((if true loop +) (- n 1))))"},
+		{"and", "(let loop ((n %d)) (if (= n 0) (begin (depth) true) (and true (loop (- n 1)))))"},
+		{"or", "(let loop ((n %d)) (if (= n 0) (begin (depth) true) (or false (loop (- n 1)))))"},
 		{"named let", "(let loop ((n %d)) (if (= n 0) (depth) (loop (- n 1))))"},
 		{"mutual", `(letrec ((a (lambda (n) (if (= n 0) (depth) (b (- n 1)))))
                             (b (lambda (n) (if (= n 0) (depth) (a (- n 1))))))
@@ -828,7 +830,7 @@ func TestTailCallStack(t *testing.T) {
 					return Number{Integer(42)}, nil
 				}})
 				result, err := EvalSequence(parseSequence(t, fmt.Sprintf(tt.program, n)), env)
-				if err != nil || Print(result) != "42" || depth == 0 {
+				if err != nil || (Print(result) != "42" && Print(result) != "'true") || depth == 0 {
 					t.Fatalf("depth %d: result %v, error %v", depth, result, err)
 				}
 				return depth
@@ -840,4 +842,12 @@ func TestTailCallStack(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTailBooleanResults(t *testing.T) {
+	mustEval(t, "(let loop ((n 500)) (if (= n 0) 0 (and true (or false (loop (- n 1))))))", "'false")
+	mustEval(t, "(define (id x) x) (and true (id 7))", "'true")
+	mustEval(t, "(or false (and true (or 1 (/ 1 0))))", "'true")
+	mustError(t, "(or false (and true (/ 1 0)))", "division by zero")
+	mustError(t, "(and true (lambda (x) x))", "as a boolean")
 }
