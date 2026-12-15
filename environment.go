@@ -77,7 +77,7 @@ func (env *Environment) Extend(names, values []Expr) (*Environment, error) {
 func (*Environment) exprNode()     {}
 func (*Environment) Print() string { return "#<environment>" }
 
-func registerEnvironments(builtins, interaction *Environment) {
+func registerEnvironments(builtins, interaction *Environment, ioState *ports) {
 	primitive(builtins, "environment?", 1, func(args []Expr) (Expr, error) {
 		_, ok := args[0].(*Environment)
 		return truth(ok), nil
@@ -93,7 +93,7 @@ func registerEnvironments(builtins, interaction *Environment) {
 			if name == "null-environment" {
 				return NewEnvironment(nil), nil
 			}
-			return InitEnvironment()
+			return initEnvironment(ioState)
 		})
 	}
 }

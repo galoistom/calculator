@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"math"
@@ -53,14 +52,16 @@ func bindParameters(parameters, args []Expr) ([]Expr, []Expr, error) {
 	return parameters, args, nil
 }
 
-func InitEnvironment() (*Environment, error) {
+func InitEnvironment() (*Environment, error) { return initEnvironment(newPorts()) }
+
+func initEnvironment(ioState *ports) (*Environment, error) {
 	constants := NewEnvironment(nil)
 	constants.Define("null", Nil{})
 	constants.Define("true", Boolean(true))
 	constants.Define("false", Boolean(false))
 	constants.Define("Pi", Number{z: math.Pi})
 	constants.Define("E", Number{z: math.E})
-	var inputScanner = bufio.NewScanner(os.Stdin)
+
 	var primitiveAction = map[string]Action{
 		"make-hash": {name: "make-hash",
 			f: func(args []Expr) (Expr, error) {
@@ -137,23 +138,6 @@ func InitEnvironment() (*Environment, error) {
 				os.Exit(0)
 				return nil, nil
 			}},
-		"load": {name: "load",
-			f: func(args []Expr) (Expr, error) {
-				if len(args) == 1 {
-					path, ok := args[0].(*String)
-					if !ok {
-						return nil, errors.New("load expects a filename")
-					}
-					file := path.Print()
-					code, err := ReadFile(file)
-					if err != nil {
-						return nil, err
-					}
-					fmt.Fprintf(output, "file %s loaded successfully\n", file)
-					return Process(code)
-				}
-				return nil, fmt.Errorf("wrong number of arguments of load, need 1, get %d", len(args))
-			}},
 		"error": {name: "error",
 			f: func(args []Expr) (Expr, error) {
 				b := strings.Builder{}
@@ -166,11 +150,6 @@ func InitEnvironment() (*Environment, error) {
 					fmt.Fprintf(&b, " %s", text)
 				}
 				return nil, errors.New(b.String())
-			}},
-		"newline": {name: "newline",
-			f: func(args []Expr) (Expr, error) {
-				fmt.Fprintln(output)
-				return nil, nil
 			}},
 		"number?": {name: "number?",
 			f: func(args []Expr) (Expr, error) {
@@ -212,40 +191,6 @@ func InitEnvironment() (*Environment, error) {
 				}
 				return nil, fmt.Errorf("wrong number of arguments of eq?, need 2, get %d", len(args))
 			}},
-		"readline": {name: "readline",
-			f: func(args []Expr) (Expr, error) {
-				if len(args) == 0 {
-					fmt.Fprint(output, "input:")
-					if inputScanner.Scan() {
-						line := inputScanner.Text()
-						return Process(line)
-					}
-					if err := inputScanner.Err(); err != nil {
-						fmt.Fprintln(output, "failed to read", err)
-					}
-				}
-				return nil, fmt.Errorf("readline expects no arguments, got %d", len(args))
-			}},
-		"readline-raw": {name: "readline-raw",
-			f: func(args []Expr) (Expr, error) {
-				if len(args) == 0 {
-					fmt.Fprint(output, "input:")
-					if inputScanner.Scan() {
-						line := inputScanner.Text()
-						l := Lexer{input: line}
-						p := Parser{tokens: l.GetToken(), position: 0}
-						exp, err := p.Parse()
-						if err != nil {
-							return nil, err
-						}
-						return exp, nil
-					}
-					if err := inputScanner.Err(); err != nil {
-						fmt.Fprintln(output, "failed to read", err)
-					}
-				}
-				return nil, fmt.Errorf("readline expects no arguments, got %d", len(args))
-			}},
 		"not": {name: "not",
 			f: func(args []Expr) (Expr, error) {
 				if len(args) == 1 {
@@ -270,12 +215,14 @@ func InitEnvironment() (*Environment, error) {
 	registerPromises(env)
 	registerCharacters(env)
 	registerStrings(env)
-	registerOutput(env)
+	ioState.register(env)
+	registerOutput(env, ioState)
 	interaction, err := loadLibrary(env)
 	if err != nil {
 		return nil, err
 	}
-	registerEnvironments(env, interaction)
+	registerEnvironments(env, interaction, ioState)
+	ioState.registerSource(env, interaction)
 	return interaction, nil
 }
 
@@ -699,7 +646,7 @@ func evalExpression(exp Expr, env *Environment) evalStep {
 		return finish(nil, nil)
 	}
 	switch x := exp.(type) {
-	case *Environment, Boolean, Character, *Promise, *Vector, *Thunk, Number, *String, Action, contextualAction, Procedure, Macro:
+	case *Port, eofObject, *Environment, Boolean, Character, *Promise, *Vector, *Thunk, Number, *String, Action, contextualAction, Procedure, Macro:
 		return finish(x, nil)
 	case Symbol:
 		if v, err := env.Lookup(x.content); err == nil {

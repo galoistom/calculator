@@ -155,37 +155,51 @@ func (p *valuePrinter) atom(v Expr) string {
 	return Print(v)
 }
 
-func registerOutput(env *Environment) {
-	primitive(env, "write", 1, func(args []Expr) (Expr, error) {
-		text, err := render(args[0], writeMode)
-		if err != nil {
-			return nil, err
-		}
-		_, err = io.WriteString(output, text)
-		return nil, err
-	})
-	primitive(env, "write-char", 1, func(args []Expr) (Expr, error) {
-		c, ok := args[0].(Character)
-		if !ok {
-			return nil, fmt.Errorf("write-char expects a character")
-		}
-		_, err := io.WriteString(output, string(c))
-		return nil, err
-	})
-	for _, name := range []string{"display", "displayln"} {
+func registerOutput(env *Environment, state *ports) {
+	for _, name := range []string{"write", "write-char", "display", "displayln", "newline"} {
 		env.Define(name, Action{name, func(args []Expr) (Expr, error) {
+			var explicit []Expr
+			if name == "newline" {
+				explicit = args
+				args = nil
+			} else if len(args) > 1 {
+				if _, ok := args[len(args)-1].(*Port); ok {
+					explicit = args[len(args)-1:]
+					args = args[:len(args)-1]
+				}
+			}
+			if (name == "write" || name == "write-char") && len(args) != 1 {
+				return nil, fmt.Errorf("%s expects 1 value and an optional port", name)
+			}
+			p, err := state.selectPort(name, explicit, false)
+			if err != nil {
+				return nil, err
+			}
+			if name == "newline" {
+				_, err = io.WriteString(p.writer, "\n")
+				return nil, err
+			}
+			if name == "write-char" {
+				if _, ok := args[0].(Character); !ok {
+					return nil, fmt.Errorf("write-char expects a character")
+				}
+			}
+			mode := displayMode
+			if name == "write" {
+				mode = writeMode
+			}
 			for _, arg := range args {
 				if arg == nil {
 					continue
 				}
-				text, err := render(arg, displayMode)
+				text, err := render(arg, mode)
 				if err != nil {
 					return nil, err
 				}
 				if name == "displayln" {
 					text += "\n"
 				}
-				if _, err = io.WriteString(output, text); err != nil {
+				if _, err = io.WriteString(p.writer, text); err != nil {
 					return nil, err
 				}
 			}

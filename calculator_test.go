@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
 	"runtime"
 	"strings"
@@ -1321,4 +1322,83 @@ func TestEvalEnvironmentObjects(t *testing.T) {
 	mustError(t, "(eval '(define x 1) (scheme-report-environment 5)) x", "unbound")
 	mustError(t, "(scheme-report-environment 4)", "version")
 	mustError(t, "(eval 1 2 3)", "eval")
+}
+
+func TestEvalFilePorts(t *testing.T) {
+	path := fmt.Sprintf("%q", t.TempDir()+"/data")
+	code := "(define path " + path + ") " +
+		"(define out (open-output-file path)) (write '(a \"中文\" #(1 2) (3 . 4)) out) (newline out) (write-char #\\😀 out) (display \" 42\" out) (close-output-port out) " +
+		"(define in (open-input-file path)) (define result (list (output-port? out) (input-port? in) (char-ready? in) (read in) (read-char in) (peek-char in) (read-char in) (read in) (eof-object? (peek-char in)) (eof-object? (read in)))) (close-input-port in) result"
+	mustEval(t, code, "(listof #t #t #t (listof 'a 中文 #(1 2) (3 . 4)) #\\newline #\\😀 #\\😀 42 #t #t)")
+	mustError(t, "(read (current-output-port))", "port")
+	mustError(t, "(write 42 (current-input-port))", "port")
+	mustError(t, "(close-input-port (current-input-port)) (read)", "closed")
+	mustError(t, "(define p (open-output-file "+fmt.Sprintf("%q", t.TempDir()+"/closed")+")) (close-output-port p) (newline p)", "closed")
+}
+
+func TestEvalDynamicPorts(t *testing.T) {
+	dir := t.TempDir()
+	paths := fmt.Sprintf("(define a %q) (define b %q) ", dir+"/a", dir+"/b")
+	mustEval(t, paths+
+		"(with-output-to-file a (lambda () (display 1) (with-output-to-file b (lambda () (write 42))) (display 2))) "+
+		"(with-input-from-file a (lambda () (list (peek-char) (with-input-from-file b read) (read))))",
+		"(listof #\\1 42 12)")
+	path := fmt.Sprintf("%q", dir+"/source")
+	mustEval(t, "(call-with-output-file "+path+" (lambda (out) (write '(define answer 42) out))) (load "+path+") answer", "42")
+	path = fmt.Sprintf("%q", dir+"/call")
+	mustEval(t, "(call-with-output-file "+path+" (lambda (p) (write '(+ 40 2) p))) (eval (call-with-input-file "+path+" read) (scheme-report-environment 5))", "42")
+}
+
+func TestEvalPortCleanup(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("%q", t.TempDir()+"/out")
+	run := func(src string) (Expr, error) { return EvalSequence(parseSequence(t, src), env) }
+	_, err = run("(define old (current-output-port)) (define saved #f) (with-output-to-file " + path + " (lambda () (set! saved (current-output-port)) (write 7) (/ 1 0)))")
+	if err == nil || !strings.Contains(err.Error(), "zero") {
+		t.Fatalf("callback: %v", err)
+	}
+	if v, err := run("(eq? old (current-output-port))"); err != nil || v != Boolean(true) {
+		t.Fatalf("restore: %v %v", v, err)
+	}
+	if _, err := run("(write 1 saved)"); err == nil || !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("close: %v", err)
+	}
+	if _, err := run("(open-output-file " + path + ")"); err == nil {
+		t.Fatal("overwrote existing output")
+	}
+	if v, err := run("(call-with-input-file " + path + " read)"); err != nil || Print(v) != "7" {
+		t.Fatalf("data: %v %v", v, err)
+	}
+}
+
+func TestReadDatumBoundaries(t *testing.T) {
+	input := "; comment\n' (1\n ; )\n #\\) #\\; |a b| \"(\\\";\")#(2 3) 42\n"
+	r := bufio.NewReader(strings.NewReader(input))
+	for _, want := range []string{"(quote (1 #\\) #\\; |a b| \"(\\\";\"))", "#(2 3)", "42", "#<eof>"} {
+		v, err := readDatum(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, err := render(v, writeMode)
+		if err != nil || text != want {
+			t.Fatalf("read = %q, %v, want %q", text, err, want)
+		}
+	}
+	for _, src := range []string{"(1 2", "\"abc", "'", "#\\", "(1 . 2 3)", ")"} {
+		if _, err := readDatum(bufio.NewReader(strings.NewReader(src))); err == nil {
+			t.Errorf("accepted incomplete datum %q", src)
+		}
+	}
+}
+
+func TestEvalPortScope(t *testing.T) {
+	path := fmt.Sprintf("%q", t.TempDir()+"/dynamic")
+	mustEval(t, "(define e (scheme-report-environment 5)) (with-output-to-file "+path+" (lambda () (eval '(write 42) e))) (with-input-from-file "+path+" (lambda () (eval '(read) e)))", "42")
+	path = fmt.Sprintf("%q", t.TempDir()+"/lazy")
+	mustEval(t, "(with-output-to-file "+path+" (lambda () (display 42))) (call-with-input-file "+path+" (lambda (p) (identity (read p))))", "42")
+	path = fmt.Sprintf("%q", t.TempDir()+"/escaped")
+	mustError(t, "(with-output-to-file "+path+" (lambda () (display 42))) (define p (call-with-input-file "+path+" identity)) (read p)", "closed")
 }

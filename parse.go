@@ -305,5 +305,9 @@ func (p *Parser) ParseSequence() ([]Expr, error) {
 
 // A sharp literal must consume a whole token.
 func (l *Lexer) delimited() bool {
-	return l.position >= len(l.input) || strings.ContainsRune(" ()\t\n\r;\"'`,", rune(l.input[l.position]))
+	return l.position >= len(l.input) || tokenDelimiter(l.input[l.position])
+}
+
+func tokenDelimiter(ch byte) bool {
+	return strings.ContainsRune(" ()\t\n\r;\"'`,", rune(ch))
 }

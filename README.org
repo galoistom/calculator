@@ -40,7 +40,7 @@ to other names. Quote a name such as ='map= to get the symbol itself.
 (let ((x 41)) (map eval '(x (+ x 1))))  ; (listof 41 42)
 #+end_src
 
-=eval= evaluates one expression in the caller's scope. =apply= passes
+One-argument =eval= uses the caller's scope. =apply= passes
 the final list's elements as values. Earlier arguments follow the target
 procedure's evaluation rules, so an unused lazy argument stays unevaluated.
 
@@ -367,3 +367,62 @@ tail. Ordinary =cons= remains strict. Lazy procedure arguments let
   will keep running.
 - Use =stream->list=, =stream-fold= and =stream-for-each= on finite
   streams. Keeping the head reachable also retains its memoized tails.
+
+* Environments and evaluation
+=(eval code env)= evaluates code in an explicit environment. Reuse the
+handle to keep definitions between calls. =environment?= recognizes a
+handle. The only supported report version is the exact integer 5.
+
+- =(interaction-environment)= returns the top-level user scope, even
+  when called inside a local binding.
+- =(scheme-report-environment 5)= creates a fresh instance of this
+  dialect's built-ins and library, including extensions. It shares the
+  interpreter's I/O ports. It does not isolate file access.
+- =(null-environment 5)= starts with the evaluator's syntax and no
+  variable bindings. It can evaluate literals and lambda expressions.
+
+#+begin_src scheme
+(define e (scheme-report-environment 5))
+(eval '(define x 40) e)
+(eval '(+ x 2) e)                   ; 42
+(let ((x 7)) (eval 'x))             ; 7
+(eval '((lambda (x) x) 42) (null-environment 5)) ; 42
+#+end_src
+
+* Ports and files
+=read= consumes one datum without evaluating it. It accepts multiline
+lists, comments, vectors, quoted forms and escaped text. =read-char=
+consumes a Unicode character. =peek-char= leaves it available. All three
+share a buffer and return an object recognized by =eof-object?= at end
+of input. An incomplete datum raises an error.
+
+The default ports are available through =current-input-port= and
+=current-output-port=. Pass an optional final port to the readers,
+=char-ready?=, =write=, =display=, =write-char= or =newline=.
+Use =input-port?= and =output-port?= to check direction. On Linux,
+=char-ready?= also polls pipes and terminals. On other platforms it
+conservatively reports buffered characters or regular file availability.
+
+#+begin_src scheme
+(call-with-output-file "example.dat"
+  (lambda (out)
+    (write '(+ 40 2) out)
+    (newline out)))
+(call-with-input-file "example.dat"
+  (lambda (in) (eval (read in))))     ; 42
+(with-input-from-file "example.dat"
+  (lambda () (write (read))))         ; (+ 40 2)
+#+end_src
+
+=call-with-input-file= and =call-with-output-file= pass a port to the
+callback. =with-input-from-file= and =with-output-to-file= redirect
+the default port during a zero-argument callback. Both styles close
+the file on return or error. Consume lazy data that needs the port
+before returning. For manual lifetimes, pair =open-input-file= or
+=open-output-file= with =close-input-port= or =close-output-port=.
+
+Output files must have new names. Existing files are never truncated.
+The native CLI uses the host filesystem. Browser WebAssembly uses
+session-local memory files and starts with an empty input port.
+=load= runs a source file in the interaction environment and returns
+the final result without printing a status banner.

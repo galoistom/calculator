@@ -10,14 +10,16 @@ var environment *Environment
 var show bool
 var output io.Writer = os.Stdout
 
-func process(code string) (Expr, error) {
+func process(code string) (Expr, error) { return processIn(code, environment) }
+
+func processIn(code string, env *Environment) (Expr, error) {
 	l := Lexer{input: code}
 	p := Parser{tokens: l.GetToken(), position: 0}
 	exp, err := p.ParseSequence()
 	if err != nil {
 		return nil, err
 	}
-	res, err := EvalSequence(exp, environment)
+	res, err := EvalSequence(exp, env)
 	if err != nil {
 		return nil, err
 	}
