@@ -1061,3 +1061,25 @@ func TestEvalLibraryNumbers(t *testing.T) {
 	mustError(t, "(quotient 1 0)", "zero")
 	mustError(t, "(gcd 1/2 2)", "integer")
 }
+
+func TestEvalLibraryCase(t *testing.T) {
+	mustEval(t, "(case (* 2 3) ((2 3 5 7) 'prime) ((1 4 6 8 9) 'composite) (else 'unknown))", "'composite")
+	mustEval(t, "(define n 0) (case (begin (set! n (+ n 1)) n) ((2) (/ 1 0)) ((1) n) (else 9))", "1")
+	mustEval(t, "(let ((tmp 42) (memv 0)) (case 'x ((x) 0 tmp)))", "42")
+	mustError(t, "(case (/ 1 0) (else 1))", "zero")
+	mustError(t, "(case 1 (1 2))", "datum")
+	mustError(t, "(case 1 (else 1) ((1) 2))", "else")
+}
+
+func TestEvalLibraryDo(t *testing.T) {
+	mustEval(t, "(do ((i 0 (+ i 1)) (sum 0 (+ sum i))) ((> i 100) sum))", "5050")
+	mustEval(t, "(do ((x 1 y) (y 2 x) (i 0 (+ i 1))) ((= i 3) (list x y)))", "(listof 2 1)")
+	mustEval(t, "(define x 0) (do () ((= x 4) 1 x) (set! x (+ x 1)))", "4")
+	mustEval(t, "(do ((loop 42) (list 1) (apply 2)) (true loop))", "42")
+	mustEval(t, "(do ((i 0 (+ i 1))) ((= i 10000) i))", "10000")
+	mustEval(t, "(do () (true))", "'false")
+	mustError(t, "(do ((x (/ 1 0))) (true 42))", "zero")
+	mustError(t, "(do ((x 1) (x 2)) (true))", "duplicate")
+	mustError(t, "(do ((x)) (true))", "do")
+	mustError(t, "(do () ())", "termination")
+}
