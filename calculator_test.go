@@ -1662,3 +1662,49 @@ func TestEvalTuples(t *testing.T) {
 	mustError(t, "(tuple-ref (tuple 1) 1)", "out of range")
 	mustError(t, "(list->tuple '(a . b))", "proper list")
 }
+
+func TestEvalDestructuring(t *testing.T) {
+	for code, want := range map[string]string{
+		"(define (divmod a b) (values (quotient a b) (remainder a b))) (define [q r] (divmod 17 5)) (set! [q r] (values r q)) (list q r)": "(listof 2 3)",
+		"(define _ 77) (define [a _ _ d] (values 1 2 3 4)) (set! [_ a] (values 8 9)) (list a d _)":                                        "(listof 9 4 77)",
+		"(define [] (values)) (define [x] (values 42)) x":                                                                                 "42",
+		"(define [x] (tuple 42)) x":                                                        "42",
+		"(let (([a b] (tuple 40 2)) (skip (/ 1 0))) (+ a b))":                              "42",
+		"(define (add [x y] ignore) (+ x y)) (add (values 40 2) (/ 1 0))":                  "42",
+		"(define-values (x y) (values 20 22)) (let-values (((a b) (values x y))) (+ a b))": "42",
+		"(eval '(let (([a _] (values 42 2))) a))":                                          "42",
+		"(let loop (([x y] (tuple 10 0))) (if (= x 0) y (loop (values (- x 1) (+ y x)))))": "55",
+		"(define n 0) (define [_ _] (begin (set! n (+ n 1)) (values 3 4))) n":              "1",
+	} {
+		mustEval(t, code, want)
+	}
+	mustError(t, "(define [a b] (list 1 2))", "expected 2 values")
+	mustError(t, "(define [a a] (tuple 1 2))", "duplicate")
+	mustError(t, "(let (([a _] 1)) a)", "expected 2 values")
+	mustError(t, "((lambda ([a b]) 0) 1)", "expected 2 values")
+	mustError(t, "(set! [x _] (/ 1 0))", "unbound")
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EvalSequence(parseSequence(t, "(define a 1) (define b 2) (set! [a b] (values 8 9 10))"), env); err == nil {
+		t.Fatal("expected mismatch")
+	}
+	if v, err := Eval(parseExpr(t, "(list a b)"), env); err != nil || Print(v) != "(listof 1 2)" {
+		t.Fatalf("partial assignment: %v %v", v, err)
+	}
+}
+func TestParsePatterns(t *testing.T) {
+	for _, src := range []string{"[x)", "(x]", "[a . b]", "[x"} {
+		if _, err := readDatum(bufio.NewReader(strings.NewReader(src))); err == nil {
+			t.Errorf("accepted %s", src)
+		}
+	}
+	r := bufio.NewReader(strings.NewReader("[x _]42"))
+	if v, err := readDatum(r); err != nil || Print(v) != "[x _]" {
+		t.Fatalf("read pattern: %v %v", v, err)
+	}
+	if v, err := readDatum(r); err != nil || Print(v) != "42" {
+		t.Fatalf("next datum: %v %v", v, err)
+	}
+}

@@ -8,7 +8,7 @@ import (
 )
 
 var keywords = map[string]bool{
-	"delay": true, "quote": true, "quasiquote": true, "unquote": true, "unquote-splicing": true,
+	"let-values": true, "define-values": true, "delay": true, "quote": true, "quasiquote": true, "unquote": true, "unquote-splicing": true,
 	"set!": true, "define": true, "let": true, "let*": true, "letrec": true, "if": true, "and": true, "or": true,
 	"lambda": true, "begin": true, "defmacro": true, "cond": true,
 }
@@ -19,6 +19,15 @@ func isKeyword(name Symbol) bool {
 
 func validateParameters(params []Expr) error {
 	for i, param := range params {
+		if p, ok := param.(*pattern); ok {
+			if i > 0 && params[i-1] == (Symbol{"&rest"}) {
+				return errors.New("rest parameter must be a symbol")
+			}
+			if err := p.validate(make(map[string]bool)); err != nil {
+				return err
+			}
+			continue
+		}
 		sym, ok := param.(Symbol)
 		if !ok {
 			return fmt.Errorf("parameters must be symbols, got %s", Print(param))
@@ -217,6 +226,9 @@ func evalAssignment(exp []Expr, env *Environment) evalStep {
 	if len(exp) != 2 {
 		return finish(nil, fmt.Errorf("wrong number of arguments of set!, need 2, get %d", len(exp)))
 	}
+	if p, ok := exp[0].(*pattern); ok {
+		return p.assign(exp[1], env, true)
+	}
 	target, ok := exp[0].(Symbol)
 	if !ok {
 		return finish(nil, errors.New("set! requires a variable name"))
@@ -261,6 +273,12 @@ func evalDefinition(exp []Expr, env *Environment) evalStep {
 	if _, ok := exp[0].(Symbol); ok && len(exp) != 2 {
 		return finish(nil, errors.New("define: expected one value"))
 	}
+	if p, ok := exp[0].(*pattern); ok {
+		if len(exp) != 2 {
+			return finish(nil, errors.New("define: expected one value"))
+		}
+		return p.assign(exp[1], env, false)
+	}
 	name, err := definitionVariable(exp)
 	if err != nil {
 		return finish(nil, err)
@@ -273,9 +291,23 @@ func evalDefinition(exp []Expr, env *Environment) evalStep {
 }
 
 func parseBinding(expr Expr) (Symbol, Expr, error) {
+	target, rhs, err := bindingTarget(expr)
+	if err != nil {
+		return Symbol{}, nil, err
+	}
+	name, ok := target.(Symbol)
+	if !ok {
+		return Symbol{}, nil, errors.New("binding name must be a symbol")
+	}
+	return name, rhs, nil
+}
+func bindingTarget(expr Expr) (Expr, Expr, error) {
 	pair, err := unpack(expr)
 	if err != nil || len(pair) != 2 {
 		return Symbol{}, nil, errors.New("each binding must be a (name value) pair")
+	}
+	if isPattern(pair[0]) {
+		return pair[0], pair[1], nil
 	}
 	name, ok := pair[0].(Symbol)
 	if !ok {
@@ -288,7 +320,7 @@ func splitVarVal(exp []Expr) ([]Expr, []Expr, error) {
 	names := make([]Expr, len(exp))
 	values := make([]Expr, len(exp))
 	for i, binding := range exp {
-		name, value, err := parseBinding(binding)
+		name, value, err := bindingTarget(binding)
 		if err != nil {
 			return nil, nil, fmt.Errorf("let: %w", err)
 		}
@@ -343,11 +375,7 @@ func evalLet(exp []Expr, env *Environment) evalStep {
 		return finish(nil, err)
 	}
 	if !named {
-		local, err := env.Extend(variables, listOfDelayedArgs(values, env))
-		if err != nil {
-			return finish(nil, err)
-		}
-		return tailSequence(exp[1:], local)
+		return bindBody(env, variables, listOfDelayedArgs(values, env), exp[1:])
 	}
 	if err := validateParameters(variables); err != nil {
 		return finish(nil, fmt.Errorf("let: %w", err))
@@ -501,6 +529,11 @@ func evalDefMacro(args []Expr, env *Environment) (Expr, error) {
 	if err != nil {
 		return nil, fmt.Errorf("defmacro: %w", err)
 	}
+	for _, param := range params {
+		if isPattern(param) {
+			return nil, errors.New("defmacro: parameters must be symbols")
+		}
+	}
 	macro := Macro{name.content, params, args[2:], env}
 	env.Define(name.content, macro)
 	return macro, nil
@@ -541,6 +574,13 @@ func evalExpression(exp Expr, env *Environment) evalStep {
 }
 
 func evalSpecialForm(name string, args []Expr, env *Environment) evalStep {
+	if name == "define-values" || name == "let-values" {
+		var err error
+		name, args, err = valuesForm(name, args)
+		if err != nil {
+			return finish(nil, err)
+		}
+	}
 	switch name {
 	case "delay":
 		if len(args) != 1 {

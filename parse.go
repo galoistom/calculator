@@ -155,6 +155,12 @@ func (l *Lexer) nextToken() Token {
 			l.position += 2
 			return Token{Type: VECTOR, Value: "#("}
 		}
+	case '[':
+		l.position++
+		return Token{Type: LPAREN, Value: "["}
+	case ']':
+		l.position++
+		return Token{Type: RPAREN, Value: "]"}
 	case '(':
 		l.position++
 		return Token{Type: LPAREN, Value: "("}
@@ -248,10 +254,13 @@ func (p *Parser) Parse() (Expr, error) {
 		for {
 			y := p.tokens[p.position]
 			if y.Type == RPAREN {
+				if (x.Value == "[") != (y.Value == "]") {
+					return nil, fmt.Errorf("mismatched delimiter %s", y.Value)
+				}
 				break
 			}
 			if y.Type == DOT {
-				if x.Type == VECTOR || len(res) == 0 {
+				if x.Value == "[" || x.Type == VECTOR || len(res) == 0 {
 					return nil, fmt.Errorf("unexpected dot")
 				}
 				p.position++
@@ -259,7 +268,7 @@ func (p *Parser) Parse() (Expr, error) {
 				if err != nil {
 					return nil, err
 				}
-				if tail == nil || p.position >= len(p.tokens) || p.tokens[p.position].Type != RPAREN {
+				if tail == nil || p.position >= len(p.tokens) || p.tokens[p.position].Type != RPAREN || p.tokens[p.position].Value == "]" {
 					return nil, fmt.Errorf("expected exactly one expression after dot")
 				}
 				p.position++
@@ -275,6 +284,9 @@ func (p *Parser) Parse() (Expr, error) {
 			res = append(res, t)
 		}
 		p.position++
+		if x.Value == "[" {
+			return &pattern{res}, nil
+		}
 		if x.Type == VECTOR {
 			return &Vector{res}, nil
 		}
@@ -309,5 +321,5 @@ func (l *Lexer) delimited() bool {
 }
 
 func tokenDelimiter(ch byte) bool {
-	return strings.ContainsRune(" ()\t\n\r;\"'`,", rune(ch))
+	return strings.ContainsRune(" ()[]\t\n\r;\"'`,", rune(ch))
 }

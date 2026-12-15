@@ -54,11 +54,7 @@ func applyExpressions(proc Expr, args []Expr, env *Environment) evalStep {
 		if err != nil {
 			return finish(nil, err)
 		}
-		newEnv, err := p.env.Extend(vars, vals)
-		if err != nil {
-			return finish(nil, err)
-		}
-		return tailSequence(p.body, newEnv)
+		return bindBody(p.env, vars, vals, p.body)
 	}
 	return finish(nil, fmt.Errorf("invalid procedure: %s", Print(proc)))
 }

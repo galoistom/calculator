@@ -29,6 +29,14 @@ func expandForm(code Expr, env *Environment, depth int) evalStep {
 	if _, err := env.Lookup(name); err == nil {
 		name = ""
 	}
+	if name == "define-values" || name == "let-values" {
+		simple, args, err := valuesForm(name, items[1:])
+		if err != nil {
+			return finish(nil, err)
+		}
+		name = simple
+		items = append([]Expr{Symbol{name}}, args...)
+	}
 	start := 0
 	sequence := false
 	switch name {
@@ -149,7 +157,7 @@ func expandBindings(items []Expr, env *Environment, depth int) evalStep {
 			items[start-1] = makeList(bindings...)
 			return expandItems(items, start, local, depth, true)
 		}
-		sym, rhs, err := parseBinding(bindings[i])
+		sym, rhs, err := bindingTarget(bindings[i])
 		if err != nil {
 			return finish(nil, err)
 		}
@@ -169,6 +177,15 @@ func expandBindings(items []Expr, env *Environment, depth int) evalStep {
 }
 
 func mask(env *Environment, v Expr) {
+	if p, ok := v.(*pattern); ok {
+		for _, n := range p.names {
+			if n != (Symbol{"_"}) {
+				if sym, ok := n.(Symbol); ok {
+					env.Define(sym.content, nil)
+				}
+			}
+		}
+	}
 	if sym, ok := v.(Symbol); ok {
 		env.Define(sym.content, nil)
 	}

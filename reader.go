@@ -68,10 +68,10 @@ func readDatum(r *bufio.Reader) (Expr, error) {
 				text.WriteByte('@')
 			}
 			continue
-		case '(':
+		case '(', '[':
 			depth++
 			continue
-		case ')':
+		case ')', ']':
 			depth--
 		case '"', '|':
 			for {
