@@ -5,25 +5,46 @@ import (
 	"slices"
 )
 
-// Derived syntax lives outside the interaction environment. Generated
-// keywords and primitive references cannot be captured by caller bindings.
-type corePass struct {
-	library *Environment
-	mark    *syntaxMark
+// Each interpreter owns its compiler and the syntax marks it emits. The
+// compiler sees the standard library but never inherits user definitions.
+type schemeCompiler struct {
+	host, derived *Environment
+	active        Procedure
 }
 
-func registerCore(env *Environment) error {
-	lib := NewEnvironment(nil)
-	pass := corePass{lib, &syntaxMark{prefix: "\x00core:", definition: lib}}
+type compileContext struct {
+	env    *Environment
+	origin *Origin
+	depth  int
+}
+
+func (*compileContext) exprNode()     {}
+func (*compileContext) Print() string { return "#<compiler-context>" }
+func (ctx *compileContext) with(env *Environment) *compileContext {
+	child := *ctx
+	child.env = env
+	return &child
+}
+
+func newCompiler(standard *Environment) (*schemeCompiler, error) {
+	c := &schemeCompiler{host: NewEnvironment(standard), derived: NewEnvironment(nil)}
 	data, err := library.ReadFile("stdlib/syntax.scm")
+	if err != nil {
+		return nil, err
+	}
+	if err := loadForms(c.derived, "stdlib/syntax.scm", string(data)); err != nil {
+		return nil, err
+	}
+	registerCorePrimitives(c.derived)
+	c.bridge()
+	return c, nil
+}
+func registerCore(builtins, standard *Environment) error {
+	c, err := newCompiler(standard)
 	if err != nil {
 		return err
 	}
-	if err := loadForms(lib, "stdlib/syntax.scm", string(data)); err != nil {
-		return err
-	}
-	registerCorePrimitives(lib)
-	env.Define("core-expand", contextualAction{"core-expand", func(args []Expr, caller *Environment) evalStep {
+	builtins.Define("core-expand", contextualAction{"core-expand", func(args []Expr, caller *Environment) evalStep {
 		if len(args) != 1 {
 			return finish(nil, fmt.Errorf("core-expand expects one argument"))
 		}
@@ -31,13 +52,16 @@ func registerCore(env *Environment) error {
 			if cyclicCode(code) {
 				return finish(nil, fmt.Errorf("core-expand: cyclic code"))
 			}
-			return then("validate core", pass.lower(code, NewEnvironment(caller), nil, 0), func(v Expr) evalStep {
-				_, err := AnalyzeCore(v, caller)
-				return finish(v, err)
+			if c.active.env != nil {
+				return compileStep(c.active, code, caller)
+			}
+			return then("bootstrap", c.bootstrap(), func(next Expr) evalStep {
+				c.active = next.(Procedure)
+				return compileStep(c.active, code, caller)
 			})
 		})
 	}})
-	env.Define("core?", contextualAction{"core?", func(args []Expr, caller *Environment) evalStep {
+	builtins.Define("core?", contextualAction{"core?", func(args []Expr, caller *Environment) evalStep {
 		if len(args) != 1 {
 			return finish(nil, fmt.Errorf("core? expects one argument"))
 		}
@@ -46,241 +70,165 @@ func registerCore(env *Environment) error {
 	return nil
 }
 
-func (c corePass) id(name string) Symbol { return Symbol{content: name, mark: c.mark} }
-func (c corePass) form(name string, args ...Expr) Expr {
-	return &Pair{car: c.id(name), cdr: makeList(args...)}
-}
-func (c corePass) body(xs []Expr) Expr {
-	if len(xs) == 1 {
-		return xs[0]
-	}
-	return c.form("begin", xs...)
+func compileStep(proc Procedure, code Expr, env *Environment) evalStep {
+	ctx := &compileContext{env: NewEnvironment(env)}
+	return await("validate core", tailValues(proc, []Expr{code, ctx}, env), func(v Expr) evalStep {
+		_, err := AnalyzeCore(v, env)
+		return finish(v, err)
+	})
 }
 
-func (c corePass) lower(v Expr, env *Environment, origin *Origin, depth int) evalStep {
-	if depth >= 512 {
-		return finish(nil, origin.wrap(fmt.Errorf("core expansion depth limit exceeded")))
-	}
-	p, ok := v.(*Pair)
-	if !ok {
-		return returned(coreName(v, env))
-	}
-	if p.origin != nil {
-		origin = p.origin
-	}
-	return push(returned(nil), frame{name: "core syntax", resume: func(Expr) evalStep {
-		return c.head(p, env, origin, depth+1, expansionTrace{})
-	}})
+func (c *schemeCompiler) load(code Expr) evalStep {
+	local := NewEnvironment(c.host)
+	return await("load compiler", tailEval(code, local), func(Expr) evalStep {
+		entry, err := local.Lookup("lower")
+		if err != nil {
+			return finish(nil, err)
+		}
+		if _, ok := entry.(Procedure); !ok {
+			return finish(nil, fmt.Errorf("compiler has no lower procedure"))
+		}
+		return returned(entry)
+	})
 }
 
-func (c corePass) head(v Expr, env *Environment, o *Origin, depth int, trace expansionTrace) evalStep {
-	p, ok := v.(*Pair)
-	if !ok {
-		return returned(coreName(v, env))
-	}
-	fail := func(err error) evalStep { return finish(nil, o.wrap(err)) }
-	args, err := unpack(p.cdr)
+func compilerSource() (Expr, error) {
+	const path = "stdlib/compiler.scm"
+	data, err := library.ReadFile(path)
 	if err != nil {
-		return fail(err)
+		return nil, err
 	}
-	op := p.car
-	name := ""
-	if id, ok := op.(Symbol); ok {
-		value, err := env.lookupSymbol(id)
-		if err != nil {
-			name = id.content
-			value, _ = c.library.Lookup(name)
-		}
-		if macro, ok := value.(Macro); ok {
-			origin := &Origin{}
-			if o != nil {
-				*origin = *o
+	l := Lexer{file: path, input: string(data)}
+	p := Parser{tokens: l.GetToken()}
+	forms, err := p.ParseSequence()
+	if err != nil {
+		return nil, err
+	}
+	return &Pair{car: Symbol{content: "begin"}, cdr: makeList(forms...)}, nil
+}
+
+// Stage zero is the ordinary interpreter running compiler.scm. Publish
+// stage one only after the compiler has compiled and loaded its own source.
+func (c *schemeCompiler) bootstrap() evalStep {
+	source, err := compilerSource()
+	if err != nil {
+		return finish(nil, err)
+	}
+	return then("interpret compiler", c.load(source), func(seed Expr) evalStep {
+		return then("compile compiler", compileStep(seed.(Procedure), source, c.host), c.load)
+	})
+}
+
+func syntaxTag(env *Environment, v Expr) Symbol {
+	if p, ok := v.(*Pair); ok {
+		if s, ok := p.car.(Symbol); ok && isKeyword(s) {
+			if _, err := env.lookupSymbol(s); err != nil {
+				return Symbol{content: s.content}
 			}
-			origin.Macros = append(slices.Clip(origin.Macros), macro.name)
-			step := trace.expand(macro, args, env, returned)
-			return push(step, frame{name: "core rewrite", unwind: origin.wrap, resume: func(code Expr) evalStep { return c.head(code, env, origin, depth, trace) }})
 		}
 	}
-	if name == "define-values" || name == "let-values" {
-		simple, values, err := valuesForm(name, args)
+	return Symbol{content: "application"}
+}
+
+// Only the host can resolve marked identifiers or invoke transformers
+// with the evaluator's expansion limits and continuation frames.
+func (c *schemeCompiler) expand(ctx *compileContext, v Expr, trace expansionTrace) evalStep {
+	if p, ok := v.(*Pair); ok {
+		args, err := unpack(p.cdr)
 		if err != nil {
-			return fail(err)
+			return finish(nil, ctx.origin.wrap(err))
 		}
-		return c.head(c.form(simple, values...), env, o, depth, trace)
-	}
-	build := func(head Expr, values []Expr) evalStep {
-		return returned(&Pair{car: head, cdr: makeList(values...), origin: o})
-	}
-	switch name {
-	case "quote":
-		return build(op, args)
-	case "define-syntax", "defmacro", "syntax-rules":
-		return fail(fmt.Errorf("%s requires a core expansion sequence", name))
-	case "let-syntax", "letrec-syntax":
-		if len(args) < 2 {
-			return fail(fmt.Errorf("%s: missing body", name))
-		}
-		local, err := syntaxScope(name, args[0], env)
-		if err != nil {
-			return fail(err)
-		}
-		return c.lower(makeList(c.form("lambda", Nil{}, c.body(args[1:]))), local, o, depth)
-	case "lambda":
-		if len(args) < 2 {
-			return fail(fmt.Errorf("lambda: missing body"))
-		}
-		_, err := parameters(args[0])
-		if err != nil {
-			return fail(err)
-		}
-		local := NewEnvironment(env)
-		formals := coreFormals(args[0], local)
-		return then("core lambda", c.lower(c.body(args[1:]), local, o, depth), func(body Expr) evalStep { return build(op, []Expr{formals, body}) })
-	case "define", "set!":
-		if len(args) < 2 {
-			return fail(fmt.Errorf("%s: missing value", name))
-		}
-		target, rhs := args[0], args[1]
-		if sig, ok := target.(*Pair); ok && name == "define" {
-			target = sig.car
-			rhs = c.form("lambda", sig.cdr, c.body(args[1:]))
-		} else if len(args) != 2 {
-			return fail(fmt.Errorf("%s: expected one value", name))
-		}
-		local := env
-		if name == "define" {
-			local = NewEnvironment(env)
-			target = coreTarget(target, local, true)
-		} else {
-			target = coreTarget(target, env, false)
-		}
-		return then("core binding", c.lower(rhs, local, o, depth), func(value Expr) evalStep { return build(op, []Expr{target, value}) })
-	case "begin":
-		return c.sequence(args, env, o, depth, true, func(xs []Expr) evalStep { return build(op, xs) })
-	case "if":
-		return c.sequence(args, env, o, depth, false, func(xs []Expr) evalStep { return build(op, xs) })
-	case "letrec":
-		if len(args) < 2 {
-			return fail(fmt.Errorf("letrec: missing body"))
-		}
-		bindings, err := unpack(args[0])
-		if err != nil {
-			return fail(err)
-		}
-		local := NewEnvironment(env)
-		names := make([]Symbol, len(bindings))
-		exprs := make([]Expr, len(bindings)+1)
-		for i, b := range bindings {
-			sym, rhs, err := parseBinding(b)
+		if id, ok := p.car.(Symbol); ok {
+			value, err := ctx.env.lookupSymbol(id)
 			if err != nil {
-				return fail(err)
+				value, _ = c.derived.Lookup(id.content)
 			}
-			names[i], exprs[i] = coreTarget(sym, local, true).(Symbol), rhs
-		}
-		exprs[len(bindings)] = c.body(args[1:])
-		return c.sequence(exprs, local, o, depth, false, func(xs []Expr) evalStep {
-			bs := make([]Expr, len(names))
-			for i, n := range names {
-				bs[i] = makeList(n, xs[i])
+			if macro, ok := value.(Macro); ok {
+				origin := &Origin{}
+				if ctx.origin != nil {
+					*origin = *ctx.origin
+				}
+				origin.Macros = append(slices.Clip(origin.Macros), macro.name)
+				next := *ctx
+				next.origin = origin
+				return push(trace.expand(macro, args, ctx.env, returned), frame{name: "core rewrite", unwind: origin.wrap, resume: func(code Expr) evalStep { return c.expand(&next, code, trace) }})
 			}
-			return build(op, []Expr{makeList(bs...), xs[len(bs)]})
-		})
-	case "cond":
-		code, err := c.cond(args)
-		if err != nil {
-			return fail(err)
 		}
-		return c.lower(code, env, o, depth)
-	case "quasiquote":
-		if len(args) != 1 {
-			return fail(fmt.Errorf("quasiquote expects one argument"))
-		}
-		code, err := c.template(args[0], 1, 0)
-		if err != nil {
-			return fail(err)
-		}
-		return c.lower(code, env, o, depth)
-	case "unquote", "unquote-splicing":
-		return fail(fmt.Errorf("%s outside quasiquote", name))
 	}
-	return c.sequence(append([]Expr{op}, args...), env, o, depth, false, func(xs []Expr) evalStep { return build(xs[0], xs[1:]) })
+	return returned(&Tuple{[]Expr{v, ctx}})
 }
 
-// Only declarations affect the expansion scope. No initializer or program
-// body is evaluated. A new scope per declaration keeps continuations reusable.
-func (c corePass) sequence(xs []Expr, env *Environment, o *Origin, depth int, block bool, done func([]Expr) evalStep) evalStep {
-	var visit func(int, *Environment, *collected) evalStep
-	visit = func(i int, scope *Environment, out *collected) evalStep {
-		if i == len(xs) {
-			return done(out.slice())
+func (c *schemeCompiler) bridge() {
+	mark := &syntaxMark{prefix: "\x00core:", definition: c.derived}
+	primitive(c.host, "core-id", 1, func(a []Expr) (Expr, error) {
+		s, ok := a[0].(Symbol)
+		if !ok {
+			return nil, fmt.Errorf("expected core identifier")
 		}
-		if block {
-			if p, ok := xs[i].(*Pair); ok && (named(p.car, "define-syntax") || named(p.car, "defmacro")) {
-				id := p.car.(Symbol)
-				if _, err := scope.lookupSymbol(id); err != nil {
-					args, err := unpack(p.cdr)
-					if err != nil {
-						return finish(nil, err)
-					}
-					local := NewEnvironment(scope)
-					step := evalSpecialForm(id.content, args, local)
-					return then("core transformer", step, func(Expr) evalStep { return visit(i+1, local, out.add(c.form("quote", Symbol{content: "ok"}))) })
-				}
+		return Symbol{content: s.content, mark: mark}, nil
+	})
+	bind := func(name string, n int, f func(*compileContext, []Expr) evalStep) {
+		strictSteps(c.host, name, func(a []Expr) evalStep {
+			if len(a) != n+1 {
+				return finish(nil, fmt.Errorf("%s: wrong arity", name))
 			}
-		}
-		return then("core item", c.lower(xs[i], scope, o, depth), func(expr Expr) evalStep {
-			next := scope
-			if block {
-				if p, ok := expr.(*Pair); ok && named(p.car, "define") {
-					if _, err := scope.lookupSymbol(p.car.(Symbol)); err != nil {
-						if targets, ok := p.cdr.(*Pair); ok {
-							next = NewEnvironment(scope)
-							maskCoreDefinition(next, targets.car)
-						}
-					}
-				}
+			ctx, ok := a[0].(*compileContext)
+			if !ok {
+				return finish(nil, fmt.Errorf("%s: expected expansion context", name))
 			}
-			return visit(i+1, next, out.add(expr))
+			return f(ctx, a[1:])
 		})
 	}
-	return visit(0, env, nil)
-}
-
-func (c corePass) cond(args []Expr) (Expr, error) {
-	var rest Expr = Boolean(false)
-	for i := len(args) - 1; i >= 0; i-- {
-		clause, err := unpack(args[i])
-		if err != nil || len(clause) == 0 {
-			return nil, fmt.Errorf("cond: invalid clause")
+	bind("expand-head", 1, func(ctx *compileContext, a []Expr) evalStep {
+		if ctx.depth >= 512 {
+			return finish(nil, ctx.origin.wrap(fmt.Errorf("core expansion depth limit exceeded")))
 		}
-		test, body := clause[0], clause[1:]
-		if named(test, "else") {
-			if i != len(args)-1 || len(body) == 0 {
-				return nil, fmt.Errorf("cond: invalid else")
-			}
-			rest = c.body(body)
-			continue
+		child := *ctx
+		child.depth++
+		if p, ok := a[0].(*Pair); ok && p.origin != nil {
+			child.origin = p.origin
 		}
-		if len(body) == 0 || named(body[0], "=>") {
-			tmp, _ := gensym(nil)
-			fallback, _ := gensym(nil)
-			params := []Expr{tmp, fallback}
-			operands := []Expr{test, c.form("lambda", Nil{}, rest)}
-			yes := tmp
-			if len(body) > 0 {
-				if len(body) != 2 {
-					return nil, fmt.Errorf("cond: => requires one recipient")
-				}
-				receiver, _ := gensym(nil)
-				params = append(params, receiver)
-				operands = append(operands, c.form("lambda", Nil{}, body[1]))
-				yes = makeList(c.form("core-run", receiver), tmp)
-			}
-			fn := c.form("lambda", makeList(params...), c.form("if", tmp, yes, c.form("core-run", fallback)))
-			rest = &Pair{car: fn, cdr: makeList(operands...)}
-		} else {
-			rest = c.form("if", test, c.body(body), rest)
+		return c.expand(&child, a[0], expansionTrace{})
+	})
+	bind("syntax-tag", 1, func(ctx *compileContext, a []Expr) evalStep { return returned(syntaxTag(ctx.env, a[0])) })
+	bind("attach-origin", 1, func(ctx *compileContext, a []Expr) evalStep {
+		if p, ok := a[0].(*Pair); ok && p.origin == nil {
+			return returned(&Pair{car: p.car, cdr: p.cdr, origin: ctx.origin})
 		}
-	}
-	return rest, nil
+		return returned(a[0])
+	})
+	bind("child-scope", 0, func(ctx *compileContext, _ []Expr) evalStep { return returned(ctx.with(NewEnvironment(ctx.env))) })
+	bind("resolve-name", 1, func(ctx *compileContext, a []Expr) evalStep { return returned(coreName(a[0], ctx.env)) })
+	bind("bind-target", 2, func(ctx *compileContext, a []Expr) evalStep { return returned(coreTarget(a[0], ctx.env, isTrue(a[1]))) })
+	bind("bind-formals", 1, func(ctx *compileContext, a []Expr) evalStep {
+		if _, err := parameters(a[0]); err != nil {
+			return finish(nil, ctx.origin.wrap(err))
+		}
+		return returned(coreFormals(a[0], ctx.env))
+	})
+	bind("mask-definition", 1, func(ctx *compileContext, a []Expr) evalStep {
+		local := NewEnvironment(ctx.env)
+		maskCoreDefinition(local, a[0])
+		return returned(ctx.with(local))
+	})
+	bind("syntax-scope", 2, func(ctx *compileContext, a []Expr) evalStep {
+		name, ok := a[0].(Symbol)
+		if !ok {
+			return finish(nil, fmt.Errorf("invalid syntax binding"))
+		}
+		local, err := syntaxScope(name.content, a[1], ctx.env)
+		return finish(ctx.with(local), ctx.origin.wrap(err))
+	})
+	bind("install-syntax", 1, func(ctx *compileContext, a []Expr) evalStep {
+		name := syntaxTag(ctx.env, a[0]).content
+		if name != "define-syntax" && name != "defmacro" {
+			return finish(nil, fmt.Errorf("invalid transformer declaration"))
+		}
+		args, err := unpack(a[0].(*Pair).cdr)
+		if err != nil {
+			return finish(nil, err)
+		}
+		local := NewEnvironment(ctx.env)
+		return then("core transformer", evalSpecialForm(name, args, local), func(Expr) evalStep { return returned(ctx.with(local)) })
+	})
 }

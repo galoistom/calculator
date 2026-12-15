@@ -2016,3 +2016,96 @@ func TestEvalMatchEffects(t *testing.T) {
 		mustError(t, code, msg)
 	}
 }
+
+// Compiler output includes fresh hygienic identifiers on every run.
+// Compare the syntax modulo a consistent renaming of generated symbols,
+// then compare the binding graph separately.
+func compilerFingerprint(t *testing.T, code Expr, env *Environment) string {
+	t.Helper()
+	refs, err := AnalyzeCore(code, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]string{}
+	rename := func(name string) string {
+		if !strings.HasPrefix(name, "\x00g") {
+			return name
+		}
+		if _, ok := names[name]; !ok {
+			names[name] = fmt.Sprintf("g%d", len(names))
+		}
+		return names[name]
+	}
+	var b strings.Builder
+	var walk func(Expr)
+	walk = func(x Expr) {
+		switch v := x.(type) {
+		case *Pair:
+			b.WriteByte('(')
+			walk(v.car)
+			walk(v.cdr)
+			b.WriteByte(')')
+		case Symbol:
+			fmt.Fprintf(&b, "s%q", rename(v.content))
+		default:
+			fmt.Fprintf(&b, "%T:%q", v, Print(v))
+		}
+	}
+	walk(code)
+	for _, r := range refs {
+		fmt.Fprintf(&b, " %s:%d:%t", rename(r.Name), r.ID, r.Declaration)
+	}
+	return b.String()
+}
+
+func TestCompilerBootstrap(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := newCompiler(env.parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := compilerSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	execute := func(s evalStep) Expr {
+		t.Helper()
+		v, err := run(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	compiler := execute(c.load(source)).(Procedure)
+	var first string
+	for generation := 1; generation <= 2; generation++ {
+		artifact := execute(compileStep(compiler, source, c.host))
+		fingerprint := compilerFingerprint(t, artifact, c.host)
+		if generation == 1 {
+			first = fingerprint
+		} else if first != fingerprint {
+			i := 0
+			for i < len(first) && i < len(fingerprint) && first[i] == fingerprint[i] {
+				i++
+			}
+			t.Fatalf("different compiler output at %d: %q vs %q", i, first[max(0, i-60):min(i+90, len(first))], fingerprint[max(0, i-60):min(i+90, len(fingerprint))])
+		}
+		compiler = execute(c.load(artifact)).(Procedure)
+		for _, src := range []string{
+			"(let ((x 40)) (cond ((positive? x) (+ x 2)) (else 0)))",
+			"(match '(+ 40 2) [`(+ ,x ,y) (+ x y)])",
+			"(letrec ((f (lambda (x) (if (= x 0) 42 (f (- x 1)))))) (f 100))",
+			"(let-values (((a b) (values 40 2))) (force (delay (+ a b))))",
+		} {
+			code := execute(compileStep(compiler, parseExpr(t, src), env))
+			result := execute(await("result", tailEval(code, env), returned))
+			if Print(result) != "42" {
+				t.Fatalf("generation %d: %s => %s", generation, src, Print(result))
+			}
+		}
+		t.Logf("stage %d compiled compiler.scm and passed execution checks", generation)
+	}
+}

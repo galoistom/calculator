@@ -31,3 +31,12 @@
 (define-syntax delay
   (syntax-rules ()
     ((_ expr) (make-promise (lambda () expr)))))
+
+(define-syntax define-values
+  (syntax-rules ()
+    ((_ (name ...) rhs) (define [name ...] rhs))))
+
+(define-syntax let-values
+  (syntax-rules ()
+    ((_ (((name ...) rhs) ...) body ...)
+     (let (([name ...] rhs) ...) body ...))))

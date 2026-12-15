@@ -12,9 +12,6 @@ import (
 var library embed.FS
 
 func loadLibrary(builtins *Environment) (*Environment, error) {
-	if err := registerCore(builtins); err != nil {
-		return nil, err
-	}
 	env := NewEnvironment(builtins)
 	// Keep the dependency order explicit. Control macros use list searches.
 	for _, path := range []string{
@@ -33,6 +30,9 @@ func loadLibrary(builtins *Environment) (*Environment, error) {
 		if err := loadForms(env, path, string(data)); err != nil {
 			return nil, err
 		}
+	}
+	if err := registerCore(builtins, env); err != nil {
+		return nil, err
 	}
 	return NewEnvironment(env), nil
 }
