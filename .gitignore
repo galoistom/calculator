@@ -3,6 +3,7 @@
 *.txt
 *calculator
 *.scm
+!/stdlib/*.scm
 *.wasm
 *.js
 *.html

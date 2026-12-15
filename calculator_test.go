@@ -1002,3 +1002,27 @@ func TestEvalMacroExpandAll(t *testing.T) {
 	mustError(t, "(define xs (list 1)) (set-car! xs xs) (macroexpand-all xs)", "cyclic")
 	mustError(t, "(macroexpand-all '(let))", "missing body")
 }
+
+func TestEvalLibraryEnvironment(t *testing.T) {
+	mustEval(t, "(define eq? (lambda (a b) false)) (boolean? true)", "'true")
+	mustEval(t, "(define identity 7) identity", "7")
+	mustEval(t, "(identity 42)", "42")
+	for _, src := range []string{"1 (", "1 missing"} {
+		err := loadForms(NewEnvironment(nil), "bad.scm", src)
+		if err == nil || !strings.Contains(err.Error(), "bad.scm form 2") {
+			t.Fatalf("loadForms: %v", err)
+		}
+	}
+}
+
+func TestEvalLibraryBase(t *testing.T) {
+	mustEval(t, "(list (procedure? +) (procedure? map) (procedure? identity) (procedure? 'x))", "(listof 'true 'true 'true 'false)")
+	mustEval(t, "(eqv? 2/4 1/2)", "'true")
+	mustEval(t, "(equal? '(1 . #(2 (3))) '(1 . #(2 (3))))", "'true")
+	mustEval(t, "(eqv? (list 1) (list 1))", "'false")
+	const cycle = "(define x (list 1)) (define y (list 1)) (set-cdr! x x) (set-cdr! y y) "
+	mustEval(t, cycle+"(equal? x y)", "'true")
+	mustEval(t, cycle+"(set-car! y 2) (equal? x y)", "'false")
+	mustEval(t, "(define v (vector 1 2)) (vector-fill! v 42) v", "#(42 42)")
+	mustError(t, "(vector-fill! 1 2)", "vector")
+}

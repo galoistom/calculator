@@ -656,7 +656,8 @@ func InitEnvironment() (*Environment, error) {
 	registerPairs(env)
 	registerVectors(env)
 	registerContextualActions(env)
-	return env, nil
+	registerBase(env)
+	return loadLibrary(env)
 }
 
 func sameObject(a, b Expr) bool {
