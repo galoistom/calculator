@@ -27,3 +27,19 @@ This permits forward references and mutually recursive functions.
 
 Duplicate names are rejected. A cycle such as =(letrec ((x x)) x)=
 raises an error when forced. An unused initializer stays unevaluated.
+
+* First-class procedures
+=map=, =filter=, =fold=, =for-each=, =apply= and =eval= are procedure
+values. You can pass them as arguments, store them in lists or bind them
+to other names. Quote a name such as ='map= to get the symbol itself.
+
+#+begin_src scheme
+(define transform map)
+(transform abs '(-1 -2))                 ; (listof 1 2)
+(apply map (list + '(1 2) '(3 4)))       ; (listof 4 6)
+(let ((x 41)) (map eval '(x (+ x 1))))  ; (listof 41 42)
+#+end_src
+
+=eval= evaluates one expression in the caller's scope. =apply= passes
+the final list's elements as values. Earlier arguments follow the target
+procedure's evaluation rules, so an unused lazy argument stays unevaluated.

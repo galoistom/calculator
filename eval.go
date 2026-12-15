@@ -11,7 +11,7 @@ import (
 
 var keywords = map[string]bool{
 	"quote": true, "quasiquote": true, "unquote": true, "unquote-splicing": true,
-	"set!": true, "define": true, "let": true, "letrec": true, "if": true, "and": true, "or": true,
+	"set!": true, "define": true, "let": true, "let*": true, "letrec": true, "if": true, "and": true, "or": true,
 	"lambda": true, "begin": true, "defmacro": true, "cond": true,
 }
 
@@ -726,15 +726,7 @@ func InitEnvironment() (*Environment, error) {
 	for name, action := range primitiveAction {
 		env.Define(name, action)
 	}
-	for _, name := range []string{"map", "for-each"} {
-		env.Define(name, contextualAction{name, func(args []Expr, env *Environment) (Expr, error) {
-			return evalListCall(name, args, env)
-		}})
-	}
-	env.Define("filter", contextualAction{"filter", evalFilter})
-	env.Define("fold", contextualAction{"fold", evalFold})
-	env.Define("apply", contextualAction{"apply", evalFuncApply})
-	env.Define("eval", contextualAction{"eval", evalCodeValue})
+	registerContextualActions(env)
 	return env, nil
 }
 
@@ -1199,127 +1191,6 @@ func forceValue(value Expr) (Expr, error) {
 	return value, nil
 }
 
-func evalListCall(name string, args []Expr, env *Environment) (Expr, error) {
-	if len(args) < 2 {
-		return nil, fmt.Errorf("%s expects a procedure and at least one list", name)
-	}
-	proc, err := actualValue(args[0], env)
-	if err != nil {
-		return nil, err
-	}
-	lists := make([]List, len(args)-1)
-	for i, arg := range args[1:] {
-		value, err := actualValue(arg, env)
-		if err != nil {
-			return nil, err
-		}
-		list, ok := value.(List)
-		if !ok {
-			return nil, fmt.Errorf("%s expects a list at argument %d", name, i+2)
-		}
-		if i > 0 && len(list.args) != len(lists[0].args) {
-			return nil, fmt.Errorf("%s expects lists of equal length", name)
-		}
-		lists[i] = list
-	}
-	var results []Expr
-	if name == "map" {
-		results = make([]Expr, len(lists[0].args))
-	}
-	for i := range lists[0].args {
-		row := make([]Expr, len(lists))
-		for j, list := range lists {
-			row[j] = list.args[i]
-		}
-		result, err := applyValues(proc, row, env)
-		if err != nil {
-			return nil, err
-		}
-		result, err = forceValue(result)
-		if err != nil {
-			return nil, err
-		}
-		if name == "map" {
-			results[i] = result
-		}
-	}
-	if name == "for-each" {
-		return nil, nil
-	}
-	return List{results}, nil
-}
-
-func evalFilter(args []Expr, env *Environment) (Expr, error) {
-	if len(args) != 2 {
-		return nil, errors.New("filter expects a procedure and a list")
-	}
-	proc, err := actualValue(args[0], env)
-	if err != nil {
-		return nil, err
-	}
-	xs, err := actualValue(args[1], env)
-	if err != nil {
-		return nil, err
-	}
-	list, ok := xs.(List)
-	if !ok {
-		return nil, errors.New("filter expects a list")
-	}
-	l := list.args
-	res := []Expr{}
-	for _, k := range l {
-		r, err := applyValues(proc, []Expr{k}, env)
-		if err != nil {
-			return nil, err
-		}
-		r, err = forceValue(r)
-		if err != nil {
-			return nil, err
-		}
-		b, err := evalTrue(r)
-		if err != nil {
-			return nil, err
-		}
-		if b {
-			res = append(res, k)
-		}
-	}
-	return List{res}, nil
-}
-
-func evalFold(args []Expr, env *Environment) (Expr, error) {
-	if len(args) != 3 {
-		return nil, fmt.Errorf("wrong number of arguments of fold, need 3, get %d", len(args))
-	}
-	proc, err := actualValue(args[0], env)
-	if err != nil {
-		return nil, err
-	}
-	init, err := actualValue(args[1], env)
-	if err != nil {
-		return nil, err
-	}
-	plist, err := actualValue(args[2], env)
-	if err != nil {
-		return nil, err
-	}
-	list, ok := plist.(List)
-	if !ok {
-		return nil, fmt.Errorf("fold expects a list as its third argument, got %T", plist)
-	}
-	for _, k := range list.args {
-		init, err = applyValues(proc, []Expr{init, k}, env)
-		if err != nil {
-			return nil, err
-		}
-		init, err = forceValue(init)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return init, nil
-}
-
 func evalQuasi(e Expr, depth int, env *Environment) (Expr, error) {
 	switch t := e.(type) {
 	case List:
@@ -1413,7 +1284,7 @@ func Eval(exp Expr, env *Environment) (Expr, error) {
 		return nil, nil
 	}
 	switch x := exp.(type) {
-	case *Thunk, Number, String:
+	case *Thunk, Number, String, Action, contextualAction, Procedure, Macro:
 		return x, nil
 	case Symbol:
 		if v, err := env.Lookup(x.content); err == nil {
@@ -1427,65 +1298,67 @@ func Eval(exp Expr, env *Environment) (Expr, error) {
 		if len(x.args) == 0 {
 			return nil, errors.New("cannot evaluate an empty list")
 		}
-		switch y := x.args[0].(type) {
-		case Symbol:
-			if _, err := env.Lookup(y.content); err == nil {
-				return evalApply(x.args, env)
+		// Only unshadowed syntax bypasses normal procedure application.
+		if head, ok := x.args[0].(Symbol); ok && isKeyword(head) {
+			if _, err := env.Lookup(head.content); err != nil {
+				return evalSpecialForm(head.content, x.args[1:], env)
 			}
-			switch y.content {
-			case "quote":
-				if len(x.args) != 2 {
-					return nil, errors.New("quote expects one argument")
-				}
-				return x.args[1], nil
-			case "quasiquote":
-				if len(x.args) != 2 {
-					return nil, errors.New("quasiquote expects one argument")
-				}
-				res, err := evalQuasi(x.args[1], 1, env)
-				if err != nil {
-					return nil, err
-				}
-				if _, ok := res.(*splice); ok {
-					return nil, errors.New("unquote-splicing is not allowed at top level of a quasiquote")
-				}
-				return res, nil
-			case "set!":
-				return Symbol{"ok"}, evalAssignment(x.args[1:], env)
-			case "define":
-				return Symbol{"ok"}, evalDefinition(x.args[1:], env)
-			case "let":
-				return evalLet(x.args[1:], env)
-			case "letrec":
-				return evalLetrec(x.args[1:], env)
-			case "let*":
-				return evalLetStar(x.args[1:], env)
-			case "if":
-				return evalIf(x.args[1:], env)
-			case "and":
-				return evalAnd(x.args[1:], env)
-			case "or":
-				return evalOr(x.args[1:], env)
-			case "lambda":
-				if len(x.args) < 3 {
-					return nil, errors.New("lambda: expected parameters and a body")
-				}
-				return makeProcedure(x.args[1], x.args[2:], env)
-			case "begin":
-				return EvalSequence(x.args[1:], env)
-			case "defmacro":
-				return evalDefMacro(x.args[1:], env)
-			case "cond":
-				return evalCond(x.args[1:], env)
-			default:
-				return evalApply(x.args, env)
-			}
-		case List:
-			return evalApply(x.args, env)
-		default:
-			return nil, fmt.Errorf("not a procedure: %v", y)
 		}
+		return evalApply(x.args, env)
 	default:
 		return nil, fmt.Errorf("cannot evaluate %T", exp)
+	}
+}
+
+func evalSpecialForm(name string, args []Expr, env *Environment) (Expr, error) {
+	switch name {
+	case "quote":
+		if len(args) != 1 {
+			return nil, errors.New("quote expects one argument")
+		}
+		return args[0], nil
+	case "quasiquote":
+		if len(args) != 1 {
+			return nil, errors.New("quasiquote expects one argument")
+		}
+		res, err := evalQuasi(args[0], 1, env)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := res.(*splice); ok {
+			return nil, errors.New("unquote-splicing is not allowed at top level of a quasiquote")
+		}
+		return res, nil
+	case "set!":
+		return Symbol{"ok"}, evalAssignment(args, env)
+	case "define":
+		return Symbol{"ok"}, evalDefinition(args, env)
+	case "let":
+		return evalLet(args, env)
+	case "letrec":
+		return evalLetrec(args, env)
+	case "let*":
+		return evalLetStar(args, env)
+	case "if":
+		return evalIf(args, env)
+	case "and":
+		return evalAnd(args, env)
+	case "or":
+		return evalOr(args, env)
+	case "lambda":
+		if len(args) < 2 {
+			return nil, errors.New("lambda: expected parameters and a body")
+		}
+		return makeProcedure(args[0], args[1:], env)
+	case "begin":
+		return EvalSequence(args, env)
+	case "defmacro":
+		return evalDefMacro(args, env)
+	case "cond":
+		return evalCond(args, env)
+	case "unquote", "unquote-splicing":
+		return nil, fmt.Errorf("%s outside quasiquote", name)
+	default:
+		return nil, fmt.Errorf("unknown special form: %s", name)
 	}
 }

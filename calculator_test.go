@@ -785,3 +785,13 @@ func TestEvalFirstClassApplyAndEval(t *testing.T) {
 	mustError(t, "(define run eval) (run 1 2)", "eval expects one argument")
 	mustError(t, "(define run apply) (run + 1)", "expects a list")
 }
+
+func TestEvalComputedOperators(t *testing.T) {
+	mustEval(t, "(eval (list + 40 2))", "42")
+	mustEval(t, "(eval (list map abs '(quote (-1 -2))))", "(listof 1 2)")
+	mustEval(t, "(define add (let ((x 40)) (lambda (y) (+ x y)))) (eval (list add 2))", "42")
+	mustEval(t, "(define n 0) ((begin (set! n (+ n 1)) map) abs '(-2)) n", "1")
+	mustEval(t, "(let ((if +)) (if 40 2))", "42")
+	mustEval(t, "(let ((apply +)) (apply 40 2))", "42")
+	mustError(t, "(define bad 42) (bad 1)", "invalid procedure")
+}

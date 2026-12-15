@@ -12,6 +12,18 @@ type contextualAction struct {
 func (contextualAction) exprNode()       {}
 func (a contextualAction) Print() string { return a.name }
 
+func registerContextualActions(env *Environment) {
+	for _, name := range []string{"map", "for-each"} {
+		env.Define(name, contextualAction{name, func(args []Expr, env *Environment) (Expr, error) {
+			return evalListCall(name, args, env)
+		}})
+	}
+	env.Define("filter", contextualAction{"filter", evalFilter})
+	env.Define("fold", contextualAction{"fold", evalFold})
+	env.Define("apply", contextualAction{"apply", evalFuncApply})
+	env.Define("eval", contextualAction{"eval", evalCodeValue})
+}
+
 // applyValues protects data such as symbols and lists from being evaluated as code.
 func applyValues(proc Expr, values []Expr, env *Environment) (Expr, error) {
 	return applyMixed(proc, nil, values, env)
