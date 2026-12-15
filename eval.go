@@ -5,13 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
-
 	"os"
 	"strings"
 )
 
 var keywords = map[string]bool{
-	"quote": true, "quasiquote": true, "unquote": true, "unquote-splicing": true,
+	"delay": true, "quote": true, "quasiquote": true, "unquote": true, "unquote-splicing": true,
 	"set!": true, "define": true, "let": true, "let*": true, "letrec": true, "if": true, "and": true, "or": true,
 	"lambda": true, "begin": true, "defmacro": true, "cond": true,
 }
@@ -268,6 +267,7 @@ func InitEnvironment() (*Environment, error) {
 	registerContextualActions(env)
 	registerBase(env)
 	registerNumbers(env)
+	registerPromises(env)
 	registerCharacters(env)
 	registerStrings(env)
 	registerOutput(env)
@@ -694,7 +694,7 @@ func evalExpression(exp Expr, env *Environment) evalStep {
 		return finish(nil, nil)
 	}
 	switch x := exp.(type) {
-	case Boolean, Character, *Vector, *Thunk, Number, *String, Action, contextualAction, Procedure, Macro:
+	case Boolean, Character, *Promise, *Vector, *Thunk, Number, *String, Action, contextualAction, Procedure, Macro:
 		return finish(x, nil)
 	case Symbol:
 		if v, err := env.Lookup(x.content); err == nil {
@@ -725,6 +725,11 @@ func evalExpression(exp Expr, env *Environment) evalStep {
 
 func evalSpecialForm(name string, args []Expr, env *Environment) evalStep {
 	switch name {
+	case "delay":
+		if len(args) != 1 {
+			return finish(nil, errors.New("delay expects one expression"))
+		}
+		return finish(&Promise{computation: delayIt(args[0], env)}, nil)
 	case "quote":
 		if len(args) != 1 {
 			return finish(nil, errors.New("quote expects one argument"))

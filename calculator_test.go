@@ -1238,3 +1238,37 @@ func TestEvalExactComplexRoots(t *testing.T) {
 	mustEval(t, "(list (sqrt 3+4i) (sqrt -3-4i) (expt -1 1/2) (expt 9/16 1/2))", "(listof 2+1i 1-2i 0+1i 3/4)")
 	mustEval(t, "(exact? (sqrt 1+i))", "#f")
 }
+
+func TestEvalPromises(t *testing.T) {
+	mustEval(t, "(delay (/ 1 0))", "#<promise>")
+	mustEval(t, "(define p (delay (/ 1 0))) (list (promise? p) (promise? 42) p (eq? p p) (eq? p (delay 42)))", "(listof #t #f #<promise> #t #f)")
+	mustEval(t, "(define n 0) (define p (delay (begin (set! n (+ n 1)) n))) (list n (force p) (apply force (list p)) n)", "(listof 0 1 1 1)")
+	mustEval(t, "(define x 1) (define p (delay x)) (set! x 2) (let ((x 3)) (force p)) (set! x 4) (force p)", "2")
+	mustEval(t, "(define p (delay (delay 42))) (list (promise? (force p)) (force (force p)))", "(listof #t 42)")
+	mustEval(t, "(let ((delay identity)) (delay 42))", "42")
+	mustEval(t, "(map force (list (delay 'x) (delay '(1 2))))", "(listof 'x (listof 1 2))")
+	mustError(t, "(delay)", "one expression")
+	mustError(t, "(delay 1 2)", "one expression")
+	mustError(t, "(force 1)", "promise")
+	mustError(t, "(define p (delay (force p))) (force p)", "cyclic promise")
+	mustError(t, "(letrec ((p (delay (force q))) (q (delay (force p)))) (force p))", "cyclic promise")
+}
+
+func TestEvalPromiseFailureCached(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = EvalSequence(parseSequence(t, "(define n 0) (define p (delay (begin (set! n (+ n 1)) (/ 1 0))))"), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := Eval(parseExpr(t, "(force p)"), env); err == nil || !strings.Contains(err.Error(), "division by zero") {
+			t.Fatalf("force: %v", err)
+		}
+	}
+	if n, err := actualValue(Symbol{"n"}, env); err != nil || Print(n) != "1" {
+		t.Fatalf("expected one attempt, got %v (%v)", n, err)
+	}
+}
