@@ -67,7 +67,7 @@ func registerCharacters(env *Environment) {
 	} {
 		characterOp(env, name, func(r rune) Expr { return truth(f(r)) })
 	}
-	characterOp(env, "char->integer", func(r rune) Expr { return Number{Integer(r)} })
+	characterOp(env, "char->integer", func(r rune) Expr { return integer(int(r)) })
 	characterOp(env, "char-upcase", func(r rune) Expr { return Character(unicode.ToUpper(r)) })
 	characterOp(env, "char-downcase", func(r rune) Expr { return Character(unicode.ToLower(r)) })
 	registerComparisons(env, "char", func(v Expr) (string, bool) { c, ok := v.(Character); return string(c), ok })

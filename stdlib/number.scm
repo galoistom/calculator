@@ -4,19 +4,10 @@
 (define (even? x) (zero? (remainder x 2)))
 (define (odd? x) (not (even? x)))
 
-(define (max x . xs)
-  (if (real? x)
-      (fold (lambda (a b) (if (> a b) a b)) x xs)
-      (error "max expects real numbers")))
-(define (min x . xs)
-  (if (real? x)
-      (fold (lambda (a b) (if (< a b) a b)) x xs)
-      (error "min expects real numbers")))
-
 (define (gcd . xs)
   (define (step a b)
     (if (integer? b)
-        (if (zero? b) (abs a) (step b (remainder a b)))
+        (if (zero? b) (+ (abs a) b) (step b (remainder a b)))
         (error "gcd expects integers")))
   (fold step 0 xs))
 
@@ -24,7 +15,7 @@
   (define (step a b)
     (if (integer? b)
         (if (or (zero? a) (zero? b))
-            0
+            (* a b)
             (abs (* (quotient a (gcd a b)) b)))
         (error "lcm expects integers")))
   (fold step 1 xs))

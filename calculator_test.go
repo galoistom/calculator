@@ -58,16 +58,9 @@ func TestParseNumberTypes(t *testing.T) {
 	if !ok {
 		t.Fatalf("got[0] type = %T, want Number", got[0])
 	}
-	if _, ok := n0.value.(Integer); !ok {
-		t.Errorf("1 parsed as %T, want Integer", n0.value)
-	}
-	n1 := got[1].(Number)
-	if _, ok := n1.value.(Real); !ok {
-		t.Errorf("2.5 parsed as %T, want Real", n1.value)
-	}
-	n2 := got[2].(Number)
-	if _, ok := n2.value.(Rational); !ok {
-		t.Errorf("3/8 parsed as %T, want Rational", n2.value)
+	n1, n2 := got[1].(Number), got[2].(Number)
+	if !n0.integer() || !n0.exact() || n1.exact() || !n2.exact() || n2.integer() {
+		t.Fatal("unexpected number types")
 	}
 }
 
@@ -489,7 +482,7 @@ func evalWithCounter(t *testing.T, code string, count *int) (string, error) {
 		name: "count",
 		f: func(args []Expr) (Expr, error) {
 			*count++
-			return Number{value: Integer(1)}, nil
+			return integer(1), nil
 		},
 	}
 	newEnv, err := env.Extend(
@@ -608,7 +601,7 @@ func TestEvalInvalidInputs(t *testing.T) {
 		{"bad hash", "(hash-ref 1 2)", "hash"},
 		{"bad filename", "(load 42)", "filename"},
 		{"complex integer", "(int (c 1 2))", "real"},
-		{"complex sine", "(sin (c 1 2))", "complex"},
+		{"complex ordering", "(< (c 1 2) 0)", "real"},
 		{"zero to negative power", "(pow 0 -1)", "zero"},
 		{"mod zero", "(mod 1 0)", "zero"},
 		{"multiply type", "(* 2 'a)", "number"},
@@ -724,7 +717,7 @@ func TestEnvironmentBindings(t *testing.T) {
 	if _, err := child.Extend([]Expr{Symbol{"a"}}, nil); err == nil {
 		t.Fatal("accepted missing value")
 	}
-	if _, err := child.Extend([]Expr{Number{Integer(1)}}, []Expr{nil}); err == nil {
+	if _, err := child.Extend([]Expr{integer(1)}, []Expr{nil}); err == nil {
 		t.Fatal("accepted non-symbol name")
 	}
 }
@@ -838,7 +831,7 @@ func TestTailCallStack(t *testing.T) {
 				depth := 0
 				env.Define("depth", Action{name: "depth", f: func([]Expr) (Expr, error) {
 					depth = runtime.Callers(0, make([]uintptr, 4096))
-					return Number{Integer(42)}, nil
+					return integer(42), nil
 				}})
 				result, err := EvalSequence(parseSequence(t, fmt.Sprintf(tt.program, n)), env)
 				if err != nil || (Print(result) != "42" && Print(result) != "#t") || depth == 0 {
@@ -916,7 +909,7 @@ func TestEvalPairCycles(t *testing.T) {
 }
 
 func TestParseInvalidDots(t *testing.T) {
-	for _, code := range []string{".", "'(. 1)", "'(1 .)", "'(1 .", "'(1 . 2 3)", "'(1 . . 2)", "#(1 . 2)", "'(1 .2)"} {
+	for _, code := range []string{".", "'(. 1)", "'(1 .)", "'(1 .", "'(1 . 2 3)", "'(1 . . 2)", "#(1 . 2)", "'(1 .foo)"} {
 		l := Lexer{input: code}
 		p := Parser{tokens: l.GetToken()}
 		if _, err := p.ParseSequence(); err == nil {
@@ -1168,4 +1161,35 @@ func TestParseWrittenValues(t *testing.T) {
 func TestEvalDistinctPrintedKeys(t *testing.T) {
 	mustEval(t, "(define h (make-hash)) (hash-set! h #t 1) (hash-set! h \"#t\" 2) (hash-set! h '|#t| 3) (list (hash-ref h #t) (hash-ref h \"#t\") (hash-ref h '|#t|))", "(listof 1 2 3)")
 	mustEval(t, "(let ((false 1)) (do () (#t)))", "#f")
+}
+
+func TestEvalNumericTower(t *testing.T) {
+	for _, tc := range []struct{ name, src, want string }{
+		{"large addition", "(+ 9223372036854775807 1)", "9223372036854775808"},
+		{"large power", "(expt 2 128)", "340282366920938463463374607431768211456"},
+		{"exact cancellation", "(/ (+ (expt 10 90) 1) (+ (expt 10 90) 1))", "1"},
+		{"large denominator", "(+ 1/100000000000000000000 2/100000000000000000000)", "3/100000000000000000000"},
+		{"negative power", "(expt 2/3 -4)", "81/16"},
+		{"float power", "(pow -2 3.0)", "-8.0"},
+		{"identity", "(list (*) (/ 4) (/ 8 2 2) (- 10 1 2))", "(listof 1 1/4 2 7)"},
+		{"inexact integers", "(list (integer? 3.0) (exact? 3.0) (inexact? 1/2) (+ 1.0 1))", "(listof #t #f #f 2.0)"},
+		{"precision", "(list (= 1 1.0) (eqv? 1 1.0) (< 9007199254740992.0 9007199254740993) (= 9007199254740993 9007199254740992.0))", "(listof #t #f #t #f)"},
+		{"comparison chain", "(list (<= 1 2 2 3) (> 4 3 5) (= 1 1.0 1/1))", "(listof #t #f #t)"},
+		{"tiny real", "(list (zero? 1e-10) (integer? 1.000001) (real? 1+1e-10i))", "(listof #f #f #f)"},
+		{"fraction parts", "(list (numerator -6/8) (denominator -6/8) (denominator 0.5))", "(listof -3 4 2.0)"},
+		{"rounding", "(list (round 5/2) (round -7/2) (floor -1/3) (ceiling 1/3) (truncate -1.5))", "(listof 2 -4 -1 1 -1.0)"},
+		{"interval", "(list (rationalize 3/10 1/10) (rationalize -3/10 1/10) (rationalize 1 2))", "(listof 1/3 -1/3 0)"},
+		{"coercions", "(list (exact->inexact 1/2) (inexact->exact 0.125) (inexact->exact 0.1))", "(listof 0.5 1/8 3602879701896397/36028797018963968)"},
+		{"integer operators", "(list (modulo -100000000000000000001 10) (quotient 7.0 2) (gcd 4 0.0) (lcm 0 2.0) (max 3.0 4))", "(listof 9 3.0 4.0 0.0 4.0)"},
+		{"exact roots", "(list (sqrt 4/9) (sqrt -4) (sqrt (expt 10 80)))", "(listof 2/3 0+2i 10000000000000000000000000000000000000000)"},
+		{"complex", "(list (* +i -i) (/ 1 1+1i) (real-part 1/2-3/4i) (imag-part 1/2-3/4i) (magnitude 3+4i))", "(listof 1 1/2-1/2i 1/2 -3/4 5)"},
+		{"transcendental", "(list (sin 0) (cos 0) (tan 0) (asin 0) (acos 1) (atan 0 1) (log 1) (exp 0))", "(listof 0.0 1.0 0.0 0.0 0.0 0.0 0.0 1.0)"},
+		{"polar", "(list (make-polar 2 0) (angle 1) (make-rectangular 3 4) (complex? (sin 1+2i)))", "(listof 2.0 0.0 3+4i #t)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { mustEval(t, tc.src, tc.want) })
+	}
+	mustError(t, "(/ 2 0.0)", "zero")
+	mustError(t, "(log 0)", "non-finite")
+	mustError(t, "(vector-ref #(1) 18446744073709551616)", "index")
+	mustError(t, "(floor +i)", "real")
 }

@@ -117,7 +117,7 @@ func (s *String) operation(name string, args []Expr) (Expr, error) {
 	chars := s.chars
 	switch name {
 	case "string-length":
-		return Number{Integer(len(chars))}, nil
+		return integer(len(chars)), nil
 	case "string-copy":
 		return &String{slices.Clone(chars)}, nil
 	case "string->list":

@@ -117,7 +117,7 @@ func pairOp(name string, args []Expr) (Expr, error) {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	if name == "length" {
-		return Number{Integer(n)}, nil
+		return integer(n), nil
 	}
 	i, err := indexValue(name, args[1])
 	if err != nil {

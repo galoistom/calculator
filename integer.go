@@ -2,62 +2,71 @@ package main
 
 import (
 	"fmt"
-	"math"
+	"math/big"
 )
 
-// Arithmetic can leave an integral result in a rational or real wrapper.
-func integerValue(v Value) (Integer, bool) {
-	switch x := normalized(v).(type) {
-	case Integer:
-		return x, true
-	case Real:
-		i := Integer(x)
-		return i, Real(i) == x
-	}
-	return 0, false
-}
-
-func registerNumbers(env *Environment) {
-	for _, name := range []string{"integer?", "real?", "rational?", "complex?"} {
-		primitive(env, name, 1, func(args []Expr) (Expr, error) {
-			n, ok := args[0].(Number)
-			if !ok {
-				return truth(false), nil
-			}
-			switch name {
-			case "integer?":
-				_, ok = integerValue(n.value)
-			case "real?", "rational?":
-				switch v := n.value.(type) {
-				case Complex:
-					ok = v.b == 0
-				case Real:
-					ok = !math.IsNaN(float64(v)) && (name == "real?" || !math.IsInf(float64(v), 0))
-				}
-			}
-			return truth(ok), nil
-		})
-	}
-	for _, name := range []string{"quotient", "remainder", "modulo"} {
+func registerIntegerOps(env *Environment) {
+	for _, name := range []string{"quotient", "remainder", "modulo", "mod"} {
 		primitive(env, name, 2, func(args []Expr) (Expr, error) {
-			x, xok := args[0].(Number)
-			y, yok := args[1].(Number)
-			a, ai := integerValue(x.value)
-			b, bi := integerValue(y.value)
-			if !xok || !yok || !ai || !bi {
+			x, ok := args[0].(Number)
+			y, ok2 := args[1].(Number)
+			if !ok || !ok2 || !x.integer() || !y.integer() {
 				return nil, fmt.Errorf("%s expects integers", name)
 			}
-			if b == 0 {
+			if y.zero() {
 				return nil, fmt.Errorf("%s: division by zero", name)
 			}
+			a, b := x.asExact().re.Num(), y.asExact().re.Num()
+			r := new(big.Int)
 			if name == "quotient" {
-				return Number{a / b}, nil
+				r.Quo(a, b)
+			} else {
+				r.Rem(a, b)
+				if name == "modulo" && r.Sign() != 0 && r.Sign() != b.Sign() {
+					r.Add(r, b)
+				}
 			}
-			r := a % b
-			if name == "modulo" && r != 0 && (r < 0) != (b < 0) {
-				r += b
-			}
-			return Number{r}, nil
+			return withExactness(new(big.Rat).SetInt(r), x.exact() && y.exact())
 		})
 	}
+	for _, name := range []string{"numerator", "denominator", "floor", "ceiling", "truncate", "round", "int"} {
+		primitive(env, name, 1, func(args []Expr) (Expr, error) {
+			n, ok := args[0].(Number)
+			if !ok || !n.real() {
+				return nil, fmt.Errorf("%s expects a real number", name)
+			}
+			r := n.asExact().re
+			q, rem := new(big.Int), new(big.Int)
+			q.QuoRem(r.Num(), r.Denom(), rem)
+			switch name {
+			case "numerator":
+				q = r.Num()
+			case "denominator":
+				q = r.Denom()
+			case "floor":
+				if rem.Sign() < 0 {
+					q.Sub(q, big.NewInt(1))
+				}
+			case "ceiling":
+				if rem.Sign() > 0 {
+					q.Add(q, big.NewInt(1))
+				}
+			case "round":
+				twice := new(big.Int).Lsh(new(big.Int).Abs(rem), 1)
+				cmp := twice.Cmp(r.Denom())
+				if cmp > 0 || cmp == 0 && q.Bit(0) == 1 {
+					q.Add(q, big.NewInt(int64(rem.Sign())))
+				}
+			}
+			return withExactness(new(big.Rat).SetInt(q), n.exact() || name == "int")
+		})
+	}
+}
+
+func withExactness(r *big.Rat, exact bool) (Number, error) {
+	n := rational(r)
+	if exact {
+		return n, nil
+	}
+	return inexact(n.approx())
 }

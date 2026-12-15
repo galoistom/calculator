@@ -6,20 +6,11 @@ import (
 )
 
 func (l *Lexer) getNumber() Token {
-	res := Token{
-		Type: NUMBER,
+	start := l.position
+	for !l.delimited() {
+		l.position++
 	}
-	var ch byte
-	for l.position < len(l.input) {
-		ch = l.input[l.position]
-		if isDigit(ch) || ch == '.' || ch == '/' {
-			res.Value += string(ch)
-			l.position++
-		} else {
-			break
-		}
-	}
-	return res
+	return Token{Type: NUMBER, Value: l.input[start:l.position]}
 }
 
 func (l *Lexer) getOp() Token {
@@ -138,12 +129,18 @@ func (l *Lexer) nextToken() Token {
 	ch := l.input[l.position]
 	switch ch {
 	case '.':
+		if l.position+1 < len(l.input) && isDigit(l.input[l.position+1]) {
+			return l.getNumber()
+		}
 		l.position++
 		if l.position < len(l.input) && isSymbol(l.input[l.position]) {
 			return Token{Type: INVALID, Value: "expected delimiter after dot"}
 		}
 		return Token{Type: DOT, Value: "."}
 	case '#':
+		if l.position+1 < len(l.input) && strings.ContainsRune("eEiIbBoOdDxX", rune(l.input[l.position+1])) {
+			return l.getNumber()
+		}
 		if strings.HasPrefix(l.input[l.position:], "#\\") {
 			return l.characterToken()
 		}
@@ -182,11 +179,11 @@ func (l *Lexer) nextToken() Token {
 		}
 		return Token{Type: UNQUOTE, Value: ","}
 	}
-	if (ch == '-' || ch == '+') && l.position+1 < len(l.input) && isDigit(l.input[l.position+1]) {
-		l.position++
-		num := l.getNumber()
-		num.Value = string(ch) + num.Value
-		return num
+	if (ch == '-' || ch == '+') && l.position+1 < len(l.input) {
+		next := l.input[l.position+1]
+		if isDigit(next) || next == '.' || next == 'i' || next == 'I' {
+			return l.getNumber()
+		}
 	}
 	if isOperator(ch) {
 		l.position++
@@ -223,7 +220,7 @@ func (p *Parser) Parse() (Expr, error) {
 		return Boolean(x.Value == "t"), nil
 	case NUMBER:
 		p.position++
-		res, err := stringNumber{Value: x.Value}.getValue()
+		res, err := parseNumber(x.Value, 10)
 		if err != nil {
 			return nil, err
 		}

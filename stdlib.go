@@ -62,7 +62,7 @@ func registerBase(env *Environment) {
 		}
 		return truth(false), nil
 	})
-	primitive(env, "eqv?", 2, func(a []Expr) (Expr, error) { return truth(equivalent(a[0], a[1])), nil })
+	primitive(env, "eqv?", 2, func(a []Expr) (Expr, error) { return truth(sameObject(a[0], a[1])), nil })
 	primitive(env, "equal?", 2, func(a []Expr) (Expr, error) {
 		ok, err := structuralEqual(a[0], a[1])
 		return truth(ok), err
@@ -77,22 +77,6 @@ func registerBase(env *Environment) {
 		}
 		return Symbol{"ok"}, nil
 	})
-}
-
-func equivalent(a, b Expr) bool {
-	x, xok := a.(Number)
-	y, yok := b.(Number)
-	if xok && yok {
-		return normalized(x.value) == normalized(y.value)
-	}
-	return sameObject(a, b)
-}
-
-func normalized(v Value) Value {
-	if r, ok := v.(Rational); ok {
-		return Reduce(r.simp())
-	}
-	return v
 }
 
 // Track pairs of nodes, not individual objects. Sharing may differ between
@@ -113,7 +97,7 @@ func structuralEqual(a, b Expr) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if equivalent(l, r) {
+		if sameObject(l, r) {
 			continue
 		}
 		key := comparison{l, r}

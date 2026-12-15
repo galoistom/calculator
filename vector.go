@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"slices"
+	"strconv"
 )
 
 // Vector is a fixed-length, mutable sequence with identity and indexed access.
@@ -13,11 +14,11 @@ func (v *Vector) Print() string { return diagnosticValue(v) }
 
 func indexValue(name string, v Expr) (int, error) {
 	if n, ok := v.(Number); ok {
-		if i, ok := n.value.(Integer); ok && i >= 0 {
-			return int(i), nil
+		if n.exact() && n.integer() && n.re.Sign() >= 0 && n.re.Num().BitLen() < strconv.IntSize {
+			return int(n.re.Num().Int64()), nil
 		}
 	}
-	return 0, fmt.Errorf("%s expects a non-negative integer index", name)
+	return 0, fmt.Errorf("%s expects a non-negative exact integer index", name)
 }
 
 func registerVectors(env *Environment) {
@@ -83,7 +84,7 @@ func vectorOp(name string, args []Expr) (Expr, error) {
 		if len(args) != 1 {
 			return nil, fmt.Errorf("vector-length expects one argument")
 		}
-		return Number{Integer(len(v.elements))}, nil
+		return integer(len(v.elements)), nil
 	case "vector-copy":
 		if len(args) > 3 {
 			return nil, fmt.Errorf("vector-copy expects a vector and optional start and end")
