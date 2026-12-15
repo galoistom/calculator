@@ -4,6 +4,7 @@
 *calculator
 *.scm
 !/stdlib/*.scm
+!/stdlib/types/*.scm
 !/examples/desugar.scm
 *.wasm
 *.js

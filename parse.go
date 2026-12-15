@@ -212,6 +212,13 @@ func (l *Lexer) nextToken() Token {
 		}
 		return Token{Type: UNQUOTE, Value: ","}
 	}
+	if strings.HasPrefix(l.input[l.position:], "->") {
+		l.position += 2
+		if !l.delimited() {
+			return Token{Type: INVALID, Value: "expected delimiter after ->"}
+		}
+		return Token{Type: IDENT, Value: "->"}
+	}
 	if (ch == '-' || ch == '+') && l.position+1 < len(l.input) {
 		next := l.input[l.position+1]
 		if isDigit(next) || next == '.' || next == 'i' || next == 'I' {

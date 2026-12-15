@@ -2151,3 +2151,95 @@ func TestCompilerBootstrapRetry(t *testing.T) {
 		t.Fatalf("caller bindings: %v %v", v, err)
 	}
 }
+
+func TestParseTypeArrow(t *testing.T) {
+	mustEval(t, "'(-> - > -12 list->vector)", "(listof '-> '- '> -12 'list->vector)")
+	mustEval(t, "(- 4 -2)", "6")
+}
+
+func TestEvalTypeEquations(t *testing.T) {
+	for code, want := range map[string]string{
+		"(type-unify '(-> A A) '(-> Integer B))":                           "(listof '-> 'Integer 'Integer)",
+		"(type-unify '(-> Integer B) '(-> A A))":                           "(listof '-> 'Integer 'Integer)",
+		"(type-unify '(-> _ _) '(-> Integer String))":                      "(listof '-> 'Integer 'String)",
+		"(type-unify '(-> _ _) '(-> _ _))":                                 "(listof '-> 'A 'B)",
+		"(type-unify '(Tuple X Y X) '(Tuple Y Z Integer))":                 "(listof 'Tuple 'Integer 'Integer 'Integer)",
+		"(type-unify '(Tuple) '(Tuple))":                                   "(listof 'Tuple)",
+		"(type-unify '(Pairof A (Listof A)) '(Pairof Boolean B))":          "(listof 'Pairof 'Boolean (listof 'Listof 'Boolean))",
+		"(type-unify '(-> T) '(-> (Promise String)))":                      "(listof '-> (listof 'Promise 'String))",
+		"(type-normalize '(All (T) (-> T X T _ Dynamic)))":                 "(listof 'All (listof 'A) (listof '-> 'A 'B 'A '_ 'Dynamic))",
+		"(type-normalize '(-> Z X Z))":                                     "(listof '-> 'A 'B 'A)",
+		"(begin (type-unify 'T 'Boolean) (type-normalize '(Tuple T Y T)))": "(listof 'Tuple 'A 'B 'A)",
+		"(let ((type-free 0) (type-solve 1)) (type-unify 'X 'String))":     "'String",
+	} {
+		mustEval(t, code, want)
+	}
+	for code, msg := range map[string]string{
+		"(type-unify 'A '(-> A B))":                                           "occurs check failed",
+		"(type-unify '(-> A B) '(-> B (Listof A)))":                           "occurs check failed",
+		"(type-unify '(-> A B) '(-> Integer Integer B))":                      "arity mismatch",
+		"(type-unify '(-> A A) '(-> Integer String))":                         "cannot unify Integer with String",
+		"(type-unify 'Dynamic 'Integer)":                                      "type mismatch",
+		"(type-unify 'Integer 'Number)":                                       "type mismatch",
+		"(type-unify '(Promise A) '(Listof A))":                               "type mismatch",
+		"(type-unify '(All (T) (-> T T)) 'X)":                                 "instantiate All",
+		"(type-normalize '(All (T T) T))":                                     "duplicate",
+		"(type-normalize '(All (T) (All (A) T)))":                             "top-level",
+		"(type-normalize '(->))":                                              "missing result",
+		"(type-normalize '(Listof A B))":                                      "arity",
+		"(type-normalize '(TVar 0))":                                          "unknown type constructor",
+		"(type-normalize '(-> A . B))":                                        "invalid type expression",
+		"(define t (list 'Listof 0)) (set-car! (cdr t) t) (type-normalize t)": "cyclic type",
+		"type-solve": "unbound",
+	} {
+		mustError(t, code, msg)
+	}
+}
+
+func TestTypeSubstitution(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	proc, err := env.Lookup("type-unify")
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := proc.(Procedure).env
+	check := func(code string) {
+		t.Helper()
+		v, err := NewSequenceMachine(parseSequence(t, code), NewEnvironment(private)).Run()
+		if err != nil || v != Boolean(true) {
+			t.Fatalf("%s: %v %v", code, v, err)
+		}
+	}
+	check(`(define parse (make-type-reader))
+ (define scheme (parse '(All (X) (-> X Y X Y _))))
+ (define y (parse 'Y))
+ (and (equal? (type-free scheme) (list (cadr y)))
+      (equal? ((make-type-printer) (type-apply (list (cons (cadr y) 'String)) scheme))
+              '(All (A) (-> A String A String _))))`)
+	check(`(define a (fresh-type)) (define b (fresh-type))
+ (define before (list (cons (cadr a) b)))
+ (define after (list (cons (cadr b) 'Integer) (cons (cadr a) 'String)))
+ (define t (list 'Tuple a b))
+ (define composed (type-apply (type-compose after before) t))
+ (and (equal? composed '(Tuple Integer Integer))
+      (equal? composed (type-apply after (type-apply before t))))`)
+	check(`(define parse (make-type-reader))
+ (define vars (parse '(Tuple A B C)))
+ (define eqs (list (type-equation (parse 'A) (parse '(Listof B)) 'first)
+                   (type-equation (parse 'B) (parse 'C) 'second)
+                   (type-equation (parse 'C) 'Integer 'third)))
+ (define subst (type-solve eqs))
+ (define solved (type-apply subst vars))
+ (and (equal? solved '(Tuple (Listof Integer) Integer Integer))
+      (equal? solved (type-apply subst solved))
+      (equal? solved (type-apply (type-solve (reverse eqs)) vars)))`)
+	check("(and (eq? (type-letter 25) 'Z) (eq? (type-letter 26) 'A1))")
+	_, err = run(fileStep("constraints.scm", `(type-solve (list (type-equation '(-> Integer Boolean) '(-> Integer String)
+  '(f 42))))`, private))
+	if err == nil || !strings.Contains(err.Error(), "constraints.scm:2:4") || !strings.Contains(err.Error(), "Boolean with String") {
+		t.Fatalf("lost constraint source: %v", err)
+	}
+}

@@ -8,13 +8,13 @@ import (
 	"slices"
 )
 
-//go:embed stdlib/*.scm
+//go:embed stdlib/*.scm stdlib/types/*.scm
 var library embed.FS
 
 func loadLibrary(builtins *Environment) (*Environment, error) {
 	env := NewEnvironment(builtins)
 	// Keep the dependency order explicit. Control macros use list searches.
-	for _, path := range []string{
+	if err := loadSources(env,
 		"stdlib/base.scm",
 		"stdlib/list.scm",
 		"stdlib/functional.scm",
@@ -22,19 +22,37 @@ func loadLibrary(builtins *Environment) (*Environment, error) {
 		"stdlib/control.scm",
 		"stdlib/match.scm",
 		"stdlib/stream.scm",
-	} {
-		data, err := library.ReadFile(path)
+	); err != nil {
+		return nil, err
+	}
+	types, err := newTypeLibrary(env)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range []string{"type-normalize", "type-unify"} {
+		value, err := types.Lookup(name)
 		if err != nil {
 			return nil, err
 		}
-		if err := loadForms(env, path, string(data)); err != nil {
-			return nil, err
-		}
+		env.Define(name, value)
 	}
 	if err := registerCore(builtins, env); err != nil {
 		return nil, err
 	}
 	return NewEnvironment(env), nil
+}
+
+func loadSources(env *Environment, paths ...string) error {
+	for _, path := range paths {
+		data, err := library.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if err := loadForms(env, path, string(data)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func loadForms(env *Environment, path, source string) error {
