@@ -1,6 +1,9 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // This explicit inspection pass walks syntax only. Bindings mask outer
 // macros without evaluating initializers or modifying the caller's scope.
@@ -85,11 +88,14 @@ func expandItems(items []Expr, i int, env *Environment, depth int, sequence bool
 		return returned(makeList(items...))
 	}
 	return then("expand item", expandTree(items[i], env, depth), func(v Expr) evalStep {
+		items := slices.Clone(items)
 		items[i] = v
+		scope := env
 		if sequence {
-			maskDefinition(env, v)
+			scope = NewEnvironment(env)
+			maskDefinition(scope, v)
 		}
-		return expandItems(items, i+1, env, depth, sequence)
+		return expandItems(items, i+1, scope, depth, sequence)
 	})
 }
 
@@ -102,6 +108,7 @@ func expandClauses(items []Expr, i int, env *Environment, depth int) evalStep {
 		return finish(nil, err)
 	}
 	return then("expand clause", expandItems(clause, 0, env, depth, false), func(v Expr) evalStep {
+		items := slices.Clone(items)
 		items[i] = v
 		return expandClauses(items, i+1, env, depth)
 	})
@@ -135,9 +142,10 @@ func expandBindings(items []Expr, env *Environment, depth int) evalStep {
 			mask(local, sym)
 		}
 	}
-	var advance func(int) evalStep
-	advance = func(i int) evalStep {
+	var advance func(int, []Expr, *Environment) evalStep
+	advance = func(i int, bindings []Expr, local *Environment) evalStep {
 		if i == len(bindings) {
+			items := slices.Clone(items)
 			items[start-1] = makeList(bindings...)
 			return expandItems(items, start, local, depth, true)
 		}
@@ -150,12 +158,14 @@ func expandBindings(items []Expr, env *Environment, depth int) evalStep {
 			scope = env
 		}
 		return then("expand binding", expandTree(rhs, scope, depth), func(v Expr) evalStep {
+			bindings := slices.Clone(bindings)
+			local := NewEnvironment(local)
 			bindings[i] = makeList(sym, v)
 			mask(local, sym)
-			return advance(i + 1)
+			return advance(i+1, bindings, local)
 		})
 	}
-	return advance(0)
+	return advance(0, bindings, local)
 }
 
 func mask(env *Environment, v Expr) {

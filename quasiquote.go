@@ -42,11 +42,11 @@ func (w *templateWalker) vector(items, out []Expr, level int) evalStep {
 	}
 	return then("template element", w.walk(items[0], level), func(value Expr) evalStep {
 		if s, ok := value.(*splice); ok {
-			out = append(out, s.args...)
+			return w.vector(items[1:], append(out[:len(out):len(out)], s.args...), level)
 		} else {
-			out = append(out, value)
+			return w.vector(items[1:], append(out[:len(out):len(out)], value), level)
 		}
-		return w.vector(items[1:], out, level)
+
 	})
 }
 

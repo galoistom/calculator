@@ -64,18 +64,40 @@ func evalApply(exps []Expr, env *Environment) evalStep {
 }
 
 func arguments(name string, args []Expr, env *Environment, next func([]Expr) evalStep) evalStep {
-	values := make([]Expr, 0, len(args))
-	var advance func() evalStep
-	advance = func() evalStep {
-		if len(values) == len(args) {
-			return next(values)
+	var advance func(int, *collected) evalStep
+	advance = func(i int, values *collected) evalStep {
+		if i == len(args) {
+			return next(values.slice())
 		}
-		return await(name, tailEval(args[len(values)], env), func(v Expr) evalStep {
-			values = append(values, v)
-			return advance()
-		})
+		return await(name, tailEval(args[i], env), func(v Expr) evalStep { return advance(i+1, values.add(v)) })
 	}
-	return advance()
+	return advance(0, nil)
+}
+
+// Persistent prefixes let repeated returns share work without aliasing the
+// mutable argument slice eventually handed to a primitive.
+type collected struct {
+	previous *collected
+	value    Expr
+	size     int
+}
+
+func (c *collected) add(v Expr) *collected {
+	n := 1
+	if c != nil {
+		n += c.size
+	}
+	return &collected{c, v, n}
+}
+func (c *collected) slice() []Expr {
+	if c == nil {
+		return nil
+	}
+	out := make([]Expr, c.size)
+	for ; c != nil; c = c.previous {
+		out[c.size-1] = c.value
+	}
+	return out
 }
 
 func delayIt(exps Expr, env *Environment) *Thunk {

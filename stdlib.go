@@ -3,6 +3,7 @@ package main
 import (
 	"embed"
 	"fmt"
+	"maps"
 	"slices"
 )
 
@@ -86,18 +87,16 @@ func registerBase(env *Environment) {
 // structurally equal graphs. Only aggregate pointers are used as map keys.
 func compareStep(a, b Expr) evalStep {
 	type comparison struct{ left, right Expr }
-	pending := []comparison{{a, b}}
-	seen := make(map[comparison]bool)
-	var advance func() evalStep
-	advance = func() evalStep {
+	var advance func([]comparison, map[comparison]bool) evalStep
+	advance = func(pending []comparison, seen map[comparison]bool) evalStep {
 		for len(pending) > 0 {
 			i := len(pending) - 1
 			c := pending[i]
 			if _, ok := c.left.(*Thunk); ok {
-				return await("equal? left", returned(c.left), func(v Expr) evalStep { pending[i].left = v; return advance() })
+				return await("equal? left", returned(c.left), func(v Expr) evalStep { return advance(append(pending[:i:i], comparison{v, c.right}), maps.Clone(seen)) })
 			}
 			if _, ok := c.right.(*Thunk); ok {
-				return await("equal? right", returned(c.right), func(v Expr) evalStep { pending[i].right = v; return advance() })
+				return await("equal? right", returned(c.right), func(v Expr) evalStep { return advance(append(pending[:i:i], comparison{c.left, v}), maps.Clone(seen)) })
 			}
 			pending = pending[:i]
 			l, r := c.left, c.right
@@ -139,5 +138,5 @@ func compareStep(a, b Expr) evalStep {
 		}
 		return returned(Boolean(true))
 	}
-	return advance()
+	return advance([]comparison{{a, b}}, make(map[comparison]bool))
 }

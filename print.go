@@ -29,6 +29,7 @@ type valuePrinter struct {
 	active  map[Expr]bool
 	pending []printTask
 	force   bool
+	next    func(string) evalStep
 }
 
 func formatValue(value Expr) (string, error) { return render(value, replMode) }
@@ -40,8 +41,8 @@ func render(value Expr, mode printMode) (string, error) {
 }
 
 func renderStep(value Expr, mode printMode, next func(string) evalStep) evalStep {
-	p := &valuePrinter{mode: mode, force: true, active: make(map[Expr]bool)}
-	return then("render", p.write(value), func(Expr) evalStep { return next(p.buf.String()) })
+	p := &valuePrinter{mode: mode, force: true, active: make(map[Expr]bool), next: next}
+	return p.write(value)
 }
 
 // Diagnostics never demand a thunk, so this path completes synchronously.
@@ -72,7 +73,11 @@ func (p *valuePrinter) write(value Expr) evalStep {
 		switch v.(type) {
 		case *Thunk:
 			if p.force {
-				return await("print value", returned(v), p.write)
+				return await("print value", returned(v), func(value Expr) evalStep {
+					q := &valuePrinter{mode: p.mode, force: true, next: p.next, pending: slices.Clone(p.pending), active: maps.Clone(p.active)}
+					q.buf.WriteString(p.buf.String())
+					return q.write(value)
+				})
 			}
 			p.buf.WriteString(Print(v))
 			continue
@@ -112,6 +117,9 @@ func (p *valuePrinter) write(value Expr) evalStep {
 				p.pending = append(p.pending, printTask{closing: true}, printTask{prefix: " (" + k + ": ", value: x.hash[k]})
 			}
 		}
+	}
+	if p.next != nil {
+		return p.next(p.buf.String())
 	}
 	return returned(nil)
 }

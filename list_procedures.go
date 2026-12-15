@@ -22,48 +22,46 @@ func sequenceCall(name string, args []Expr, env *Environment) evalStep {
 		}
 	}
 	vector := name == "vector-map" || name == "vector-for-each"
-	inputs := make([][]Expr, len(args)-offset)
-	var proc, acc Expr
-	var collect func(int) evalStep
-	collect = func(i int) evalStep {
+	var collect func(int, Expr, Expr, [][]Expr) evalStep
+	collect = func(i int, proc, acc Expr, inputs [][]Expr) evalStep {
 		if i == len(args) {
 			return iterate(name, proc, acc, inputs, env)
 		}
 		return await(name+" input", tailEval(args[i], env), func(v Expr) evalStep {
 			switch {
 			case i == 0:
-				proc = v
+				return collect(i+1, v, acc, inputs)
 			case i < offset:
-				acc = v
+				return collect(i+1, proc, v, inputs)
 			default:
 				j := i - offset
+				var row []Expr
 				if vector {
 					x, ok := v.(*Vector)
 					if !ok {
 						return finish(nil, fmt.Errorf("%s expects a vector at argument %d", name, i+1))
 					}
-					inputs[j] = x.elements
+					row = x.elements
 				} else {
 					list, err := unpack(v)
 					if err != nil {
 						return finish(nil, fmt.Errorf("%s expects a list at argument %d: %w", name, i+1, err))
 					}
-					inputs[j] = list
+					row = list
 				}
-				if j > 0 && len(inputs[j]) != len(inputs[0]) {
+				if j > 0 && len(row) != len(inputs[0]) {
 					return finish(nil, fmt.Errorf("%s expects sequences of equal length", name))
 				}
+				return collect(i+1, proc, acc, append(inputs[:j:j], row))
 			}
-			return collect(i + 1)
 		})
 	}
-	return collect(0)
+	return collect(0, nil, nil, nil)
 }
 
 func iterate(name string, proc, acc Expr, inputs [][]Expr, env *Environment) evalStep {
-	var results []Expr
-	var advance func(int) evalStep
-	advance = func(i int) evalStep {
+	var advance func(int, Expr, *collected) evalStep
+	advance = func(i int, acc Expr, results *collected) evalStep {
 		if i == len(inputs[0]) {
 			switch name {
 			case "fold":
@@ -71,9 +69,9 @@ func iterate(name string, proc, acc Expr, inputs [][]Expr, env *Environment) eva
 			case "for-each", "vector-for-each":
 				return returned(nil)
 			case "vector-map":
-				return returned(&Vector{results})
+				return returned(&Vector{results.slice()})
 			default:
-				return returned(makeList(results...))
+				return returned(makeList(results.slice()...))
 			}
 		}
 		row := make([]Expr, 0, len(inputs)+1)
@@ -87,15 +85,15 @@ func iterate(name string, proc, acc Expr, inputs [][]Expr, env *Environment) eva
 			switch name {
 			case "filter":
 				if isTrue(v) {
-					results = append(results, row[0])
+					return advance(i+1, acc, results.add(row[0]))
 				}
 			case "fold":
-				acc = v
+				return advance(i+1, v, results)
 			case "map", "vector-map":
-				results = append(results, v)
+				return advance(i+1, acc, results.add(v))
 			}
-			return advance(i + 1)
+			return advance(i+1, acc, results)
 		})
 	}
-	return advance(0)
+	return advance(0, acc, nil)
 }

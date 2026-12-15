@@ -50,7 +50,7 @@ func (t *expansionTrace) expand(m Macro, args []Expr, next continuation) evalSte
 	if len(t.names) == 8 {
 		t.names = t.names[1:]
 	}
-	t.names = append(t.names, m.name)
+	t.names = append(t.names[:len(t.names):len(t.names)], m.name)
 	chain := strings.Join(t.names, " -> ")
 	if t.steps > expansionLimit || *m.defEnv.expansionDepth >= 128 {
 		return finish(nil, fmt.Errorf("macro expansion limit exceeded (%s)", chain))
@@ -81,9 +81,8 @@ func (t *expansionTrace) expand(m Macro, args []Expr, next continuation) evalSte
 
 // Inspection never evaluates a computed operator or forces a delayed binding.
 func expandHead(code Expr, env *Environment, once bool) evalStep {
-	var trace expansionTrace
-	var visit continuation
-	visit = func(code Expr) evalStep {
+	var visit func(Expr, expansionTrace) evalStep
+	visit = func(code Expr, trace expansionTrace) evalStep {
 		p, ok := code.(*Pair)
 		if !ok {
 			return returned(code)
@@ -103,7 +102,7 @@ func expandHead(code Expr, env *Environment, once bool) evalStep {
 		if once {
 			return trace.expand(m, args, returned)
 		}
-		return trace.expand(m, args, visit)
+		return trace.expand(m, args, func(v Expr) evalStep { return visit(v, trace) })
 	}
-	return visit(code)
+	return visit(code, expansionTrace{})
 }
