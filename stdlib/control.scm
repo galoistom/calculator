@@ -22,12 +22,12 @@
     (if (and (list? b)
              (or (= (length b) 2) (= (length b) 3))
              (symbol? (car b)))
-        true
+        #t
         (error "do expects (variable init [step])")))
   (define (step b)
     (if (= (length b) 3) (caddr b) (car b)))
   (define (unique names)
-    (cond ((null? names) true)
+    (cond ((null? names) #t)
           ((memq (car names) (cdr names)) (error "do duplicate variable"))
           (else (unique (cdr names)))))
   (if (and (list? bindings) (list? termination) (pair? termination))
@@ -38,7 +38,7 @@
                    (lambda ,(map car bindings)
                      (if ,(car termination)
                          ,(if (null? (cdr termination))
-                              'false
+                              #f
                               `(begin ,@(cdr termination)))
                          (begin
                            ,@commands

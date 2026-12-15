@@ -81,19 +81,28 @@ func (l *Lexer) skipWhitespace() {
 	}
 }
 
-func (l *Lexer) getString() Token {
+func (l *Lexer) getDelimited(kind TokenType) Token {
+	delimiter := l.input[l.position]
 	var b strings.Builder
 	l.position++
 	for l.position < len(l.input) {
 		ch := l.input[l.position]
 		switch ch {
-		case '"':
+		case delimiter:
 			l.position++
-			return Token{Type: STRING, Value: b.String()}
+			if kind == IDENT && strings.HasPrefix(b.String(), "\x00") {
+				return Token{Type: INVALID, Value: "reserved symbol prefix"}
+			}
+			return Token{Type: kind, Value: b.String()}
 		case '\\':
 			l.position++
 			if l.position >= len(l.input) {
 				return Token{Type: INVALID, Value: "unterminated string literal"}
+			}
+			if l.input[l.position] == delimiter {
+				b.WriteByte(delimiter)
+				l.position++
+				continue
 			}
 			switch l.input[l.position] {
 			case 'n':
@@ -159,7 +168,9 @@ func (l *Lexer) nextToken() Token {
 		l.position++
 		return Token{Type: QUOTE, Value: "'"}
 	case '"':
-		return l.getString()
+		return l.getDelimited(STRING)
+	case '|':
+		return l.getDelimited(IDENT)
 	case '`':
 		l.position++
 		return Token{Type: QUASIQUOTE, Value: "`"}

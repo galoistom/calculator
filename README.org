@@ -196,3 +196,50 @@ Startup errors identify the file and the one-based top-level form.
 The library follows R5RS where compatible with this dialect. Ordinary
 procedure arguments remain lazy. Only =#f= counts as false. Both
 zero and the empty list count as true. The names =true= and =false= remain aliases for =#t= and =#f=. The forms =and= and =or= short-circuit and return the selected operand.
+
+* Booleans, characters and strings
+Only =#f= is false, including in =cond= and =filter=. Replace numeric
+or empty-list tests in older programs with =zero?= or =null?=.
+Quoted ='false= is a symbol. Use =#f= for boolean data inside a quote.
+With no operands, =(and)= returns =#t= and =(or)= returns =#f=.
+
+#+begin_src scheme
+(or 0 (/ 1 0))                     ; 0
+(and #t '() "done")                ; done
+(char-upcase #\é)                  ; #\É
+(char->integer #\space)            ; 32
+(string-length "中文😀")             ; 3
+(define s (string-copy "hello"))
+(define alias s)
+(string-set! alias 0 #\H)
+(write s)                          ; "Hello"
+(substring s 1 4)                  ; ell
+(string-ci=? s "HELLO")            ; #t
+(string->symbol (string-append "get-" "name")) ; 'get-name
+#+end_src
+
+Characters represent Unicode scalar values. Named forms include
+=#\space=, =#\newline=, =#\tab= and =#\return=. String indices count
+code points, starting at zero. The end index of =substring= is exclusive.
+Case-insensitive comparisons use simple Unicode uppercase mapping.
+
+Strings, including literals, are mutable. Use =string-copy= to avoid
+sharing mutations. Substrings and conversions allocate independent
+storage. Use =eq?= or =eqv?= for string identity and =equal?= or
+=string=?= for contents. =make-string= fills with spaces by default
+and accepts at most 16,777,216 characters.
+
+* Output
+=write= prints Scheme data with quoted strings, character literals and
+ordinary list parentheses. Symbols that need escaping use vertical bars,
+as in =|two words|=. =display= prints strings and characters directly.
+=write-char= writes one character. The REPL and =format= keep the
+diagnostic list notation. Procedures and generated symbols have
+diagnostic representations and cannot be reconstructed from output.
+
+#+begin_src scheme
+(write '(hello "world" #\space #t))  ; (hello "world" #\space #t)
+(newline)
+(display '(hello "world"))           ; (hello world)
+(write-char #\newline)
+#+end_src

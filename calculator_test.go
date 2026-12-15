@@ -689,7 +689,7 @@ func TestLazyDisplayMemoization(t *testing.T) {
 	output = &buf
 	t.Cleanup(func() { output = previous })
 	mustEval(t, "(define n 0) (define xs ((lambda (&rest args) args) (begin (set! n (+ n 1)) 42))) (display xs) (displayln xs) n", "1")
-	if got := buf.String(); got != "(listof 42)(listof 42)\n" {
+	if got := buf.String(); got != "(42)(42)\n" {
 		t.Fatalf("unexpected output %q", got)
 	}
 }
@@ -1126,4 +1126,46 @@ func TestEvalSymbolConversions(t *testing.T) {
 	mustEval(t, "(define s \"abc\") (define sym (string->symbol s)) (string-fill! s #\\x) sym", "'abc")
 	mustEval(t, "(define g (gensym)) (eq? g (string->symbol (symbol->string g)))", "#f")
 	mustError(t, "(string->symbol (string (integer->char 0)))", "reserved")
+}
+
+func TestEvalWriteAndDisplay(t *testing.T) {
+	var buf strings.Builder
+	old := output
+	output = &buf
+	t.Cleanup(func() { output = old })
+	mustEval(t, "(write '(a \"中\\n\\\"\" #\\space () #(1 #t) (b . 2)))", "")
+	want := "(a \"中\\n\\\"\" #\\space () #(1 #t) (b . 2))"
+	if buf.String() != want {
+		t.Fatalf("write = %q, want %q", buf.String(), want)
+	}
+	buf.Reset()
+	mustEval(t, "(display '(a \"b\" #\\c)) (write-char #\\newline)", "")
+	if buf.String() != "(a b c)\n" {
+		t.Fatalf("display = %q", buf.String())
+	}
+	mustError(t, "(write-char 1)", "character")
+	mustError(t, "(write 1 2)", "expects 1")
+	mustError(t, "(define x (list 1)) (set-cdr! x x) (write x)", "cyclic")
+}
+
+func TestParseWrittenValues(t *testing.T) {
+	for _, src := range []string{"(a \"中\\n\\\"\" #\\space () #(1 #t) (b . 2))", "(#\\( #\\) #\\; #\\😀 #\\newline #\\\\)", "(|x y| |a\\|b| |1| || |#t| |汉字|)"} {
+		v := parseExpr(t, src)
+		text, err := render(v, writeMode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		forms := parseSequence(t, text)
+		if len(forms) != 1 {
+			t.Fatalf("write %q produced %d expressions", text, len(forms))
+		}
+		if ok, err := structuralEqual(v, forms[0]); err != nil || !ok {
+			t.Fatalf("round trip %q via %q: %v", src, text, err)
+		}
+	}
+}
+
+func TestEvalDistinctPrintedKeys(t *testing.T) {
+	mustEval(t, "(define h (make-hash)) (hash-set! h #t 1) (hash-set! h \"#t\" 2) (hash-set! h '|#t| 3) (list (hash-ref h #t) (hash-ref h \"#t\") (hash-ref h '|#t|))", "(listof 1 2 3)")
+	mustEval(t, "(let ((false 1)) (do () (#t)))", "#f")
 }

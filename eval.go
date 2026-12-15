@@ -76,7 +76,7 @@ func InitEnvironment() (*Environment, error) {
 					if !ok {
 						return nil, errors.New("hash-ref expects a hash")
 					}
-					key, err := formatValue(args[1])
+					key, err := render(args[1], writeMode)
 					if err != nil {
 						return nil, err
 					}
@@ -91,7 +91,7 @@ func InitEnvironment() (*Environment, error) {
 			f: func(args []Expr) (Expr, error) {
 				if len(args) == 3 {
 					if h, ok := args[0].(*Hash); ok {
-						key, err := formatValue(args[1])
+						key, err := render(args[1], writeMode)
 						if err != nil {
 							return nil, err
 						}
@@ -109,7 +109,7 @@ func InitEnvironment() (*Environment, error) {
 			f: func(args []Expr) (Expr, error) {
 				if len(args) == 3 {
 					if h, ok := args[0].(*Hash); ok {
-						key, err := formatValue(args[1])
+						key, err := render(args[1], writeMode)
 						if err != nil {
 							return nil, err
 						}
@@ -119,32 +119,6 @@ func InitEnvironment() (*Environment, error) {
 					return nil, errors.New("hash-ref! only accecpt hash")
 				}
 				return nil, fmt.Errorf("wrong number of arguments of hash-set!, need 3, get %d", len(args))
-			}},
-		"display": {name: "display",
-			f: func(args []Expr) (Expr, error) {
-				for _, i := range args {
-					if i != nil {
-						text, err := formatValue(i)
-						if err != nil {
-							return nil, err
-						}
-						fmt.Fprint(output, text)
-					}
-				}
-				return nil, nil
-			}},
-		"displayln": {name: "displayln",
-			f: func(args []Expr) (Expr, error) {
-				for _, i := range args {
-					if i != nil {
-						text, err := formatValue(i)
-						if err != nil {
-							return nil, err
-						}
-						fmt.Fprintln(output, text)
-					}
-				}
-				return nil, nil
 			}},
 		"format": {name: "format",
 			f: func(args []Expr) (Expr, error) {
@@ -645,6 +619,7 @@ func InitEnvironment() (*Environment, error) {
 	registerNumbers(env)
 	registerCharacters(env)
 	registerStrings(env)
+	registerOutput(env)
 	return loadLibrary(env)
 }
 
