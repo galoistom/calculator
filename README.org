@@ -64,3 +64,53 @@ Here the first expression in =begin= evaluates =acc= for that purpose.
 
 A call inside a pending operation such as =(+ 1 (loop n))= still uses
 the Go stack. Forcing a long chain of delayed additions can also grow it.
+
+* Pairs, lists and vectors
+=cons= evaluates both arguments and allocates one pair. Its second
+argument becomes the tail, so =cdr= returns the original object.
+A proper list ends in =null=, the same value as ='()=. Empty lists
+print as =(listof)= and count as false in this dialect.
+
+#+begin_src scheme
+(define tail (list 2 3))
+(define xs (cons 1 tail))
+(eq? (cdr xs) tail)       ; 'true
+(set-car! tail 9)
+xs                        ; (listof 1 9 3)
+(set-cdr! tail 4)
+xs                        ; (1 9 . 4)
+(pair? xs)                ; 'true
+(list? xs)                ; 'false
+#+end_src
+
+=list?= checks for a finite, proper list. Operations such as =length=,
+=map= and =apply= reject dotted or cyclic lists. Use =car= and =cdr=
+to inspect individual pairs. Quoted code uses these same cells.
+
+#+begin_src scheme
+(define (sum . args) (apply + args))
+(sum 1 2 3)               ; 6
+((lambda (x . rest) (car rest)) 0 42 (/ 1 0))  ; 42
+(eval (cons '+ '(20 22))) ; 42
+#+end_src
+
+Dotted parameters and =&rest= preserve delayed procedure arguments.
+Macros receive raw expressions with either spelling.
+
+Vectors have fixed length and zero-based, constant-time indexing.
+A =#(...)= literal holds data. Use =vector= to evaluate expressions.
+=make-vector= defaults to =false= and accepts up to 16,777,216 elements.
+=vector-copy= accepts optional start and exclusive end indices.
+Conversions allocate a new container and share nested objects.
+
+#+begin_src scheme
+(define v (list->vector '(1 2 3)))
+(vector-set! v 1 9)
+(vector-ref v 1)             ; 9
+(vector->list v)             ; (listof 1 9 3)
+(vector-copy v 1 3)          ; #(9 3)
+(vector-map + v #(1 1 1))   ; #(2 10 4)
+#+end_src
+
+Use =vector-for-each= for side effects. Like =vector-map=, it accepts
+one or more vectors of equal length.

@@ -28,7 +28,7 @@ func indexValue(name string, v Expr) (int, error) {
 }
 
 func registerVectors(env *Environment) {
-	for _, name := range []string{"vector", "vector?", "make-vector", "vector-length", "vector-ref", "vector-set!", "vector-copy"} {
+	for _, name := range []string{"vector", "vector?", "make-vector", "vector-length", "vector-ref", "vector-set!", "vector-copy", "vector->list", "list->vector"} {
 		env.Define(name, Action{name, func(args []Expr) (Expr, error) { return vectorOp(name, args) }})
 	}
 }
@@ -37,6 +37,15 @@ func vectorOp(name string, args []Expr) (Expr, error) {
 	switch name {
 	case "vector":
 		return &Vector{args}, nil
+	case "list->vector":
+		if len(args) != 1 {
+			return nil, fmt.Errorf("list->vector expects one list")
+		}
+		items, err := unpack(args[0])
+		if err != nil {
+			return nil, fmt.Errorf("list->vector: %w", err)
+		}
+		return &Vector{items}, nil
 	case "vector?":
 		if len(args) != 1 {
 			return nil, fmt.Errorf("vector? expects one argument")
@@ -72,6 +81,11 @@ func vectorOp(name string, args []Expr) (Expr, error) {
 		return nil, fmt.Errorf("%s expects a vector", name)
 	}
 	switch name {
+	case "vector->list":
+		if len(args) != 1 {
+			return nil, fmt.Errorf("vector->list expects one vector")
+		}
+		return makeList(v.elements...), nil
 	case "vector-length":
 		if len(args) != 1 {
 			return nil, fmt.Errorf("vector-length expects one argument")

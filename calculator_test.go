@@ -934,3 +934,18 @@ func TestEvalPairSyntax(t *testing.T) {
 	mustError(t, "`(1 . ,@'(2))", "splicing")
 	mustError(t, "(lambda (a . 1) a)", "symbol")
 }
+
+func TestEvalSequenceConversions(t *testing.T) {
+	mustEval(t, "(vector->list #())", "(listof)")
+	mustEval(t, "(list->vector null)", "#()")
+	mustEval(t, "(define xs (list 1 2)) (define v (list->vector xs)) (set-car! xs 3) (vector-set! v 1 4) (list xs v)", "(listof (listof 3 2) #(1 4))")
+	mustEval(t, "(define v (vector 1 2)) (define xs (vector->list v)) (vector-set! v 0 3) (list-set! xs 1 4) (list xs v)", "(listof (listof 1 4) #(3 2))")
+	mustEval(t, "(define p (cons 1 2)) (eq? p (car (vector->list (list->vector (list p)))))", "'true")
+	mustEval(t, "((lambda xs (vector-ref (list->vector xs) 1)) (/ 1 0) 42)", "42")
+	mustEval(t, "(eval (vector->list #(+ 40 2)))", "42")
+	mustError(t, "(list->vector '(1 . 2))", "proper list")
+	mustError(t, "(define xs (list 1)) (set-cdr! xs xs) (list->vector xs)", "cyclic")
+	mustError(t, "(vector->list '(1))", "vector")
+	mustError(t, "(vector->list #() 1)", "vector")
+	mustError(t, "(list->vector)", "list")
+}
