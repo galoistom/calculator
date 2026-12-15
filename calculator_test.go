@@ -479,14 +479,14 @@ func evalWithCounter(t *testing.T, code string, count *int) (string, error) {
 			return Number{value: Integer(1)}, nil
 		},
 	}
-	newEnv, err := env.extend_environment(
+	newEnv, err := env.Extend(
 		[]Expr{Symbol{content: "count"}},
 		[]Expr{action},
 	)
 	if err != nil {
-		t.Fatalf("extend_environment error: %v", err)
+		t.Fatalf("Extend error: %v", err)
 	}
-	res, err := EvalSequence(exps, &newEnv)
+	res, err := EvalSequence(exps, newEnv)
 	if err != nil {
 		return "", err
 	}
@@ -678,5 +678,40 @@ func TestLazyDisplayMemoization(t *testing.T) {
 	mustEval(t, "(define n 0) (define xs ((lambda (&rest args) args) (begin (set! n (+ n 1)) 42))) (display xs) (displayln xs) n", "1")
 	if got := buf.String(); got != "(listof 42)(listof 42)\n" {
 		t.Fatalf("unexpected output %q", got)
+	}
+}
+
+func TestEvalLexicalEnvironment(t *testing.T) {
+	mustEval(t, "(define x 10) (define (get) x) (let ((x 20)) (get))", "10")
+	mustEval(t, "(define x 1) (list (let ((x 2)) (let () (set! x 3)) x) x)", "(listof 3 1)")
+	mustEval(t, "(define x 1) (let () (define x 2) (set! x 3)) x", "1")
+	mustEval(t, "(define (pair) (let ((n 0)) (list (lambda () (set! n (+ n 1))) (lambda () n)))) (define p (pair)) (define q (pair)) ((car p)) (list ((cadr p)) ((cadr q)))", "(listof 1 0)")
+	mustEval(t, "(define x 10) (define (id v) v) (let ((x 20)) (id x))", "20")
+	mustEval(t, "(define x null) (set! x 3) x", "3")
+	mustError(t, "(set! missing (/ 1 0))", "unbound variable")
+}
+
+func TestEnvironmentBindings(t *testing.T) {
+	root := NewEnvironment(nil)
+	root.Define("x", nil)
+	child := NewEnvironment(root)
+	if v, err := child.Lookup("x"); err != nil || v != nil {
+		t.Fatalf("null binding: %v, %v", v, err)
+	}
+	if err := child.Set("x", Symbol{"updated"}); err != nil {
+		t.Fatal(err)
+	}
+	child.Define("x", Symbol{"local"})
+	if v, err := root.Lookup("x"); err != nil || v != (Symbol{"updated"}) {
+		t.Fatalf("parent binding: %v, %v", v, err)
+	}
+	if err := child.Set("missing", nil); err == nil {
+		t.Fatal("set created an unbound name")
+	}
+	if _, err := child.Extend([]Expr{Symbol{"a"}}, nil); err == nil {
+		t.Fatal("accepted missing value")
+	}
+	if _, err := child.Extend([]Expr{Number{Integer(1)}}, []Expr{nil}); err == nil {
+		t.Fatal("accepted non-symbol name")
 	}
 }

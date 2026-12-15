@@ -1,0 +1,62 @@
+package main
+
+import "fmt"
+
+// Environment holds one lexical scope. Closures share the bindings of their ancestors.
+type Environment struct {
+	bindings map[string]Expr
+	parent   *Environment
+}
+
+func NewEnvironment(parent *Environment) *Environment {
+	return &Environment{bindings: make(map[string]Expr), parent: parent}
+}
+
+// Define creates or replaces a binding in this scope only.
+func (env *Environment) Define(name string, value Expr) {
+	env.bindings[name] = value
+}
+
+func (env *Environment) resolve(name string) (*Environment, error) {
+	for scope := env; scope != nil; scope = scope.parent {
+		if _, ok := scope.bindings[name]; ok {
+			return scope, nil
+		}
+	}
+	return nil, fmt.Errorf("unbound variable: '%s", name)
+}
+
+// Lookup returns the nearest binding without forcing a delayed value.
+func (env *Environment) Lookup(name string) (Expr, error) {
+	scope, err := env.resolve(name)
+	if err != nil {
+		return nil, err
+	}
+	return scope.bindings[name], nil
+}
+
+// Set updates an existing binding in the nearest enclosing scope.
+func (env *Environment) Set(name string, value Expr) error {
+	scope, err := env.resolve(name)
+	if err != nil {
+		return err
+	}
+	scope.Define(name, value)
+	return nil
+}
+
+// Extend binds procedure or macro arguments in a fresh child scope.
+func (env *Environment) Extend(names, values []Expr) (*Environment, error) {
+	if len(names) != len(values) {
+		return nil, fmt.Errorf("expected %d bindings, got %d", len(names), len(values))
+	}
+	child := NewEnvironment(env)
+	for i, name := range names {
+		sym, ok := name.(Symbol)
+		if !ok {
+			return nil, fmt.Errorf("binding %d must be a symbol", i+1)
+		}
+		child.Define(sym.content, values[i])
+	}
+	return child, nil
+}

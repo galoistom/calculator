@@ -167,24 +167,6 @@ func (splice) Print() string {
 	return "(splice)"
 }
 
-type frame map[string]Expr
-type Environment struct {
-	env []frame
-}
-
-func (env Environment) extend_environment(vars []Expr, vals []Expr) (Environment, error) {
-	if len(vars) == len(vals) {
-		res, err := make_frame(vars, vals)
-		if err != nil {
-			return Environment{}, err
-		}
-		env.env = append([]frame{res}, env.env...)
-		return env, nil
-	}
-	return Environment{},
-		fmt.Errorf("extend_environment: number of variables (%d) does not match number of values (%d)", len(vars), len(vals))
-}
-
 // Lexer and Parser types
 type TokenType int
 

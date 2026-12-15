@@ -20,19 +20,6 @@ func isKeyword(name Symbol) bool {
 	return keywords[name.content]
 }
 
-func make_frame(vars []Expr, vals []Expr) (frame, error) {
-	res := make(frame)
-	for i := range vars {
-		if j, ok := vars[i].(Symbol); ok {
-			res[j.content] = vals[i]
-		} else {
-			fmt.Println(vars[i].Print())
-			return nil, errors.New("frame should only contain symbols")
-		}
-	}
-	return res, nil
-}
-
 func validateParameters(params []Expr) error {
 	for i, param := range params {
 		sym, ok := param.(Symbol)
@@ -68,14 +55,12 @@ func bindParameters(parameters, args []Expr) ([]Expr, []Expr, error) {
 }
 
 func InitEnvironment() (*Environment, error) {
-	env := Environment{[]frame{{
-		"null":  nil,
-		"true":  Symbol{"true"},
-		"false": Symbol{"false"},
-		"Pi":    Number{Real(math.Pi)},
-		"E":     Number{Real(math.E)}}}}
-	vals := []Expr{}
-	vars := []Expr{}
+	constants := NewEnvironment(nil)
+	constants.Define("null", nil)
+	constants.Define("true", Symbol{"true"})
+	constants.Define("false", Symbol{"false"})
+	constants.Define("Pi", Number{Real(math.Pi)})
+	constants.Define("E", Number{Real(math.E)})
 	var inputScanner = bufio.NewScanner(os.Stdin)
 	var primitiveAction = map[string]Action{
 		"make-hash": {name: "make-hash",
@@ -738,15 +723,11 @@ func InitEnvironment() (*Environment, error) {
 		primitiveAction[a.name] = a
 	}
 
-	for i := range primitiveAction {
-		vars = append(vars, Symbol{i})
-		vals = append(vals, primitiveAction[i])
+	env := NewEnvironment(constants)
+	for name, action := range primitiveAction {
+		env.Define(name, action)
 	}
-	new_env, err := env.extend_environment(vars, vals)
-	if err != nil {
-		return nil, err
-	}
-	return &new_env, nil
+	return env, nil
 }
 
 func sameObject(a, b Expr) bool {
@@ -838,15 +819,6 @@ func composedAccessors() []Action {
 	return res
 }
 
-func lookUpVariable(exp Symbol, env *Environment) (Expr, error) {
-	for _, frame := range env.env {
-		if res, ok := frame[exp.content]; ok {
-			return res, nil
-		}
-	}
-	return nil, fmt.Errorf("unbound variable: %s", Print(exp))
-}
-
 func evalAssignment(exp []Expr, env *Environment) error {
 	if len(exp) != 2 {
 		return fmt.Errorf("wrong number of arguments of set!, need 2, get %d", len(exp))
@@ -855,17 +827,16 @@ func evalAssignment(exp []Expr, env *Environment) error {
 	if !ok {
 		return errors.New("set! requires a variable name")
 	}
-	for _, j := range (*env).env {
-		if _, a := j[target.content]; a {
-			res, err := actualValue(exp[1], env)
-			if err != nil {
-				return err
-			}
-			j[target.content] = res
-			return nil
-		}
+	// Resolve before evaluating the RHS, which may itself introduce a binding.
+	scope, err := env.resolve(target.content)
+	if err != nil {
+		return err
 	}
-	return fmt.Errorf("unbound variable: %s", Print(target))
+	value, err := actualValue(exp[1], env)
+	if err != nil {
+		return err
+	}
+	return scope.Set(target.content, value)
 }
 
 func definitionVariable(exp []Expr) (Symbol, error) {
@@ -916,7 +887,7 @@ func evalDefinition(exp []Expr, env *Environment) error {
 	if err != nil {
 		return err
 	}
-	(*env).env[0][res.content] = val
+	env.Define(res.content, val)
 	return nil
 }
 
@@ -973,11 +944,8 @@ func evalLet(exp []Expr, env *Environment) (Expr, error) {
 			function := List{append([]Expr{Symbol{"define"},
 				List{append([]Expr{x}, variables...)}}, exp[2:]...)}
 			procedure := sequenceToExp([]Expr{function, List{append([]Expr{x}, values...)}})
-			new_env, err := env.extend_environment(nil, nil)
-			if err != nil {
-				return nil, err
-			}
-			return Eval(procedure, &new_env)
+			newEnv := NewEnvironment(env)
+			return Eval(procedure, newEnv)
 		}
 		return nil, errors.New("let: expected a list of bindings")
 	case List:
@@ -1179,21 +1147,21 @@ func apply(proc Expr, args []Expr, env *Environment) (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		new_env, err := p.env.extend_environment(vars, vals)
+		newEnv, err := p.env.Extend(vars, vals)
 		if err != nil {
 			return nil, err
 		}
-		return EvalSequence(p.body, &new_env)
+		return EvalSequence(p.body, newEnv)
 	case Macro:
 		vars, vals, err := bindParameters(p.para, args)
 		if err != nil {
 			return nil, err
 		}
-		newEnv, err := p.defEnv.extend_environment(vars, vals)
+		newEnv, err := p.defEnv.Extend(vars, vals)
 		if err != nil {
 			return nil, err
 		}
-		expansion, err := EvalSequence(p.body, &newEnv)
+		expansion, err := EvalSequence(p.body, newEnv)
 		if err != nil {
 			return nil, fmt.Errorf("expanding %s: %w", p.name, err)
 		}
@@ -1508,7 +1476,7 @@ func evalDefMacro(args []Expr, env *Environment) (Expr, error) {
 		return nil, fmt.Errorf("defmacro: %w", err)
 	}
 	macro := Macro{name.content, params.args, args[2:], env}
-	env.env[0][name.content] = macro
+	env.Define(name.content, macro)
 	return macro, nil
 }
 
@@ -1520,7 +1488,7 @@ func Eval(exp Expr, env *Environment) (Expr, error) {
 	case *Thunk, Number, String:
 		return x, nil
 	case Symbol:
-		if v, err := lookUpVariable(x, env); err == nil {
+		if v, err := env.Lookup(x.content); err == nil {
 			return v, nil
 		}
 		if isKeyword(x) {
@@ -1533,7 +1501,7 @@ func Eval(exp Expr, env *Environment) (Expr, error) {
 		}
 		switch y := x.args[0].(type) {
 		case Symbol:
-			if _, err := lookUpVariable(y, env); err == nil {
+			if _, err := env.Lookup(y.content); err == nil {
 				return evalApply(x.args, env)
 			}
 			switch y.content {
