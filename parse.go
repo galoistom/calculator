@@ -1,6 +1,9 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 func (l *Lexer) getNumber() Token {
 	res := Token{
@@ -131,6 +134,13 @@ func (l *Lexer) nextToken() Token {
 		}
 		return Token{Type: DOT, Value: "."}
 	case '#':
+		if l.position+1 < len(l.input) && strings.ContainsRune("tTfF", rune(l.input[l.position+1])) {
+			l.position += 2
+			if !l.delimited() {
+				return Token{Type: INVALID, Value: "invalid boolean literal"}
+			}
+			return Token{Type: BOOLEAN, Value: strings.ToLower(l.input[l.position-1 : l.position])}
+		}
 		if l.position+1 < len(l.input) && l.input[l.position+1] == '(' {
 			l.position += 2
 			return Token{Type: VECTOR, Value: "#("}
@@ -190,6 +200,9 @@ func (p *Parser) Parse() (Expr, error) {
 	switch x := p.tokens[p.position]; x.Type {
 	case INVALID:
 		return nil, fmt.Errorf("lexer: %s", x.Value)
+	case BOOLEAN:
+		p.position++
+		return Boolean(x.Value == "t"), nil
 	case NUMBER:
 		p.position++
 		res, err := stringNumber{Value: x.Value}.getValue()
@@ -273,4 +286,9 @@ func (p *Parser) ParseSequence() ([]Expr, error) {
 		}
 	}
 	return res, nil
+}
+
+// A sharp literal must consume a whole token.
+func (l *Lexer) delimited() bool {
+	return l.position >= len(l.input) || strings.ContainsRune(" ()\t\n\r;\"'`,", rune(l.input[l.position]))
 }

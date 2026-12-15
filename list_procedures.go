@@ -94,11 +94,7 @@ func evalFilter(args []Expr, env *Environment) (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		b, err := evalTrue(r)
-		if err != nil {
-			return nil, err
-		}
-		if b {
+		if isTrue(r) {
 			res = append(res, k)
 		}
 	}

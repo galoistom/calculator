@@ -68,6 +68,18 @@ func (x stringNumber) getValue() (Number, error) {
 	return Number{value: Integer(i)}, nil
 }
 
+type Boolean bool
+
+func (Boolean) exprNode() {}
+func (b Boolean) Print() string {
+	if b {
+		return "#t"
+	}
+	return "#f"
+}
+
+func truth(b bool) Boolean { return Boolean(b) }
+
 type Symbol struct {
 	content string
 }
@@ -169,6 +181,7 @@ type TokenType int
 const (
 	INVALID TokenType = iota
 	LPAREN
+	BOOLEAN
 	VECTOR
 	DOT
 	RPAREN

@@ -56,8 +56,8 @@ func bindParameters(parameters, args []Expr) ([]Expr, []Expr, error) {
 func InitEnvironment() (*Environment, error) {
 	constants := NewEnvironment(nil)
 	constants.Define("null", Nil{})
-	constants.Define("true", Symbol{"true"})
-	constants.Define("false", Symbol{"false"})
+	constants.Define("true", Boolean(true))
+	constants.Define("false", Boolean(false))
 	constants.Define("Pi", Number{Real(math.Pi)})
 	constants.Define("E", Number{Real(math.E)})
 	var inputScanner = bufio.NewScanner(os.Stdin)
@@ -202,9 +202,9 @@ func InitEnvironment() (*Environment, error) {
 			f: func(args []Expr) (Expr, error) {
 				if len(args) == 1 {
 					if _, ok := args[0].(Number); ok {
-						return Symbol{"true"}, nil
+						return Boolean(true), nil
 					}
-					return Symbol{"false"}, nil
+					return Boolean(false), nil
 				}
 				return nil, fmt.Errorf("wrong number of arguments of number?, need 1, get %d", len(args))
 			}},
@@ -212,9 +212,9 @@ func InitEnvironment() (*Environment, error) {
 			f: func(args []Expr) (Expr, error) {
 				if len(args) == 1 {
 					if _, ok := args[0].(String); ok {
-						return Symbol{"true"}, nil
+						return Boolean(true), nil
 					}
-					return Symbol{"false"}, nil
+					return Boolean(false), nil
 				}
 				return nil, fmt.Errorf("wrong number of arguments of string?, need 1, get %d", len(args))
 			}},
@@ -222,9 +222,9 @@ func InitEnvironment() (*Environment, error) {
 			f: func(args []Expr) (Expr, error) {
 				if len(args) == 1 {
 					if _, ok := args[0].(Symbol); ok {
-						return Symbol{"true"}, nil
+						return Boolean(true), nil
 					}
-					return Symbol{"false"}, nil
+					return Boolean(false), nil
 				}
 				return nil, fmt.Errorf("wrong number of arguments of pair?, need 1, get %d", len(args))
 			}},
@@ -232,9 +232,9 @@ func InitEnvironment() (*Environment, error) {
 			f: func(args []Expr) (Expr, error) {
 				if len(args) == 2 {
 					if sameObject(args[0], args[1]) {
-						return Symbol{"true"}, nil
+						return Boolean(true), nil
 					}
-					return Symbol{"false"}, nil
+					return Boolean(false), nil
 				}
 				return nil, fmt.Errorf("wrong number of arguments of eq?, need 2, get %d", len(args))
 			}},
@@ -275,14 +275,7 @@ func InitEnvironment() (*Environment, error) {
 		"not": {name: "not",
 			f: func(args []Expr) (Expr, error) {
 				if len(args) == 1 {
-					t, err := evalTrue(args[0])
-					if err != nil {
-						return nil, err
-					}
-					if t {
-						return Symbol{"false"}, nil
-					}
-					return Symbol{"true"}, nil
+					return truth(!isTrue(args[0])), nil
 				}
 				return nil, fmt.Errorf("not expects one argument, got %d", len(args))
 			}},
@@ -374,9 +367,9 @@ func InitEnvironment() (*Environment, error) {
 					a := args[0].(Number).value
 					b := args[1].(Number).value
 					if IsZero(Minu(a, b)) {
-						return Symbol{"true"}, nil
+						return Boolean(true), nil
 					}
-					return Symbol{"false"}, nil
+					return Boolean(false), nil
 				}
 				return nil, fmt.Errorf("wrong number of arguments of =, need 2, get %d", len(args))
 			}},
@@ -396,9 +389,9 @@ func InitEnvironment() (*Environment, error) {
 					}
 					res := Add(Real(0), Minu(a, b))
 					if res.(Real) < 0 {
-						return Symbol{"true"}, nil
+						return Boolean(true), nil
 					}
-					return Symbol{"false"}, nil
+					return Boolean(false), nil
 				}
 				return nil, fmt.Errorf("wrong number of arguments of <, need 2, get %d", len(args))
 			}},
@@ -418,9 +411,9 @@ func InitEnvironment() (*Environment, error) {
 					}
 					res := Add(Real(0), Minu(a, b))
 					if res.(Real) <= 0 {
-						return Symbol{"true"}, nil
+						return Boolean(true), nil
 					}
-					return Symbol{"false"}, nil
+					return Boolean(false), nil
 				}
 				return nil, fmt.Errorf("wrong number of arguments of <, need 2, get %d", len(args))
 			}},
@@ -440,9 +433,9 @@ func InitEnvironment() (*Environment, error) {
 					}
 					res := Add(Real(0), Minu(a, b))
 					if res.(Real) > 0 {
-						return Symbol{"true"}, nil
+						return Boolean(true), nil
 					}
-					return Symbol{"false"}, nil
+					return Boolean(false), nil
 				}
 				return nil, fmt.Errorf("wrong number of arguments of >, need 2, get %d", len(args))
 			}},
@@ -462,9 +455,9 @@ func InitEnvironment() (*Environment, error) {
 					}
 					res := Add(Real(0), Minu(a, b))
 					if res.(Real) >= 0 {
-						return Symbol{"true"}, nil
+						return Boolean(true), nil
 					}
-					return Symbol{"false"}, nil
+					return Boolean(false), nil
 				}
 				return nil, fmt.Errorf("wrong number of arguments of >, need 2, get %d", len(args))
 			}},
@@ -902,19 +895,7 @@ func evalLetStar(exps []Expr, env *Environment) evalStep {
 	return tailSequence(exps[1:], local)
 }
 
-func evalTrue(exp Expr) (bool, error) {
-	switch x := exp.(type) {
-	case Number:
-		return !IsZero(x.value), nil
-	case Symbol:
-		return !(x.content == "false"), nil
-	case Nil:
-		return false, nil
-	case *Pair, *Vector:
-		return true, nil
-	}
-	return false, fmt.Errorf("cannot use %s as a boolean", Print(exp))
-}
+func isTrue(v Expr) bool { return v != Boolean(false) }
 
 func evalIf(exp []Expr, env *Environment) evalStep {
 	if len(exp) != 3 {
@@ -924,55 +905,29 @@ func evalIf(exp []Expr, env *Environment) evalStep {
 	if err != nil {
 		return finish(nil, err)
 	}
-	c, err := evalTrue(condition)
-	if err != nil {
-		return finish(nil, err)
-	}
-	if c {
+	if isTrue(condition) {
 		return tailEval(exp[1], env)
 	} else {
 		return tailEval(exp[2], env)
 	}
 }
 
-func booleanValue(value Expr) (Expr, error) {
-	value, err := forceValue(value)
-	if err != nil {
-		return nil, err
-	}
-	truth, err := evalTrue(value)
-	if err != nil {
-		return nil, err
-	}
-	if truth {
-		return Symbol{"true"}, nil
-	}
-	return Symbol{"false"}, nil
-}
-
 func evalLogical(name string, args []Expr, env *Environment) evalStep {
+	conjunction := name == "and"
 	if len(args) == 0 {
-		return finish(nil, fmt.Errorf("%s expects at least one argument", name))
-	}
-	stop := Symbol{"false"}
-	if name == "or" {
-		stop = Symbol{"true"}
+		return finish(truth(conjunction), nil)
 	}
 	last := len(args) - 1
 	for _, arg := range args[:last] {
-		value, err := Eval(arg, env)
+		value, err := actualValue(arg, env)
 		if err != nil {
 			return finish(nil, err)
 		}
-		result, err := booleanValue(value)
-		if err != nil {
-			return finish(nil, err)
-		}
-		if result == stop {
-			return finish(result, nil)
+		if isTrue(value) != conjunction {
+			return finish(value, nil)
 		}
 	}
-	return evalStep{kind: evaluateBoolean, value: args[last], env: env}
+	return tailEval(args[last], env)
 }
 
 // Normalize dotted formals to the existing &rest binding convention.
@@ -1040,11 +995,7 @@ func evalCond(clauses []Expr, env *Environment) evalStep {
 		if err != nil {
 			return finish(nil, err)
 		}
-		match, err := evalTrue(value)
-		if err != nil {
-			return finish(nil, err)
-		}
-		if !match {
+		if !isTrue(value) {
 			continue
 		}
 		if len(body) == 0 {
@@ -1059,7 +1010,7 @@ func evalCond(clauses []Expr, env *Environment) evalStep {
 		}
 		return tailSequence(body, env)
 	}
-	return finish(Symbol{"false"}, nil)
+	return finish(Boolean(false), nil)
 }
 
 func forceIt(obj *Thunk) (Expr, error) {
@@ -1120,7 +1071,7 @@ func evalExpression(exp Expr, env *Environment) evalStep {
 		return finish(nil, nil)
 	}
 	switch x := exp.(type) {
-	case *Vector, *Thunk, Number, String, Action, contextualAction, Procedure, Macro:
+	case Boolean, *Vector, *Thunk, Number, String, Action, contextualAction, Procedure, Macro:
 		return finish(x, nil)
 	case Symbol:
 		if v, err := env.Lookup(x.content); err == nil {

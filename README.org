@@ -69,18 +69,18 @@ the Go stack. Forcing a long chain of delayed additions can also grow it.
 =cons= evaluates both arguments and allocates one pair. Its second
 argument becomes the tail, so =cdr= returns the original object.
 A proper list ends in =null=, the same value as ='()=. Empty lists
-print as =(listof)= and count as false in this dialect.
+print as =(listof)= and count as true.
 
 #+begin_src scheme
 (define tail (list 2 3))
 (define xs (cons 1 tail))
-(eq? (cdr xs) tail)       ; 'true
+(eq? (cdr xs) tail)       ; #t
 (set-car! tail 9)
 xs                        ; (listof 1 9 3)
 (set-cdr! tail 4)
 xs                        ; (1 9 . 4)
-(pair? xs)                ; 'true
-(list? xs)                ; 'false
+(pair? xs)                ; #t
+(list? xs)                ; #f
 #+end_src
 
 =list?= checks for a finite, proper list. Operations such as =length=,
@@ -194,5 +194,5 @@ Startup errors identify the file and the one-based top-level form.
 #+end_src
 
 The library follows R5RS where compatible with this dialect. Ordinary
-procedure arguments remain lazy. Booleans are still symbols, and both
-zero and the empty list count as false.
+procedure arguments remain lazy. Only =#f= counts as false. Both
+zero and the empty list count as true. The names =true= and =false= remain aliases for =#t= and =#f=. The forms =and= and =or= short-circuit and return the selected operand.

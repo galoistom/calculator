@@ -174,7 +174,7 @@ func TestParseErrors(t *testing.T) {
 		{"( + 1", "( is not closed"},
 		{`"abc`, "unterminated string"},
 		{`"abc\`, "unterminated string"},
-		{"#t", "unexpected character"},
+		{"#true", "invalid boolean"},
 		{"(list '", "expected expression"},
 		{"1/0", "division by zero"},
 		{"0/0", "division by zero"},
@@ -302,10 +302,10 @@ func TestEvalConditionals(t *testing.T) {
 	mustEval(t, "(if (= 1 1) 10 20)", "10")
 	mustEval(t, "(if (= 1 2) 10 20)", "20")
 	mustEval(t, "(cond ((= 1 2) 10) ((= 2 2) 20) (else 30))", "20")
-	mustEval(t, "(and 1 2)", "'true")
-	mustEval(t, "(and 0 2)", "'false")
-	mustEval(t, "(or 0 0)", "'false")
-	mustEval(t, "(or 0 3)", "'true")
+	mustEval(t, "(and 1 2)", "2")
+	mustEval(t, "(and 0 2)", "2")
+	mustEval(t, "(or 0 0)", "0")
+	mustEval(t, "(or 0 3)", "0")
 	mustEval(t, "(if (< 1 2) 1 0)", "1")
 	mustEval(t, "(if (< 2 2) 1 0)", "0")
 	mustEval(t, "(if (< 2 1) 1 0)", "0")
@@ -470,7 +470,7 @@ func TestLazyArguments(t *testing.T) {
 }
 
 func TestLetBindingsAreValuesNotReevaluated(t *testing.T) {
-	mustEval(t, "(let ((x (quote exit))) (eq? x (quote exit)))", "'true")
+	mustEval(t, "(let ((x (quote exit))) (eq? x (quote exit)))", "#t")
 	mustEval(t, "(let ((x (quote (1 2)))) (car x))", "1")
 	mustEval(t, "(let ((a 3) (b 4)) (+ a b))", "7")
 	mustEval(t, "(let loop ((x 5)) (if (< x 1) 0 (+ x (loop (- x 1)))))", "15")
@@ -541,11 +541,11 @@ func TestEvalRegressions(t *testing.T) {
 		{"negative denominator", "(/ 1 -2)", "-1/2"},
 		{"negative decimal", "(- -2.5 -1)", "-1.5"},
 		{"additive identity", "(+)", "0"},
-		{"negate true", "(not true)", "'false"},
-		{"negate false", "(not false)", "'true"},
+		{"negate true", "(not true)", "#f"},
+		{"negate false", "(not false)", "#t"},
 		{"lazy if", "((lambda (x) (if x 1 2)) true)", "1"},
-		{"lazy and", "(let ((x false)) (and x (/ 1 0)))", "'false"},
-		{"lazy or", "(let ((x true)) (or x (/ 1 0)))", "'true"},
+		{"lazy and", "(let ((x false)) (and x (/ 1 0)))", "#f"},
+		{"lazy or", "(let ((x true)) (or x (/ 1 0)))", "#t"},
 		{"cond recipient", "(define value 2) (cond (3 => (lambda (x) (+ x value))) (else 0))", "5"},
 		{"cond once", "(define n 0) (cond ((begin (set! n (+ n 1)) n) => (lambda (x) (+ n x))))", "2"},
 		{"cond fallback", "(cond (false => unknown) (else 9))", "9"},
@@ -554,9 +554,9 @@ func TestEvalRegressions(t *testing.T) {
 		{"eval lazy code", "((lambda (e) (eval e)) '(+ 2 3))", "5"},
 		{"map lists", "(map + '(1 2) '(3 4))", "(listof 4 6)"},
 		{"map quoted data", "(map list '(a b) '(1 2))", "(listof (listof 'a 1) (listof 'b 2))"},
-		{"empty lists", "(eq? '() '())", "'true"},
-		{"same list", "(define xs (list 1)) (eq? xs xs)", "'true"},
-		{"different lists", "(eq? (list 1) (list 1))", "'false"},
+		{"empty lists", "(eq? '() '())", "#t"},
+		{"same list", "(define xs (list 1)) (eq? xs xs)", "#t"},
+		{"different lists", "(eq? (list 1) (list 1))", "#f"},
 		{"tail at end", "(list-tail '(1 2) 2)", "(listof)"},
 		{"let star", "(let* ((x 2) (y (+ x 1))) (* x y))", "6"},
 		{"empty quasiquote", "`()", "(listof)"},
@@ -739,7 +739,7 @@ func TestEvalNamedLetScope(t *testing.T) {
 func TestEvalLetrec(t *testing.T) {
 	mustEval(t, `(letrec ((even? (lambda (n) (if (= n 0) true (odd? (- n 1)))))
                           (odd? (lambda (n) (if (= n 0) false (even? (- n 1))))))
-                  (list (even? 100) (odd? 11) (even? 3)))`, "(listof 'true 'true 'false)")
+                  (list (even? 100) (odd? 11) (even? 3)))`, "(listof #t #t #f)")
 	mustEval(t, "(letrec ((x (+ y 1)) (y 41)) x)", "42")
 	mustEval(t, "(letrec ((x (/ 1 0)) (y y)) 42)", "42")
 	mustEval(t, "(define n 0) (letrec ((x (begin (set! n (+ n 1)) 21))) (list (+ x x) n))", "(listof 42 1)")
@@ -776,8 +776,8 @@ func TestEvalFirstClassListProcedures(t *testing.T) {
 	mustEval(t, "(define n 0) (define visit for-each) (visit (lambda (v) (set! n (+ n v))) '(1 2)) n", "3")
 	mustEval(t, "(define m map) (let ((map +)) (m map '(1 2) '(3 4)))", "(listof 4 6)")
 	mustEval(t, "(map map (list abs car) (list '(-1 -2) '((a) (b))))", "(listof (listof 1 2) (listof 'a 'b))")
-	mustEval(t, "(eq? map map)", "'true")
-	mustEval(t, "(symbol? map)", "'false")
+	mustEval(t, "(eq? map map)", "#t")
+	mustEval(t, "(symbol? map)", "#f")
 	mustError(t, "(define m map) (m + '(1) '())", "length")
 }
 
@@ -792,7 +792,7 @@ func TestEvalFirstClassApplyAndEval(t *testing.T) {
 	mustEval(t, "(let ((x 41)) (map eval '(x (+ x 1))))", "(listof 41 42)")
 	mustEval(t, "((lambda (run x) (run '(+ x 2))) eval 40)", "42")
 	mustEval(t, "(let ((x 41)) (define run eval) (let ((eval +)) (run 'x)))", "41")
-	mustEval(t, "(list (symbol? apply) (symbol? 'apply) (eq? eval apply))", "(listof 'false 'true 'false)")
+	mustEval(t, "(list (symbol? apply) (symbol? 'apply) (eq? eval apply))", "(listof #f #t #f)")
 	mustError(t, "(define run eval) (run 1 2)", "eval expects one argument")
 	mustError(t, "(define run apply) (run + 1)", "expects a list")
 }
@@ -839,7 +839,7 @@ func TestTailCallStack(t *testing.T) {
 					return Number{Integer(42)}, nil
 				}})
 				result, err := EvalSequence(parseSequence(t, fmt.Sprintf(tt.program, n)), env)
-				if err != nil || (Print(result) != "42" && Print(result) != "'true") || depth == 0 {
+				if err != nil || (Print(result) != "42" && Print(result) != "#t") || depth == 0 {
 					t.Fatalf("depth %d: result %v, error %v", depth, result, err)
 				}
 				return depth
@@ -854,11 +854,11 @@ func TestTailCallStack(t *testing.T) {
 }
 
 func TestTailBooleanResults(t *testing.T) {
-	mustEval(t, "(let loop ((n 500)) (if (= n 0) 0 (and true (or false (loop (- n 1))))))", "'false")
-	mustEval(t, "(define (id x) x) (and true (id 7))", "'true")
-	mustEval(t, "(or false (and true (or 1 (/ 1 0))))", "'true")
+	mustEval(t, "(let loop ((n 500)) (if (= n 0) 0 (and true (or false (loop (- n 1))))))", "0")
+	mustEval(t, "(define (id x) x) (and true (id 7))", "7")
+	mustEval(t, "(or false (and true (or 1 (/ 1 0))))", "1")
 	mustError(t, "(or false (and true (/ 1 0)))", "division by zero")
-	mustError(t, "(and true (lambda (x) x))", "as a boolean")
+	mustEval(t, "((and true (lambda (x) x)) 42)", "42")
 }
 
 func TestTailCallResults(t *testing.T) {
@@ -878,7 +878,7 @@ func TestEvalVectors(t *testing.T) {
 	mustEval(t, "(define v (vector 1 2 3)) (define c (vector-copy v 1 3)) (vector-set! v 2 0) c", "#(2 3)")
 	mustEval(t, "(vector-map + #(1 2) #(3 4))", "#(4 6)")
 	mustEval(t, "(define n 0) (vector-for-each (lambda (x) (set! n (+ n x))) #(1 2)) n", "3")
-	mustEval(t, "(vector (vector? #()) (vector-length #(1 2)) (vector-ref #(3) 0))", "#('true 2 3)")
+	mustEval(t, "(vector (vector? #()) (vector-length #(1 2)) (vector-ref #(3) 0))", "#(#t 2 3)")
 	mustError(t, "(vector-map + #() #(1))", "length")
 	mustError(t, "(vector-set! #() 0 3)", "index")
 	mustError(t, "(vector-ref #(1) -1)", "index")
@@ -886,15 +886,15 @@ func TestEvalVectors(t *testing.T) {
 }
 
 func TestEvalPairs(t *testing.T) {
-	mustEval(t, "(list (null? null) (eq? '() null) (pair? null) (list? null) (null? (display)))", "(listof 'true 'true 'false 'true 'false)")
-	mustEval(t, "(list (pair? '(1 . 2)) (list? '(1 . 2)) (list? #(1)) (pair? #(1)))", "(listof 'true 'false 'false 'false)")
+	mustEval(t, "(list (null? null) (eq? '() null) (pair? null) (list? null) (null? (display)))", "(listof #t #t #f #t #f)")
+	mustEval(t, "(list (pair? '(1 . 2)) (list? '(1 . 2)) (list? #(1)) (pair? #(1)))", "(listof #t #f #f #f)")
 	mustEval(t, "(cons 1 2)", "(1 . 2)")
 	mustEval(t, "'(1 2 . 3)", "(1 2 . 3)")
 	mustEval(t, "'(1 . (2 . ()))", "(listof 1 2)")
 	mustEval(t, "(cdar '((1 . 2)))", "2")
-	mustEval(t, "(define xs (list 2 3)) (define ys (cons 1 xs)) (set-car! xs 4) (list (eq? xs (cdr ys)) (eq? xs (list-tail ys 1)) ys)", "(listof 'true 'true (listof 1 4 3))")
+	mustEval(t, "(define xs (list 2 3)) (define ys (cons 1 xs)) (set-car! xs 4) (list (eq? xs (cdr ys)) (eq? xs (list-tail ys 1)) ys)", "(listof #t #t (listof 1 4 3))")
 	mustEval(t, "(define xs (list 1 2)) (set-cdr! xs 3) xs", "(1 . 3)")
-	mustEval(t, "(define p (cons 1 2)) (set-cdr! p null) (list? p)", "'true")
+	mustEval(t, "(define p (cons 1 2)) (set-cdr! p null) (list? p)", "#t")
 	mustError(t, "(cons 1 (/ 1 0))", "zero")
 	mustError(t, "(set-car! null 1)", "pair")
 	for _, code := range []string{"(length '(1 . 2))", "(apply + '(1 . 2))", "(map + '(1 . 2))", "(eval '(+ 1 . 2))", "(list-ref '(1 . 2) 0)"} {
@@ -904,7 +904,7 @@ func TestEvalPairs(t *testing.T) {
 
 func TestEvalPairCycles(t *testing.T) {
 	const cycle = "(define xs (list 1 2 3)) (set-cdr! (cddr xs) (cdr xs)) "
-	mustEval(t, cycle+"(list? xs)", "'false")
+	mustEval(t, cycle+"(list? xs)", "#f")
 	mustEval(t, cycle+"(cadddr xs)", "2")
 	for _, expr := range []string{"xs", "(length xs)", "(eval xs)"} {
 		mustError(t, cycle+expr, "cyclic")
@@ -940,7 +940,7 @@ func TestEvalSequenceConversions(t *testing.T) {
 	mustEval(t, "(list->vector null)", "#()")
 	mustEval(t, "(define xs (list 1 2)) (define v (list->vector xs)) (set-car! xs 3) (vector-set! v 1 4) (list xs v)", "(listof (listof 3 2) #(1 4))")
 	mustEval(t, "(define v (vector 1 2)) (define xs (vector->list v)) (vector-set! v 0 3) (list-set! xs 1 4) (list xs v)", "(listof (listof 1 4) #(3 2))")
-	mustEval(t, "(define p (cons 1 2)) (eq? p (car (vector->list (list->vector (list p)))))", "'true")
+	mustEval(t, "(define p (cons 1 2)) (eq? p (car (vector->list (list->vector (list p)))))", "#t")
 	mustEval(t, "((lambda xs (vector-ref (list->vector xs) 1)) (/ 1 0) 42)", "42")
 	mustEval(t, "(eval (vector->list #(+ 40 2)))", "42")
 	mustError(t, "(list->vector '(1 . 2))", "proper list")
@@ -974,9 +974,9 @@ func TestEvalMacroLimits(t *testing.T) {
 }
 
 func TestEvalGensym(t *testing.T) {
-	mustEval(t, "(symbol? (gensym))", "'true")
-	mustEval(t, "(eq? (gensym) (gensym))", "'false")
-	mustEval(t, "(let ((g (gensym))) (eq? g g))", "'true")
+	mustEval(t, "(symbol? (gensym))", "#t")
+	mustEval(t, "(eq? (gensym) (gensym))", "#f")
+	mustEval(t, "(let ((g (gensym))) (eq? g g))", "#t")
 	mustEval(t, "(defmacro swap! (a b) (let ((g (gensym))) `(let ((,g ,a)) (begin ,g (set! ,a ,b) (set! ,b ,g))))) (define g 10) (define x 20) (swap! g x) (list g x)", "(listof 20 10)")
 	mustError(t, "(gensym 1)", "gensym")
 }
@@ -1004,7 +1004,7 @@ func TestEvalMacroExpandAll(t *testing.T) {
 }
 
 func TestEvalLibraryEnvironment(t *testing.T) {
-	mustEval(t, "(define eq? (lambda (a b) false)) (boolean? true)", "'true")
+	mustEval(t, "(define eq? (lambda (a b) false)) (boolean? true)", "#t")
 	mustEval(t, "(define identity 7) identity", "7")
 	mustEval(t, "(identity 42)", "42")
 	for _, src := range []string{"1 (", "1 missing"} {
@@ -1016,13 +1016,13 @@ func TestEvalLibraryEnvironment(t *testing.T) {
 }
 
 func TestEvalLibraryBase(t *testing.T) {
-	mustEval(t, "(list (procedure? +) (procedure? map) (procedure? identity) (procedure? 'x))", "(listof 'true 'true 'true 'false)")
-	mustEval(t, "(eqv? 2/4 1/2)", "'true")
-	mustEval(t, "(equal? '(1 . #(2 (3))) '(1 . #(2 (3))))", "'true")
-	mustEval(t, "(eqv? (list 1) (list 1))", "'false")
+	mustEval(t, "(list (procedure? +) (procedure? map) (procedure? identity) (procedure? 'x))", "(listof #t #t #t #f)")
+	mustEval(t, "(eqv? 2/4 1/2)", "#t")
+	mustEval(t, "(equal? '(1 . #(2 (3))) '(1 . #(2 (3))))", "#t")
+	mustEval(t, "(eqv? (list 1) (list 1))", "#f")
 	const cycle = "(define x (list 1)) (define y (list 1)) (set-cdr! x x) (set-cdr! y y) "
-	mustEval(t, cycle+"(equal? x y)", "'true")
-	mustEval(t, cycle+"(set-car! y 2) (equal? x y)", "'false")
+	mustEval(t, cycle+"(equal? x y)", "#t")
+	mustEval(t, cycle+"(set-car! y 2) (equal? x y)", "#f")
 	mustEval(t, "(define v (vector 1 2)) (vector-fill! v 42) v", "#(42 42)")
 	mustError(t, "(vector-fill! 1 2)", "vector")
 }
@@ -1030,12 +1030,12 @@ func TestEvalLibraryBase(t *testing.T) {
 func TestEvalLibraryLists(t *testing.T) {
 	mustEval(t, "(append)", "(listof)")
 	mustEval(t, "(append '(1 2) '(3) 4)", "(1 2 3 . 4)")
-	mustEval(t, "(define x (list 3)) (eq? (cddr (append '(1 2) x)) x)", "'true")
-	mustEval(t, "(define x (list 1 2)) (eq? (memq 2 x) (cdr x))", "'true")
+	mustEval(t, "(define x (list 3)) (eq? (cddr (append '(1 2) x)) x)", "#t")
+	mustEval(t, "(define x (list 1 2)) (eq? (memq 2 x) (cdr x))", "#t")
 	mustEval(t, "(memv 2/4 '(0 1/2 2))", "(listof 1/2 2)")
 	mustEval(t, "(member '(1) '((1) (2)))", "(listof (listof 1) (listof 2))")
 	mustEval(t, "(assq 'x '((x . 42)))", "('x . 42)")
-	mustEval(t, "(assv 9 '((1 . 2)))", "'false")
+	mustEval(t, "(assv 9 '((1 . 2)))", "#f")
 	mustEval(t, "(cdr (assoc '(1) '(((1) . 42))))", "42")
 	mustError(t, "(append 1 '(2))", "list")
 	mustError(t, "(define xs (list 1)) (set-cdr! xs xs) (member 2 xs)", "finite")
@@ -1053,11 +1053,11 @@ func TestEvalLibraryFunctions(t *testing.T) {
 }
 
 func TestEvalLibraryNumbers(t *testing.T) {
-	mustEval(t, "(integer? (+ 1/2 1/2))", "'true")
+	mustEval(t, "(integer? (+ 1/2 1/2))", "#t")
 	mustEval(t, "(list (gcd) (lcm) (gcd -12 18 24) (lcm 0 0) (lcm -6 4))", "(listof 0 1 6 0 12)")
 	mustEval(t, "(list (quotient -13 4) (modulo -13 4) (remainder -13 4) (modulo 13 -4))", "(listof -3 3 -1 -3)")
-	mustEval(t, "(list (min 5 -1 2) (max 2 4 1) (even? -4) (odd? 3) (negative? -1) (positive? 1))", "(listof -1 4 'true 'true 'true 'true)")
-	mustEval(t, "(list (integer? 1/3) (rational? 1/3) (complex? 3) (real? (c 1 2)))", "(listof 'false 'true 'true 'false)")
+	mustEval(t, "(list (min 5 -1 2) (max 2 4 1) (even? -4) (odd? 3) (negative? -1) (positive? 1))", "(listof -1 4 #t #t #t #t)")
+	mustEval(t, "(list (integer? 1/3) (rational? 1/3) (complex? 3) (real? (c 1 2)))", "(listof #f #t #t #f)")
 	mustError(t, "(quotient 1 0)", "zero")
 	mustError(t, "(gcd 1/2 2)", "integer")
 }
@@ -1077,9 +1077,17 @@ func TestEvalLibraryDo(t *testing.T) {
 	mustEval(t, "(define x 0) (do () ((= x 4) 1 x) (set! x (+ x 1)))", "4")
 	mustEval(t, "(do ((loop 42) (list 1) (apply 2)) (true loop))", "42")
 	mustEval(t, "(do ((i 0 (+ i 1))) ((= i 10000) i))", "10000")
-	mustEval(t, "(do () (true))", "'false")
+	mustEval(t, "(do () (true))", "#f")
 	mustError(t, "(do ((x (/ 1 0))) (true 42))", "zero")
 	mustError(t, "(do ((x 1) (x 2)) (true))", "duplicate")
 	mustError(t, "(do ((x)) (true))", "do")
 	mustError(t, "(do () ())", "termination")
+}
+
+func TestEvalSchemeBooleans(t *testing.T) {
+	mustEval(t, "(list #T #f true false (symbol? #t) (boolean? 'false) (boolean? #F))", "(listof #t #f #t #f #f #f #t)")
+	mustEval(t, "(list (and) (or) (if 0 1 2) (if null 3 4) (not 'false) (not #f))", "(listof #t #f 1 3 #f #t)")
+	mustEval(t, "(or '() (/ 1 0))", "(listof)")
+	mustEval(t, "(and 0 '() 'ok)", "'ok")
+	mustEval(t, "(filter identity '(0 #f () 1))", "(listof 0 (listof) 1)")
 }

@@ -11,13 +11,6 @@ type Vector struct{ elements []Expr }
 func (*Vector) exprNode()       {}
 func (v *Vector) Print() string { return diagnosticValue(v) }
 
-func truth(b bool) Symbol {
-	if b {
-		return Symbol{"true"}
-	}
-	return Symbol{"false"}
-}
-
 func indexValue(name string, v Expr) (int, error) {
 	if n, ok := v.(Number); ok {
 		if i, ok := n.value.(Integer); ok && i >= 0 {
@@ -63,7 +56,7 @@ func vectorOp(name string, args []Expr) (Expr, error) {
 		if n > 1<<24 {
 			return nil, fmt.Errorf("make-vector: length exceeds maximum of %d", 1<<24)
 		}
-		var fill Expr = Symbol{"false"}
+		var fill Expr = Boolean(false)
 		if len(args) == 2 {
 			fill = args[1]
 		}

@@ -5,7 +5,6 @@ type stepKind uint8
 const (
 	finished stepKind = iota
 	evaluate
-	evaluateBoolean
 	invoke
 )
 
@@ -34,14 +33,9 @@ func tailCall(proc Expr, args []Expr, env *Environment) evalStep {
 // Only computations that still need the result of a subexpression start a
 // nested run. A tail position replaces the current step instead.
 func run(step evalStep) (Expr, error) {
-	// Repeated and/or conversions are idempotent, so one flag is enough.
-	wantBoolean := false
 	var trace expansionTrace
 	for {
 		switch step.kind {
-		case evaluateBoolean:
-			wantBoolean = true
-			fallthrough
 		case evaluate:
 			step = evalExpression(step.value, step.env)
 		case invoke:
@@ -56,9 +50,6 @@ func run(step evalStep) (Expr, error) {
 			trace = expansionTrace{}
 			step = applyExpressions(step.value, step.args, step.env)
 		case finished:
-			if wantBoolean && step.err == nil {
-				return booleanValue(step.value)
-			}
 			return step.value, step.err
 		}
 	}
