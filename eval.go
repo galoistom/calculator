@@ -153,7 +153,7 @@ func InitEnvironment() (*Environment, error) {
 					if err != nil {
 						return nil, err
 					}
-					return String{text}, nil
+					return newString(text), nil
 				}
 				return nil, nil
 			}},
@@ -166,11 +166,11 @@ func InitEnvironment() (*Environment, error) {
 		"load": {name: "load",
 			f: func(args []Expr) (Expr, error) {
 				if len(args) == 1 {
-					path, ok := args[0].(String)
+					path, ok := args[0].(*String)
 					if !ok {
 						return nil, errors.New("load expects a filename")
 					}
-					file := path.content
+					file := path.Print()
 					code, err := ReadFile(file)
 					if err != nil {
 						return nil, err
@@ -211,7 +211,7 @@ func InitEnvironment() (*Environment, error) {
 		"string?": {name: "string?",
 			f: func(args []Expr) (Expr, error) {
 				if len(args) == 1 {
-					if _, ok := args[0].(String); ok {
+					if _, ok := args[0].(*String); ok {
 						return Boolean(true), nil
 					}
 					return Boolean(false), nil
@@ -295,16 +295,8 @@ func InitEnvironment() (*Environment, error) {
 						}
 					}
 					return Number{num}, nil
-				case String:
-					var b strings.Builder
-					for _, k := range args {
-						if t, ok := k.(String); ok {
-							fmt.Fprintf(&b, "%s", t.content)
-						} else {
-							return nil, errors.New("+ expects string")
-						}
-					}
-					return String{b.String()}, nil
+				case *String:
+					return appendStrings(args)
 				}
 				return nil, fmt.Errorf("cannot apply + to %T, expected numbers or strings", args[0])
 			}},
@@ -651,6 +643,8 @@ func InitEnvironment() (*Environment, error) {
 	registerContextualActions(env)
 	registerBase(env)
 	registerNumbers(env)
+	registerCharacters(env)
+	registerStrings(env)
 	return loadLibrary(env)
 }
 
@@ -1071,7 +1065,7 @@ func evalExpression(exp Expr, env *Environment) evalStep {
 		return finish(nil, nil)
 	}
 	switch x := exp.(type) {
-	case Boolean, *Vector, *Thunk, Number, String, Action, contextualAction, Procedure, Macro:
+	case Boolean, Character, *Vector, *Thunk, Number, *String, Action, contextualAction, Procedure, Macro:
 		return finish(x, nil)
 	case Symbol:
 		if v, err := env.Lookup(x.content); err == nil {

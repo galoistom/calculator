@@ -82,14 +82,14 @@ func (l *Lexer) skipWhitespace() {
 }
 
 func (l *Lexer) getString() Token {
-	res := Token{Type: STRING}
+	var b strings.Builder
 	l.position++
 	for l.position < len(l.input) {
 		ch := l.input[l.position]
 		switch ch {
 		case '"':
 			l.position++
-			return res
+			return Token{Type: STRING, Value: b.String()}
 		case '\\':
 			l.position++
 			if l.position >= len(l.input) {
@@ -97,23 +97,24 @@ func (l *Lexer) getString() Token {
 			}
 			switch l.input[l.position] {
 			case 'n':
-				res.Value += "\n"
+				b.WriteString("\n")
 			case 't':
-				res.Value += "\t"
+				b.WriteString("\t")
 			case 'r':
-				res.Value += "\r"
+				b.WriteString("\r")
 			case '\\':
-				res.Value += "\\"
+				b.WriteString("\\")
 			case '"':
-				res.Value += "\""
+				b.WriteString("\"")
 			case '\'':
-				res.Value += "'"
+				b.WriteString("'")
 			default:
-				res.Value += "\\" + string(l.input[l.position])
+				b.WriteByte('\\')
+				b.WriteByte(l.input[l.position])
 			}
 			l.position++
 		default:
-			res.Value += string(ch)
+			b.WriteByte(ch)
 			l.position++
 		}
 	}
@@ -134,6 +135,9 @@ func (l *Lexer) nextToken() Token {
 		}
 		return Token{Type: DOT, Value: "."}
 	case '#':
+		if strings.HasPrefix(l.input[l.position:], "#\\") {
+			return l.characterToken()
+		}
 		if l.position+1 < len(l.input) && strings.ContainsRune("tTfF", rune(l.input[l.position+1])) {
 			l.position += 2
 			if !l.delimited() {
@@ -200,6 +204,9 @@ func (p *Parser) Parse() (Expr, error) {
 	switch x := p.tokens[p.position]; x.Type {
 	case INVALID:
 		return nil, fmt.Errorf("lexer: %s", x.Value)
+	case CHARACTER:
+		p.position++
+		return Character([]rune(x.Value)[0]), nil
 	case BOOLEAN:
 		p.position++
 		return Boolean(x.Value == "t"), nil
@@ -226,7 +233,7 @@ func (p *Parser) Parse() (Expr, error) {
 		return makeList(Symbol{names[x.Type]}, content), nil
 	case STRING:
 		p.position++
-		return String{content: x.Value}, nil
+		return newString(x.Value), nil
 	case VECTOR, LPAREN:
 		p.position++
 		var res []Expr

@@ -157,15 +157,6 @@ func (m Macro) Print() string {
 	return fmt.Sprintf("(Macro %s)", m.name)
 }
 
-type String struct {
-	content string
-}
-
-func (String) exprNode() {}
-func (s String) Print() string {
-	return fmt.Sprintf("%s", s.content)
-}
-
 type splice struct {
 	args []Expr
 }
@@ -182,6 +173,7 @@ const (
 	INVALID TokenType = iota
 	LPAREN
 	BOOLEAN
+	CHARACTER
 	VECTOR
 	DOT
 	RPAREN

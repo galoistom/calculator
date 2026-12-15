@@ -3,6 +3,7 @@ package main
 import (
 	"embed"
 	"fmt"
+	"slices"
 )
 
 //go:embed stdlib/*.scm
@@ -117,6 +118,11 @@ func structuralEqual(a, b Expr) (bool, error) {
 		}
 		key := comparison{l, r}
 		switch x := l.(type) {
+		case *String:
+			y, ok := r.(*String)
+			if !ok || !slices.Equal(x.chars, y.chars) {
+				return false, nil
+			}
 		case *Pair:
 			y, ok := r.(*Pair)
 			if !ok {

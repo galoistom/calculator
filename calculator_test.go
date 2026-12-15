@@ -90,7 +90,7 @@ func TestParseString(t *testing.T) {
 	}
 	for _, c := range cases {
 		got := parseExpr(t, c.in)
-		if _, ok := got.(String); !ok {
+		if _, ok := got.(*String); !ok {
 			t.Errorf("Parse(%q) type = %T, want String", c.in, got)
 			continue
 		}
@@ -106,7 +106,7 @@ func TestParseStringInList(t *testing.T) {
 	if err != nil || len(lst) != 2 {
 		t.Fatalf("Parse = %v, want a 2-element List", got)
 	}
-	if _, ok := lst[0].(String); !ok {
+	if _, ok := lst[0].(*String); !ok {
 		t.Errorf("args[0] type = %T, want String", lst[0])
 	}
 	if _, ok := lst[1].(Symbol); !ok {
@@ -162,7 +162,7 @@ func TestParseComments(t *testing.T) {
 		t.Errorf("expr[0] = %s, want 1", got[0].Print())
 	}
 	gotString := parseExpr(t, `"; not a comment"`)
-	if _, ok := gotString.(String); !ok {
+	if _, ok := gotString.(*String); !ok {
 		t.Errorf("string with ; parsed as %T, want String", gotString)
 	}
 }
@@ -175,6 +175,8 @@ func TestParseErrors(t *testing.T) {
 		{`"abc`, "unterminated string"},
 		{`"abc\`, "unterminated string"},
 		{"#true", "invalid boolean"},
+		{"#\\", "expected character"},
+		{"#\\bad", "unknown character"},
 		{"(list '", "expected expression"},
 		{"1/0", "division by zero"},
 		{"0/0", "division by zero"},
@@ -1090,4 +1092,38 @@ func TestEvalSchemeBooleans(t *testing.T) {
 	mustEval(t, "(or '() (/ 1 0))", "(listof)")
 	mustEval(t, "(and 0 '() 'ok)", "'ok")
 	mustEval(t, "(filter identity '(0 #f () 1))", "(listof 0 (listof) 1)")
+}
+
+func TestEvalCharacters(t *testing.T) {
+	mustEval(t, "(list #\\a #\\界 #\\Space #\\newline #\\))", "(listof #\\a #\\界 #\\space #\\newline #\\))")
+	mustEval(t, "(list (char? #\\a) (char-alphabetic? #\\汉) (char-numeric? #\\9) (char-whitespace? #\\tab) (char-upper-case? #\\A) (char-lower-case? #\\z))", "(listof #t #t #t #t #t #t)")
+	mustEval(t, "(list (char-ci=? #\\a #\\A) (char<? #\\a #\\b) (char-ci>=? #\\Z #\\a) (char-downcase #\\A) (char-upcase #\\é))", "(listof #t #t #t #\\a #\\É)")
+	mustEval(t, "(integer->char (char->integer #\\😀))", "#\\😀")
+	mustError(t, "(integer->char 55296)", "Unicode")
+	mustError(t, "(integer->char 1114112)", "Unicode")
+	mustError(t, "(char=? 1 2)", "char")
+}
+
+func TestEvalStrings(t *testing.T) {
+	mustEval(t, "(string-length \"中😀a\")", "3")
+	mustEval(t, "(string-ref \"中😀a\" 1)", "#\\😀")
+	mustEval(t, "(define s \"hello\") (define alias s) (string-set! alias 0 #\\H) s", "Hello")
+	mustEval(t, "(define s \"中文😀\") (define c (substring s 1 3)) (string-fill! s #\\x) c", "文😀")
+	mustEval(t, "(define s (make-string 3 #\\a)) (define c (string-copy s)) (string-fill! c #\\b) (string-append s c)", "aaabbb")
+	mustEval(t, "(list->string (string->list (string #\\a #\\界)))", "a界")
+	mustEval(t, "(list (string-ci=? \"Ab\" \"aB\") (string>? \"aa\" \"a\") (string-ci<=? \"x\" \"X\"))", "(listof #t #t #t)")
+	mustEval(t, "(define s \"same\") (define c (string-copy s)) (list (eq? s c) (eqv? s c) (equal? (list s) (list c)))", "(listof #f #f #t)")
+	mustEval(t, "(string-append (string) (substring \"a\" 1 1))", "")
+	mustError(t, "(string-set! \"\" 0 #\\a)", "index")
+	mustError(t, "(string-set! \"x\" 0 3)", "character")
+	mustError(t, "(substring \"hello\" 4 2)", "index")
+	mustError(t, "(make-string -1)", "length")
+	mustError(t, "(list->string '(1))", "character")
+}
+
+func TestEvalSymbolConversions(t *testing.T) {
+	mustEval(t, "(eq? (string->symbol (symbol->string 'hello)) 'hello)", "#t")
+	mustEval(t, "(define s \"abc\") (define sym (string->symbol s)) (string-fill! s #\\x) sym", "'abc")
+	mustEval(t, "(define g (gensym)) (eq? g (string->symbol (symbol->string g)))", "#f")
+	mustError(t, "(string->symbol (string (integer->char 0)))", "reserved")
 }
