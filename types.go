@@ -137,15 +137,29 @@ func (h Hash) ref(vari Expr) (Expr, bool) {
 	return nil, false
 }
 
+type thunkState uint8
+
+const (
+	thunkPending thunkState = iota
+	thunkEvaluating
+	thunkEvaluated
+	thunkFailed
+)
+
 type Thunk struct {
-	thunk bool
+	state thunkState
 	exp   Expr
 	env   *Environment
+	value Expr
+	err   error
 }
 
-func (Thunk) exprNode() {}
-func (t Thunk) Print() string {
-	return fmt.Sprintf("(thunk: %v (%s))", t.thunk, Print(t.exp))
+func (*Thunk) exprNode() {}
+func (t *Thunk) Print() string {
+	if t.state == thunkEvaluated {
+		return Print(t.value)
+	}
+	return "(thunk)"
 }
 
 type Macro struct {

@@ -1188,7 +1188,7 @@ func evalApply(exps []Expr, env *Environment) (Expr, error) {
 }
 
 func delayIt(exps Expr, env *Environment) *Thunk {
-	return &Thunk{true, exps, env}
+	return &Thunk{exp: exps, env: env}
 }
 
 func listOfDelayedArgs(exps []Expr, env *Environment) []Expr {
@@ -1215,21 +1215,25 @@ func asArg(e Expr) Expr {
 	if t, ok := e.(*Thunk); ok {
 		return t
 	}
-	return &Thunk{false, e, nil}
+	return &Thunk{state: thunkEvaluated, value: e}
 }
 
 func forceIt(obj *Thunk) (Expr, error) {
-	if obj.thunk {
-		result, err := actualValue(obj.exp, obj.env)
-		if err != nil {
-			return nil, err
-		}
-		obj.thunk = false
-		obj.exp = result
-		obj.env = nil
-		return result, nil
+	switch obj.state {
+	case thunkEvaluating:
+		return nil, errors.New("cyclic thunk evaluation")
+	case thunkEvaluated, thunkFailed:
+		return obj.value, obj.err
 	}
-	return obj.exp, nil
+	obj.state = thunkEvaluating
+	obj.value, obj.err = actualValue(obj.exp, obj.env)
+	obj.exp, obj.env = nil, nil
+	if obj.err != nil {
+		obj.state = thunkFailed
+	} else {
+		obj.state = thunkEvaluated
+	}
+	return obj.value, obj.err
 }
 
 func actualValue(exp Expr, env *Environment) (Expr, error) {

@@ -606,3 +606,27 @@ func TestEvalInvalidInputs(t *testing.T) {
 		})
 	}
 }
+
+func TestLazyCycles(t *testing.T) {
+	mustError(t, "(define (id x) x) (define a (id a)) (+ a 1)", "cyclic thunk")
+	mustError(t, "(define (id x) x) (define a (id b)) (define b (id a)) (+ a 1)", "cyclic thunk")
+}
+
+func TestLazyFailureCached(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EvalSequence(parseSequence(t, "(define n 0) (define (id a) a) (define x (id (begin (set! n (+ n 1)) (/ 1 0))))"), env); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := actualValue(Symbol{"x"}, env); err == nil || !strings.Contains(err.Error(), "division by zero") {
+			t.Fatalf("forcing x: %v", err)
+		}
+	}
+	n, err := actualValue(Symbol{"n"}, env)
+	if err != nil || Print(n) != "1" {
+		t.Fatalf("n = %v, %v; want 1", n, err)
+	}
+}
