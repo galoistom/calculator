@@ -829,7 +829,7 @@ func evalAssignment(exp []Expr, env *Environment) error {
 	}
 	for _, j := range (*env).env {
 		if _, a := j[target.content]; a {
-			res, err := Eval(exp[1], env)
+			res, err := actualValue(exp[1], env)
 			if err != nil {
 				return err
 			}
@@ -1072,15 +1072,14 @@ func EvalSequence(exprs []Expr, env *Environment) (Expr, error) {
 	if len(exprs) == 0 {
 		return nil, errors.New("begin body should not be empty")
 	}
-	var res Expr
-	var err error
-	for _, e := range exprs {
-		res, err = Eval(e, env)
-		if err != nil {
+	// Force discarded results for their effects, leaving the final value lazy.
+	last := len(exprs) - 1
+	for _, e := range exprs[:last] {
+		if _, err := actualValue(e, env); err != nil {
 			return nil, err
 		}
 	}
-	return res, nil
+	return Eval(exprs[last], env)
 }
 
 func evalCond(clauses []Expr, env *Environment) (Expr, error) {
@@ -1287,11 +1286,12 @@ func evalListCall(name string, args []Expr, env *Environment) (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
+		result, err = forceValue(result)
+		if err != nil {
+			return nil, err
+		}
 		if name == "map" {
-			results[i], err = forceValue(result)
-			if err != nil {
-				return nil, err
-			}
+			results[i] = result
 		}
 	}
 	if name == "for-each" {

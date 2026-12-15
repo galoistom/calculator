@@ -630,3 +630,16 @@ func TestLazyFailureCached(t *testing.T) {
 		t.Fatalf("n = %v, %v; want 1", n, err)
 	}
 }
+
+func TestLazySequenceEffects(t *testing.T) {
+	const id = "(define (id x) x) (define n 0) "
+	mustEval(t, id+"(begin (id (set! n 1)) n)", "1")
+	mustEval(t, id+"(id (set! n 1)) n", "1")
+	mustError(t, id+"(begin (id (/ 1 0)) 42)", "division by zero")
+	mustEval(t, id+"(set! n (id (+ n 1))) n", "1")
+	mustError(t, id+"(set! n (id (/ 1 0))) 42", "division by zero")
+	mustEval(t, id+"(for-each (lambda (v) (id (set! n (+ n v)))) '(1 2 3)) n", "6")
+	mustError(t, id+"(for-each (lambda (v) (id (/ 1 v))) '(0 1))", "division by zero")
+	mustEval(t, id+"(define y (begin 1 (id n))) (set! n 2) (+ y 0)", "2")
+	mustEval(t, id+"(define y (id n)) y (set! n 2) (+ y 0)", "0")
+}
