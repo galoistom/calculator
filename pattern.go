@@ -50,7 +50,7 @@ func (p *pattern) match(v Expr) ([]Expr, error) {
 func (p *pattern) bind(env *Environment, xs []Expr) {
 	for i, v := range p.names {
 		if !named(v, "_") {
-			env.Define(v.(Symbol).key(), xs[i])
+			env.defineSymbol(v.(Symbol), xs[i])
 		}
 	}
 }
@@ -137,7 +137,7 @@ func bindBody(env *Environment, names, vals, body []Expr) evalStep {
 			if p, ok := name.(*pattern); ok {
 				p.bind(local, matched[i])
 			} else {
-				local.Define(name.(Symbol).key(), vals[i])
+				local.defineSymbol(name.(Symbol), vals[i])
 			}
 		}
 		return tailSequence(body, local)

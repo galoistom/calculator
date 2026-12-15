@@ -261,7 +261,7 @@ func (m *ruleMatch) emit(n *ruleNode, paths []string) (Expr, error) {
 		}
 		mark := m.marks[s.mark]
 		if mark == nil {
-			mark = &syntaxMark{fmt.Sprintf("\x00s%d:", nextSymbol.Add(1)), m.def, s.mark}
+			mark = &syntaxMark{prefix: fmt.Sprintf("\x00s%d:", nextSymbol.Add(1)), definition: m.def, previous: s.mark}
 			m.marks[s.mark] = mark
 		}
 		s.mark = mark

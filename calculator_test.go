@@ -1861,3 +1861,90 @@ func TestParseSourceSpan(t *testing.T) {
 		t.Fatalf("%+v", span)
 	}
 }
+
+func TestEvalCoreExpand(t *testing.T) {
+	mustEval(t, "(core-expand '(define (abs x) (cond ((< x 0) (- x)) (else x))))", "(listof 'define 'abs (listof 'lambda (listof 'x) (listof 'if (listof '< 'x 0) (listof '- 'x) 'x)))")
+	mustEval(t, "(define code (core-expand '(let ((x 40)) (+ x 2)))) (list (pair? code) (pair? (car code)) (core? code) (eval code))", "(listof #t #t #t 42)")
+	mustEval(t, "(define code (core-expand '(+ 1 2))) (set-car! (cdr code) 40) (eval code)", "42")
+	mustEval(t, "(define n 0) (core-expand '(begin (set! n 1) (/ 1 0))) n", "0")
+	mustEval(t, "(define code (core-expand '(begin (define-syntax m (syntax-rules () ((_ x) (+ 1 x)))) (m 41)))) (eval code)", "42")
+	mustError(t, "(core-expand '(begin (define-syntax m (syntax-rules () ((_) 1))) (m))) (m)", "unbound")
+	mustEval(t, "(define code (core-expand '(begin (defmacro m (x) (list '+ 1 x)) (m 41)))) (eval code)", "42")
+	mustEval(t, "(list (core? '(if #t 1 2)) (core? '(let () 1)) (core? '(quote (let () 1))) (core? '(if 1)) (core? '(define (f x) x)))", "(listof #t #f #t #f #f)")
+	for _, tc := range []struct{ src, msg string }{
+		{"(if #t 1)", "expects 3"}, {"(begin)", "empty core"}, {"(lambda (x))", "missing body"},
+		{"(letrec ((x 1) (x 2)) x)", "duplicate"}, {"(cond (else 1) (#t 2))", "invalid else"},
+		{"(set! 1 2)", "binding target"}, {"(quote a b)", "expects 1"}, {"(let ((a)) a)", "pattern"},
+	} {
+		mustError(t, "(core-expand '"+tc.src+")", tc.msg)
+	}
+	mustError(t, "(define s (list 1)) (set-cdr! s s) (core-expand s)", "cyclic")
+}
+
+func TestEvalCoreEquivalence(t *testing.T) {
+	cases := []string{
+		"(let ((x 1) (skip (/ 1 0))) (+ x 41))",
+		"(let* ((x 40) (x (+ x 2))) x)",
+		"(let ((loop 42)) (let loop ((n loop)) n))",
+		"(let loop ((n 1000)) (if (= n 0) 42 (loop (- n 1))))",
+		"(letrec ((f (lambda (n) (if (= n 0) 1 (* n (f (- n 1))))))) (f 6))",
+		"(begin (define (f a . rest) (+ a (car rest))) (f 1 41))",
+		"(let ((x 42)) (let-syntax ((m (syntax-rules () ((_) x)))) (let ((x 1)) (list x (m) (eval 'x)))))",
+		"(let ((x 0)) (let ((x 1)) (set! x 9) (list x (eval 'x))))",
+		"(let ((if +) (lambda -)) (and #t (let ((x 2)) (if 40 x))))",
+		"(let ((and +)) (and 40 2))",
+		"(begin (define n 0) (list (or (begin (set! n (+ n 1)) n) (/ 1 0)) n))",
+		"(begin (define n 0) (list (cond ((begin (set! n (+ n 1)) n) => (lambda (x) (+ x 1))) (else #f)) n))",
+		"(list (cond (#f) (3)) (cond) (or) (and) (and #f (/ 1 0)))",
+		"(begin (define-values (a b) (values 20 22)) (set! [a b] (values b a)) (let-values (((x y) (values a b))) (list x y)))",
+		"(let (([x _] (tuple 42 2))) x)",
+		"(begin (define n 0) (define p (delay (begin (set! n (+ n 1)) 42))) (list n (force p) (force p) n))",
+		"(let ((make-promise -)) (force (delay 42)))",
+		"(let ((cons -) (x 2)) `(1 ,x ,@'(3 4) . 5))",
+		"(let ((x 2)) `#(1 ,x ,@'(3 4) `(,x ,,x)))",
+		"(begin (define xs (list 1)) `(,@xs ,(begin (set-car! xs 2) 3)))",
+		"(call/cc (lambda (k) (or #f (k 42))))",
+		"(case 2 ((1) 0) ((2 3) 42) (else #f))",
+		"(letrec-syntax ((m (syntax-rules () ((_) 42) ((_ a b ...) (m b ...))))) (m 1 2 3))",
+	}
+	for _, src := range cases {
+		t.Run(src, func(t *testing.T) {
+			want, err := evalCode(t, src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustEval(t, "(eval (core-expand '"+src+"))", want)
+		})
+	}
+}
+
+func TestCoreBindingIDs(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := Eval(parseExpr(t, "(core-expand '(let ((x 1)) (list x (let ((x x)) x) unknown)))"), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := AnalyzeCore(code, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []BindingID
+	for _, r := range refs {
+		if r.Name == "x" {
+			ids = append(ids, r.ID)
+		}
+		if r.Name == "unknown" && r.ID != 0 {
+			t.Fatal("unresolved reference got a static binding")
+		}
+	}
+	if len(ids) != 5 || ids[0] == 0 || ids[0] != ids[1] || ids[0] != ids[4] || ids[0] == ids[2] || ids[2] != ids[3] {
+		t.Fatalf("bindings: %v", refs)
+	}
+	o := code.(*Pair).origin
+	if o == nil || o.Span.Line != 1 || o.Span.Column != 15 || !slices.Contains(o.Macros, "let") {
+		t.Fatalf("origin: %+v", o)
+	}
+}

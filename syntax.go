@@ -6,6 +6,7 @@ import "fmt"
 // private key directly. Free references follow the mark back to the scope
 // where the template was written, including marks from enclosing macros.
 type syntaxMark struct {
+	local      bool
 	prefix     string
 	definition *Environment
 	previous   *syntaxMark
@@ -22,6 +23,10 @@ func (env *Environment) binding(s Symbol) (*Environment, string) {
 	for {
 		key := s.key()
 		if scope, err := env.resolve(key); err == nil {
+			if s.mark != nil && s.mark.local {
+				s.mark = s.mark.previous
+				key = s.key()
+			}
 			return scope, key
 		}
 		if s.mark == nil {

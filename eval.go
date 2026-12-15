@@ -290,7 +290,7 @@ func evalDefinition(exp []Expr, env *Environment) evalStep {
 	}
 	// Definitions preserve delayed results until the binding is demanded.
 	return push(tailEval(definitionValue(exp), env), frame{name: "define", resume: func(v Expr) evalStep {
-		env.Define(name.key(), v)
+		env.defineSymbol(name, v)
 		return returned(Symbol{content: "ok"})
 	}})
 }
@@ -353,7 +353,7 @@ func evalLetrec(args []Expr, env *Environment) evalStep {
 		if local.hasLocal(name.key()) {
 			return finish(nil, fmt.Errorf("letrec: duplicate binding %s", name.content))
 		}
-		local.Define(name.key(), delayIt(value, local))
+		local.defineSymbol(name, delayIt(value, local))
 	}
 	return tailSequence(args[1:], local)
 }

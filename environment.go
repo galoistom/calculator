@@ -68,7 +68,7 @@ func (env *Environment) Extend(names, values []Expr) (*Environment, error) {
 		if !ok {
 			return nil, fmt.Errorf("binding %d must be a symbol", i+1)
 		}
-		child.Define(sym.key(), values[i])
+		child.defineSymbol(sym, values[i])
 	}
 	return child, nil
 }
@@ -96,4 +96,14 @@ func registerEnvironments(builtins, interaction *Environment, ioState *ports) {
 			return initEnvironment(ioState)
 		})
 	}
+}
+
+// A resolved local key selects its exact lexical frame. The value itself
+// lives under the original name so eval and set! share the same location.
+func (env *Environment) defineSymbol(s Symbol, value Expr) {
+	if s.mark != nil && s.mark.local {
+		env.Define(s.key(), nil)
+		s.mark = s.mark.previous
+	}
+	env.Define(s.key(), value)
 }

@@ -10,6 +10,7 @@ func (*Promise) exprNode()     {}
 func (*Promise) Print() string { return "#<promise>" }
 
 func registerPromises(env *Environment) {
+	registerPromiseConstructor(env)
 	primitive(env, "promise?", 1, func(args []Expr) (Expr, error) {
 		_, ok := args[0].(*Promise)
 		return truth(ok), nil
