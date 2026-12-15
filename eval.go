@@ -1388,13 +1388,8 @@ func evalFuncApply(args []Expr, env *Environment) (Expr, error) {
 		return nil, fmt.Errorf("apply expects a list as its last argument, got %T", argList)
 	}
 	callArgs := make([]Expr, 0, len(args)-2+len(lst.args))
-	for _, e := range args[1 : len(args)-1] {
-		v, err := actualValue(e, env)
-		if err != nil {
-			return nil, err
-		}
-		callArgs = append(callArgs, asArg(v))
-	}
+	// The prefix is unevaluated syntax. Only the final list contains values.
+	callArgs = append(callArgs, args[1:len(args)-1]...)
 	for _, e := range lst.args {
 		callArgs = append(callArgs, asArg(e))
 	}

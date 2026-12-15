@@ -643,3 +643,13 @@ func TestLazySequenceEffects(t *testing.T) {
 	mustEval(t, id+"(define y (begin 1 (id n))) (set! n 2) (+ y 0)", "2")
 	mustEval(t, id+"(define y (id n)) y (set! n 2) (+ y 0)", "0")
 }
+
+func TestLazyApply(t *testing.T) {
+	const second = "(define (second a b) b) "
+	mustEval(t, second+"(+ (apply second (/ 1 0) '(42)) 0)", "42")
+	mustEval(t, second+"(define n 0) (apply second (set! n 1) '(42)) n", "0")
+	mustEval(t, "(define n 0) (apply (lambda (x) (+ x x)) (begin (set! n (+ n 1)) 21) '()) n", "1")
+	mustEval(t, "(apply list 'a '(b (+ 1 2)))", "(listof 'a 'b (listof '+ 1 2))")
+	mustEval(t, second+"((lambda (&rest xs) (+ (apply second xs) 0)) (/ 1 0) 42)", "42")
+	mustError(t, "(apply + (/ 1 0) '(42))", "division by zero")
+}
