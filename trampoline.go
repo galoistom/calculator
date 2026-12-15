@@ -36,6 +36,7 @@ func tailCall(proc Expr, args []Expr, env *Environment) evalStep {
 func run(step evalStep) (Expr, error) {
 	// Repeated and/or conversions are idempotent, so one flag is enough.
 	wantBoolean := false
+	var trace expansionTrace
 	for {
 		switch step.kind {
 		case evaluateBoolean:
@@ -44,6 +45,15 @@ func run(step evalStep) (Expr, error) {
 		case evaluate:
 			step = evalExpression(step.value, step.env)
 		case invoke:
+			if m, ok := step.value.(Macro); ok {
+				code, err := trace.expand(m, step.args)
+				if err != nil {
+					return nil, err
+				}
+				step = tailEval(code, step.env)
+				continue
+			}
+			trace = expansionTrace{}
 			step = applyExpressions(step.value, step.args, step.env)
 		case finished:
 			if wantBoolean && step.err == nil {

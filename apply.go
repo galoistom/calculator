@@ -25,6 +25,7 @@ func registerContextualActions(env *Environment) {
 		return finish(evalFold(args, env))
 	}})
 	env.Define("apply", contextualAction{"apply", evalFuncApply})
+	registerExpansion(env)
 	env.Define("eval", contextualAction{"eval", evalCodeValue})
 }
 
@@ -68,24 +69,7 @@ func applyExpressions(proc Expr, args []Expr, env *Environment) evalStep {
 			return finish(nil, err)
 		}
 		return tailSequence(p.body, newEnv)
-	case Macro:
-		vars, vals, err := bindParameters(p.para, args)
-		if err != nil {
-			return finish(nil, err)
-		}
-		newEnv, err := p.defEnv.Extend(vars, vals)
-		if err != nil {
-			return finish(nil, err)
-		}
-		expansion, err := EvalSequence(p.body, newEnv)
-		if err != nil {
-			return finish(nil, fmt.Errorf("expanding %s: %w", p.name, err))
-		}
-		expansion, err = forceValue(expansion)
-		if err != nil {
-			return finish(nil, fmt.Errorf("expanding %s: %w", p.name, err))
-		}
-		return evalGenerated(expansion, env)
+
 	}
 	return finish(nil, fmt.Errorf("invalid procedure: %s", Print(proc)))
 }

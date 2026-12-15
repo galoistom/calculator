@@ -74,6 +74,9 @@ type Symbol struct {
 
 func (Symbol) exprNode() {}
 func (s Symbol) Print() string {
+	if strings.HasPrefix(s.content, "\x00") {
+		return "#:" + s.content[1:]
+	}
 	return fmt.Sprintf("'%s", s.content)
 }
 

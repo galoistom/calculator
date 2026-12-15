@@ -949,3 +949,34 @@ func TestEvalSequenceConversions(t *testing.T) {
 	mustError(t, "(vector->list #() 1)", "vector")
 	mustError(t, "(list->vector)", "list")
 }
+
+func TestEvalMacroInspection(t *testing.T) {
+	const defs = "(defmacro inc (x) `(+ ,x 1)) (defmacro next (x) `(inc ,x)) "
+	mustEval(t, defs+"(macroexpand-1 '(next 4))", "(listof 'inc 4)")
+	mustEval(t, defs+"(macroexpand '(next 4))", "(listof '+ 4 1)")
+	mustEval(t, defs+"(macroexpand '(+ (inc 4) 1))", "(listof '+ (listof 'inc 4) 1)")
+	mustEval(t, defs+"(eval (macroexpand '(next 4)))", "5")
+	mustEval(t, defs+"(let ((inc (/ 1 0))) (macroexpand '(inc x)))", "(listof 'inc 'x)")
+	mustEval(t, defs+"(macroexpand '((/ 1 0) x))", "(listof (listof '/ 1 0) 'x)")
+	mustEval(t, "(defmacro bad () (/ 1 0)) (if false (bad) ((lambda (x) 42) (bad)))", "42")
+	mustEval(t, "(defmacro later () '(/ 1 0)) (macroexpand '(later))", "(listof '/ 1 0)")
+	mustError(t, "(macroexpand-1)", "one argument")
+	mustError(t, "(defmacro a () '(b)) (defmacro b () (/ 1 0)) (a)", "a -> b")
+}
+
+func TestEvalMacroLimits(t *testing.T) {
+	const defs = "(defmacro a () '(b)) (defmacro b () '(a)) "
+	mustEval(t, defs+"(macroexpand-1 '(a))", "(listof 'b)")
+	mustError(t, defs+"(a)", "macro expansion limit")
+	mustError(t, defs+"(macroexpand '(a))", "macro expansion limit")
+	mustError(t, "(defmacro a () (a)) (a)", "macro expansion limit")
+	mustEval(t, "(defmacro again (x) `(loop ,x)) (define (loop n) (if (= n 0) 42 (again (- n 1)))) (loop 2000)", "42")
+}
+
+func TestEvalGensym(t *testing.T) {
+	mustEval(t, "(symbol? (gensym))", "'true")
+	mustEval(t, "(eq? (gensym) (gensym))", "'false")
+	mustEval(t, "(let ((g (gensym))) (eq? g g))", "'true")
+	mustEval(t, "(defmacro swap! (a b) (let ((g (gensym))) `(let ((,g ,a)) (begin ,g (set! ,a ,b) (set! ,b ,g))))) (define g 10) (define x 20) (swap! g x) (list g x)", "(listof 20 10)")
+	mustError(t, "(gensym 1)", "gensym")
+}
