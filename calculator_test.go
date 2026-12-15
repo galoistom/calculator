@@ -1026,3 +1026,38 @@ func TestEvalLibraryBase(t *testing.T) {
 	mustEval(t, "(define v (vector 1 2)) (vector-fill! v 42) v", "#(42 42)")
 	mustError(t, "(vector-fill! 1 2)", "vector")
 }
+
+func TestEvalLibraryLists(t *testing.T) {
+	mustEval(t, "(append)", "(listof)")
+	mustEval(t, "(append '(1 2) '(3) 4)", "(1 2 3 . 4)")
+	mustEval(t, "(define x (list 3)) (eq? (cddr (append '(1 2) x)) x)", "'true")
+	mustEval(t, "(define x (list 1 2)) (eq? (memq 2 x) (cdr x))", "'true")
+	mustEval(t, "(memv 2/4 '(0 1/2 2))", "(listof 1/2 2)")
+	mustEval(t, "(member '(1) '((1) (2)))", "(listof (listof 1) (listof 2))")
+	mustEval(t, "(assq 'x '((x . 42)))", "('x . 42)")
+	mustEval(t, "(assv 9 '((1 . 2)))", "'false")
+	mustEval(t, "(cdr (assoc '(1) '(((1) . 42))))", "42")
+	mustError(t, "(append 1 '(2))", "list")
+	mustError(t, "(define xs (list 1)) (set-cdr! xs xs) (member 2 xs)", "finite")
+}
+
+func TestEvalLibraryFunctions(t *testing.T) {
+	mustEval(t, "(fold-right cons null '(1 2 3))", "(listof 1 2 3)")
+	mustEval(t, "(fold-left - 10 '(2 3))", "5")
+	mustEval(t, "(reduce + '(1 2 3))", "6")
+	mustEval(t, "((compose abs -) 1 4)", "3")
+	mustEval(t, "(((curry -) 10) 3)", "7")
+	mustEval(t, "((flip -) 2 5)", "3")
+	mustEval(t, "((partial + 10 20) 12)", "42")
+	mustError(t, "(reduce + null)", "nonempty")
+}
+
+func TestEvalLibraryNumbers(t *testing.T) {
+	mustEval(t, "(integer? (+ 1/2 1/2))", "'true")
+	mustEval(t, "(list (gcd) (lcm) (gcd -12 18 24) (lcm 0 0) (lcm -6 4))", "(listof 0 1 6 0 12)")
+	mustEval(t, "(list (quotient -13 4) (modulo -13 4) (remainder -13 4) (modulo 13 -4))", "(listof -3 3 -1 -3)")
+	mustEval(t, "(list (min 5 -1 2) (max 2 4 1) (even? -4) (odd? 3) (negative? -1) (positive? 1))", "(listof -1 4 'true 'true 'true 'true)")
+	mustEval(t, "(list (integer? 1/3) (rational? 1/3) (complex? 3) (real? (c 1 2)))", "(listof 'false 'true 'true 'false)")
+	mustError(t, "(quotient 1 0)", "zero")
+	mustError(t, "(gcd 1/2 2)", "integer")
+}

@@ -10,7 +10,7 @@ var library embed.FS
 
 func loadLibrary(builtins *Environment) (*Environment, error) {
 	env := NewEnvironment(builtins)
-	for _, path := range []string{"stdlib/base.scm"} {
+	for _, path := range []string{"stdlib/base.scm", "stdlib/list.scm", "stdlib/functional.scm", "stdlib/number.scm"} {
 		data, err := library.ReadFile(path)
 		if err != nil {
 			return nil, err

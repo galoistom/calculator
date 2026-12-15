@@ -657,6 +657,7 @@ func InitEnvironment() (*Environment, error) {
 	registerVectors(env)
 	registerContextualActions(env)
 	registerBase(env)
+	registerNumbers(env)
 	return loadLibrary(env)
 }
 
