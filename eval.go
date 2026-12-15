@@ -44,7 +44,7 @@ func bindParameters(parameters, args []Expr) ([]Expr, []Expr, error) {
 	if rest {
 		// Keep raw macro arguments and delayed procedure arguments intact.
 		vars := append(parameters[:n:n], parameters[n+1])
-		vals := append(args[:n:n], List{args[n:]})
+		vals := append(args[:n:n], makeList(args[n:]...))
 		return vars, vals, nil
 	}
 	if len(args) != n {
@@ -55,7 +55,7 @@ func bindParameters(parameters, args []Expr) ([]Expr, []Expr, error) {
 
 func InitEnvironment() (*Environment, error) {
 	constants := NewEnvironment(nil)
-	constants.Define("null", nil)
+	constants.Define("null", Nil{})
 	constants.Define("true", Symbol{"true"})
 	constants.Define("false", Symbol{"false"})
 	constants.Define("Pi", Number{Real(math.Pi)})
@@ -83,7 +83,7 @@ func InitEnvironment() (*Environment, error) {
 					if a, ok := h.hash[key]; ok {
 						return a, nil
 					}
-					return List{}, nil
+					return Nil{}, nil
 				}
 				return nil, fmt.Errorf("wrong number of arguments of hash-ref, need 2, get %d", len(args))
 			}},
@@ -198,16 +198,6 @@ func InitEnvironment() (*Environment, error) {
 				fmt.Fprintln(output)
 				return nil, nil
 			}},
-		"pair?": {name: "pair?",
-			f: func(args []Expr) (Expr, error) {
-				if len(args) == 1 {
-					if _, ok := args[0].(List); ok {
-						return Symbol{"true"}, nil
-					}
-					return Symbol{"false"}, nil
-				}
-				return nil, fmt.Errorf("wrong number of arguments of pair?, need 1, get %d", len(args))
-			}},
 		"number?": {name: "number?",
 			f: func(args []Expr) (Expr, error) {
 				if len(args) == 1 {
@@ -247,69 +237,6 @@ func InitEnvironment() (*Environment, error) {
 					return Symbol{"false"}, nil
 				}
 				return nil, fmt.Errorf("wrong number of arguments of eq?, need 2, get %d", len(args))
-			}},
-		"list": {name: "list",
-			f: func(args []Expr) (Expr, error) {
-				return List{args}, nil
-			}},
-		"length": {name: "length",
-			f: func(args []Expr) (Expr, error) {
-				if len(args) != 1 {
-					return nil, errors.New("length expects one list")
-				}
-				if list, ok := args[0].(List); ok {
-					return Number{Integer(len(list.args))}, nil
-				}
-				return nil, fmt.Errorf("list-len expects a list, got %T", args[0])
-			}},
-		"list-tail": {name: "list-tail", f: func(args []Expr) (Expr, error) {
-			list, i, err := listIndex("list-tail", args, 2, true)
-			if err != nil {
-				return nil, err
-			}
-			return List{list.args[i:]}, nil
-		}},
-		"list-set!": {name: "list-set!", f: func(args []Expr) (Expr, error) {
-			list, i, err := listIndex("list-set!", args, 3, false)
-			if err != nil {
-				return nil, err
-			}
-			list.args[i] = args[2]
-			return list, nil
-		}},
-		"list-ref": {name: "list-ref", f: func(args []Expr) (Expr, error) {
-			list, i, err := listIndex("list-ref", args, 2, false)
-			if err != nil {
-				return nil, err
-			}
-			return list.args[i], nil
-		}},
-		"null?": {name: "null?",
-			f: func(args []Expr) (Expr, error) {
-				if len(args) == 1 {
-					if args[0] == nil {
-						return Symbol{"true"}, nil
-					}
-					if l, ok := args[0].(List); ok {
-						if len(l.args) == 0 {
-							return Symbol{"true"}, nil
-						}
-						return Symbol{"false"}, nil
-					}
-					return Symbol{"false"}, nil
-				}
-				return nil, fmt.Errorf("wrong number of arguments of null?, need 1, get %d", len(args))
-			}},
-		"cons": {name: "cons",
-			f: func(args []Expr) (Expr, error) {
-				if len(args) == 2 {
-					y := []Expr{args[1]}
-					if lst, ok := args[1].(List); ok {
-						y = lst.args
-					}
-					return List{append([]Expr{args[0]}, y...)}, nil
-				}
-				return nil, fmt.Errorf("wrong number of arguments of cons, need 2, get %d", len(args))
 			}},
 		"readline": {name: "readline",
 			f: func(args []Expr) (Expr, error) {
@@ -726,6 +653,7 @@ func InitEnvironment() (*Environment, error) {
 	for name, action := range primitiveAction {
 		env.Define(name, action)
 	}
+	registerPairs(env)
 	registerVectors(env)
 	registerContextualActions(env)
 	return env, nil
@@ -733,10 +661,6 @@ func InitEnvironment() (*Environment, error) {
 
 func sameObject(a, b Expr) bool {
 	switch x := a.(type) {
-	case List:
-		// Non-empty lists are identical when they share the same cells.
-		y, ok := b.(List)
-		return ok && len(x.args) == len(y.args) && (len(x.args) == 0 || &x.args[0] == &y.args[0])
 	case contextualAction:
 		y, ok := b.(contextualAction)
 		return ok && x.name == y.name
@@ -754,29 +678,6 @@ func sameObject(a, b Expr) bool {
 	}
 }
 
-func listIndex(name string, args []Expr, arity int, allowEnd bool) (List, int, error) {
-	if len(args) != arity {
-		return List{}, 0, fmt.Errorf("%s expects %d arguments", name, arity)
-	}
-	list, ok := args[0].(List)
-	if !ok {
-		return List{}, 0, fmt.Errorf("%s expects a list", name)
-	}
-	num, ok := args[1].(Number)
-	if !ok {
-		return List{}, 0, fmt.Errorf("%s expects an integer index", name)
-	}
-	index, ok := Reduce(num.value).(Integer)
-	if !ok {
-		return List{}, 0, fmt.Errorf("%s expects an integer index", name)
-	}
-	i := int(index)
-	if i < 0 || i > len(list.args) || (!allowEnd && i == len(list.args)) {
-		return List{}, 0, fmt.Errorf("%s: index %d out of bounds", name, i)
-	}
-	return list, i, nil
-}
-
 func makeAccessor(ops string) Action {
 	name := "c" + ops + "r"
 	return Action{
@@ -787,17 +688,22 @@ func makeAccessor(ops string) Action {
 			}
 			var cur Expr = args[0]
 			for i := len(ops) - 1; i >= 0; i-- {
-				l, ok := cur.(List)
-				if !ok {
-					return nil, fmt.Errorf("%s: not a list", name)
+				var err error
+				cur, err = forceValue(cur)
+				if err != nil {
+					return nil, err
 				}
-				if len(l.args) == 0 {
+				if cur == (Nil{}) {
 					return nil, fmt.Errorf("%s: empty list", name)
 				}
+				l, ok := cur.(*Pair)
+				if !ok {
+					return nil, fmt.Errorf("%s: expected a pair", name)
+				}
 				if ops[i] == 'a' {
-					cur = l.args[0]
+					cur = l.car
 				} else {
-					cur = List{l.args[1:]}
+					cur = l.cdr
 				}
 			}
 			return cur, nil
@@ -847,11 +753,10 @@ func definitionVariable(exp []Expr) (Symbol, error) {
 	switch x := exp[0].(type) {
 	case Symbol:
 		return x, nil
-	case List:
-		if len(x.args) == 0 {
-			return Symbol{}, errors.New("define: missing procedure name")
-		}
-		switch y := x.args[0].(type) {
+	case Nil:
+		return Symbol{}, errors.New("define: missing procedure name")
+	case *Pair:
+		switch y := x.car.(type) {
 		case Symbol:
 			return y, nil
 		default:
@@ -862,18 +767,11 @@ func definitionVariable(exp []Expr) (Symbol, error) {
 	}
 }
 
-func makeLambda(par []Expr, body []Expr) List {
-	return List{append([]Expr{Symbol{"lambda"}, List{par}}, body...)}
-}
-
 func definitionValue(exp []Expr) Expr {
-	switch x := exp[0].(type) {
-	case Symbol:
-		return exp[1]
-	case List:
-		return makeLambda(x.args[1:], exp[1:])
+	if x, ok := exp[0].(*Pair); ok {
+		return &Pair{Symbol{"lambda"}, &Pair{x.cdr, makeList(exp[1:]...)}}
 	}
-	return nil
+	return exp[1]
 }
 
 func evalDefinition(exp []Expr, env *Environment) error {
@@ -895,27 +793,16 @@ func evalDefinition(exp []Expr, env *Environment) error {
 	return nil
 }
 
-func sequenceToExp(exp []Expr) Expr {
-	switch len(exp) {
-	case 0:
-		return nil
-	case 1:
-		return exp[0]
-	default:
-		return List{append([]Expr{Symbol{"begin"}}, exp...)}
-	}
-}
-
 func parseBinding(expr Expr) (Symbol, Expr, error) {
-	pair, ok := expr.(List)
-	if !ok || len(pair.args) != 2 {
+	pair, err := unpack(expr)
+	if err != nil || len(pair) != 2 {
 		return Symbol{}, nil, errors.New("each binding must be a (name value) pair")
 	}
-	name, ok := pair.args[0].(Symbol)
+	name, ok := pair[0].(Symbol)
 	if !ok {
 		return Symbol{}, nil, errors.New("binding name must be a symbol")
 	}
-	return name, pair.args[1], nil
+	return name, pair[1], nil
 }
 
 func splitVarVal(exp []Expr) ([]Expr, []Expr, error) {
@@ -935,14 +822,14 @@ func evalLetrec(args []Expr, env *Environment) evalStep {
 	if len(args) < 2 {
 		return finish(nil, errors.New("letrec: expected bindings and a body"))
 	}
-	bindings, ok := args[0].(List)
-	if !ok {
+	bindings, err := unpack(args[0])
+	if err != nil {
 		return finish(nil, errors.New("letrec: expected a list of bindings"))
 	}
 
 	// Every initializer captures the same scope. None runs until the body demands it.
 	local := NewEnvironment(env)
-	for _, binding := range bindings.args {
+	for _, binding := range bindings {
 		name, value, err := parseBinding(binding)
 		if err != nil {
 			return finish(nil, fmt.Errorf("letrec: %w", err))
@@ -956,64 +843,61 @@ func evalLetrec(args []Expr, env *Environment) evalStep {
 }
 
 func evalLet(exp []Expr, env *Environment) evalStep {
-	if len(exp) <= 1 {
-		return finish(nil, errors.New("let: expected (let <bindings> <body>...)"))
+	if len(exp) < 2 {
+		return finish(nil, errors.New("let: expected bindings and a body"))
 	}
-	switch x := exp[0].(type) {
-	case Symbol:
-		if len(exp) < 3 {
+	name, named := exp[0].(Symbol)
+	scope := env
+	if named {
+		exp = exp[1:]
+		if len(exp) < 2 {
 			return finish(nil, errors.New("let: missing body"))
 		}
-		bindings, ok := exp[1].(List)
-		if !ok {
-			return finish(nil, errors.New("let: expected a list of bindings"))
-		}
-		variables, values, err := splitVarVal(bindings.args)
-		if err != nil {
-			return finish(nil, err)
-		}
-
-		// The procedure can see its own name, but initial arguments capture the caller.
-		recursive := NewEnvironment(env)
-		proc, err := makeProcedure(List{variables}, exp[2:], recursive)
-		if err != nil {
-			return finish(nil, err)
-		}
-		recursive.Define(x.content, proc)
-		return tailCall(proc, values, env)
-	case List:
-		variables, values, err := splitVarVal(x.args)
-		if err != nil {
-			return finish(nil, err)
-		}
-		lambda := List{append(
-			[]Expr{List{append(
-				[]Expr{Symbol{"lambda"}, List{variables}},
-				exp[1:]...)}},
-			values...)}
-		return tailEval(lambda, env)
-	default:
-		return finish(nil, errors.New("let: bindings must be a list"))
+		scope = NewEnvironment(env)
 	}
+	bindings, err := unpack(exp[0])
+	if err != nil {
+		return finish(nil, errors.New("let: expected a list of bindings"))
+	}
+	variables, values, err := splitVarVal(bindings)
+	if err != nil {
+		return finish(nil, err)
+	}
+	if !named {
+		local, err := env.Extend(variables, listOfDelayedArgs(values, env))
+		if err != nil {
+			return finish(nil, err)
+		}
+		return tailSequence(exp[1:], local)
+	}
+	if err := validateParameters(variables); err != nil {
+		return finish(nil, fmt.Errorf("let: %w", err))
+	}
+	proc := Procedure{exp[1:], variables, scope}
+	// Only the body sees the recursive name. Initial arguments capture the caller.
+	scope.Define(name.content, proc)
+	return tailCall(proc, values, env)
 }
 
 func evalLetStar(exps []Expr, env *Environment) evalStep {
 	if len(exps) < 2 {
 		return finish(nil, errors.New("let*: expected bindings and a body"))
 	}
-	bindings, ok := exps[0].(List)
-	if !ok {
+	bindings, err := unpack(exps[0])
+	if err != nil {
 		return finish(nil, errors.New("let*: expected a list of bindings"))
 	}
-	body := sequenceToExp(exps[1:])
-	for i := len(bindings.args) - 1; i >= 0; i-- {
-		binding, ok := bindings.args[i].(List)
-		if !ok || len(binding.args) != 2 {
-			return finish(nil, errors.New("let*: expected a (name value) binding"))
+	local := NewEnvironment(env)
+	for _, binding := range bindings {
+		name, value, err := parseBinding(binding)
+		if err != nil {
+			return finish(nil, fmt.Errorf("let*: %w", err))
 		}
-		body = List{[]Expr{Symbol{"let"}, List{[]Expr{binding}}, body}}
+		next := NewEnvironment(local)
+		next.Define(name.content, delayIt(value, local))
+		local = next
 	}
-	return tailEval(body, env)
+	return tailSequence(exps[1:], local)
 }
 
 func evalTrue(exp Expr) (bool, error) {
@@ -1022,8 +906,10 @@ func evalTrue(exp Expr) (bool, error) {
 		return !IsZero(x.value), nil
 	case Symbol:
 		return !(x.content == "false"), nil
-	case List:
-		return !(len(x.args) == 0), nil
+	case Nil:
+		return false, nil
+	case *Pair, *Vector:
+		return true, nil
 	}
 	return false, fmt.Errorf("cannot use %s as a boolean", Print(exp))
 }
@@ -1087,14 +973,28 @@ func evalLogical(name string, args []Expr, env *Environment) evalStep {
 	return evalStep{kind: evaluateBoolean, value: args[last], env: env}
 }
 
-func makeProcedure(par Expr, body []Expr, env *Environment) (Expr, error) {
-	if p, ok := par.(List); ok {
-		if err := validateParameters(p.args); err != nil {
-			return nil, fmt.Errorf("lambda: %w", err)
-		}
-		return Procedure{body, p.args, env}, nil
+// Normalize dotted formals to the existing &rest binding convention.
+func parameters(v Expr) ([]Expr, error) {
+	n, end, err := spine(v)
+	if err != nil {
+		return nil, err
 	}
-	return nil, errors.New("makeProcedure: expected a list of parameters")
+	params := snapshot(v, n)
+	if end != (Nil{}) {
+		if _, ok := end.(Symbol); !ok {
+			return nil, errors.New("expected a symbol as rest parameter")
+		}
+		params = append(params, Symbol{"&rest"}, end)
+	}
+	return params, validateParameters(params)
+}
+
+func makeProcedure(par Expr, body []Expr, env *Environment) (Expr, error) {
+	params, err := parameters(par)
+	if err != nil {
+		return nil, fmt.Errorf("lambda: %w", err)
+	}
+	return Procedure{body, params, env}, nil
 }
 
 func tailSequence(exprs []Expr, env *Environment) evalStep {
@@ -1113,12 +1013,14 @@ func tailSequence(exprs []Expr, env *Environment) evalStep {
 
 func evalCond(clauses []Expr, env *Environment) evalStep {
 	// Check syntax before running any test, including clauses after a match.
+	parsed := make([][]Expr, len(clauses))
 	for i, clause := range clauses {
-		list, ok := clause.(List)
-		if !ok || len(list.args) == 0 {
+		list, err := unpack(clause)
+		parsed[i] = list
+		if err != nil || len(list) == 0 {
 			return finish(nil, errors.New("cond: expected a non-empty clause"))
 		}
-		test, body := list.args[0], list.args[1:]
+		test, body := list[0], list[1:]
 		if test == (Symbol{"else"}) && (i != len(clauses)-1 || len(body) == 0) {
 			return finish(nil, errors.New("cond: else must be last and have a body"))
 		}
@@ -1126,8 +1028,7 @@ func evalCond(clauses []Expr, env *Environment) evalStep {
 			return finish(nil, errors.New("cond: => requires one recipient"))
 		}
 	}
-	for _, clause := range clauses {
-		args := clause.(List).args
+	for _, args := range parsed {
 		test, body := args[0], args[1:]
 		if test == (Symbol{"else"}) {
 			return tailSequence(body, env)
@@ -1192,74 +1093,6 @@ func forceValue(value Expr) (Expr, error) {
 	return value, nil
 }
 
-func evalQuasi(e Expr, depth int, env *Environment) (Expr, error) {
-	switch t := e.(type) {
-	case List:
-		if len(t.args) == 0 {
-			return t, nil
-		}
-		if sym, ok := t.args[0].(Symbol); ok {
-			switch sym.content {
-			case "quasiquote":
-				if len(t.args) != 2 {
-					return nil, errors.New("quasiquote requires exactly one argument")
-				}
-				inner, err := evalQuasi(t.args[1], depth+1, env)
-				if err != nil {
-					return nil, err
-				}
-				return List{[]Expr{Symbol{"quasiquote"}, inner}}, nil
-			case "unquote":
-				if len(t.args) != 2 {
-					return nil, errors.New("unquote requires exactly one argument")
-				}
-				if depth == 1 {
-					return actualValue(t.args[1], env)
-				}
-				inner, err := evalQuasi(t.args[1], depth-1, env)
-				if err != nil {
-					return nil, err
-				}
-				return List{[]Expr{Symbol{"unquote"}, inner}}, nil
-			case "unquote-splicing":
-				if len(t.args) != 2 {
-					return nil, errors.New("unquote-splicing requires exactly one argument")
-				}
-				if depth == 1 {
-					val, err := actualValue(t.args[1], env)
-					if err != nil {
-						return nil, err
-					}
-					if lv, ok := val.(List); ok {
-						return &splice{lv.args}, nil
-					}
-					return nil, fmt.Errorf("unquote-splicing requires a list, got %s", Print(val))
-				}
-				inner, err := evalQuasi(t.args[1], depth-1, env)
-				if err != nil {
-					return nil, err
-				}
-				return List{[]Expr{Symbol{"unquote-splicing"}, inner}}, nil
-			}
-		}
-		out := []Expr{}
-		for _, el := range t.args {
-			r, err := evalQuasi(el, depth, env)
-			if err != nil {
-				return nil, err
-			}
-			if s, ok := r.(*splice); ok {
-				out = append(out, s.args...)
-			} else {
-				out = append(out, r)
-			}
-		}
-		return List{out}, nil
-	default:
-		return e, nil
-	}
-}
-
 func evalDefMacro(args []Expr, env *Environment) (Expr, error) {
 	if len(args) < 3 {
 		return nil, errors.New("defmacro: expected a name, parameter list and body")
@@ -1268,14 +1101,14 @@ func evalDefMacro(args []Expr, env *Environment) (Expr, error) {
 	if !ok {
 		return nil, errors.New("defmacro: name must be a symbol")
 	}
-	params, ok := args[1].(List)
-	if !ok {
+	if _, bare := args[1].(Symbol); bare {
 		return nil, errors.New("defmacro: expected a parameter list")
 	}
-	if err := validateParameters(params.args); err != nil {
+	params, err := parameters(args[1])
+	if err != nil {
 		return nil, fmt.Errorf("defmacro: %w", err)
 	}
-	macro := Macro{name.content, params.args, args[2:], env}
+	macro := Macro{name.content, params, args[2:], env}
 	env.Define(name.content, macro)
 	return macro, nil
 }
@@ -1295,17 +1128,20 @@ func evalExpression(exp Expr, env *Environment) evalStep {
 			return finish(x, nil)
 		}
 		return finish(nil, fmt.Errorf("unbound variable: %s", Print(x)))
-	case List:
-		if len(x.args) == 0 {
-			return finish(nil, errors.New("cannot evaluate an empty list"))
+	case Nil:
+		return finish(nil, errors.New("cannot evaluate an empty list"))
+	case *Pair:
+		items, err := unpack(x)
+		if err != nil {
+			return finish(nil, fmt.Errorf("application: %w", err))
 		}
 		// Only unshadowed syntax bypasses normal procedure application.
-		if head, ok := x.args[0].(Symbol); ok && isKeyword(head) {
+		if head, ok := items[0].(Symbol); ok && isKeyword(head) {
 			if _, err := env.Lookup(head.content); err != nil {
-				return evalSpecialForm(head.content, x.args[1:], env)
+				return evalSpecialForm(head.content, items[1:], env)
 			}
 		}
-		return evalApply(x.args, env)
+		return evalApply(items, env)
 	default:
 		return finish(nil, fmt.Errorf("cannot evaluate %T", exp))
 	}

@@ -102,47 +102,47 @@ func TestParseString(t *testing.T) {
 
 func TestParseStringInList(t *testing.T) {
 	got := parseExpr(t, `("hello" world)`)
-	lst, ok := got.(List)
-	if !ok || len(lst.args) != 2 {
+	lst, err := unpack(got)
+	if err != nil || len(lst) != 2 {
 		t.Fatalf("Parse = %v, want a 2-element List", got)
 	}
-	if _, ok := lst.args[0].(String); !ok {
-		t.Errorf("args[0] type = %T, want String", lst.args[0])
+	if _, ok := lst[0].(String); !ok {
+		t.Errorf("args[0] type = %T, want String", lst[0])
 	}
-	if _, ok := lst.args[1].(Symbol); !ok {
-		t.Errorf("args[1] type = %T, want Symbol", lst.args[1])
+	if _, ok := lst[1].(Symbol); !ok {
+		t.Errorf("args[1] type = %T, want Symbol", lst[1])
 	}
 }
 
 func TestParseList(t *testing.T) {
 	got := parseExpr(t, "(+ 1 2)")
-	lst, ok := got.(List)
-	if !ok {
+	lst, err := unpack(got)
+	if err != nil {
 		t.Fatalf("Parse((+ 1 2)) type = %T, want List", got)
 	}
-	if len(lst.args) != 3 {
-		t.Fatalf("List has %d elements, want 3", len(lst.args))
+	if len(lst) != 3 {
+		t.Fatalf("List has %d elements, want 3", len(lst))
 	}
-	if s, ok := lst.args[0].(Symbol); !ok || s.content != "+" {
-		t.Errorf("args[0] = %v, want Symbol(+)", lst.args[0])
+	if s, ok := lst[0].(Symbol); !ok || s.content != "+" {
+		t.Errorf("args[0] = %v, want Symbol(+)", lst[0])
 	}
-	if _, ok := lst.args[1].(Number); !ok {
-		t.Errorf("args[1] type = %T, want Number", lst.args[1])
+	if _, ok := lst[1].(Number); !ok {
+		t.Errorf("args[1] type = %T, want Number", lst[1])
 	}
 }
 
 func TestParseQuote(t *testing.T) {
 	got := parseExpr(t, "'(1 2)")
-	lst, ok := got.(List)
-	if !ok || len(lst.args) != 2 {
+	lst, err := unpack(got)
+	if err != nil || len(lst) != 2 {
 		t.Fatalf("Parse('(1 2)) = %v, want a 2-element List", got)
 	}
-	if s, ok := lst.args[0].(Symbol); !ok || s.content != "quote" {
-		t.Errorf("args[0] = %v, want Symbol(quote)", lst.args[0])
+	if s, ok := lst[0].(Symbol); !ok || s.content != "quote" {
+		t.Errorf("args[0] = %v, want Symbol(quote)", lst[0])
 	}
-	inner, ok := lst.args[1].(List)
-	if !ok || len(inner.args) != 2 {
-		t.Errorf("quoted body = %v, want List(1 2)", lst.args[1])
+	inner, err := unpack(lst[1])
+	if err != nil || len(inner) != 2 {
+		t.Errorf("quoted body = %v, want List(1 2)", lst[1])
 	}
 }
 
@@ -325,33 +325,42 @@ func TestEvalLambda(t *testing.T) {
 
 func TestParseQuasiquote(t *testing.T) {
 	got := parseExpr(t, "`(a ,b ,@c)")
-	lst, ok := got.(List)
-	if !ok || len(lst.args) != 2 {
+	lst, err := unpack(got)
+	if err != nil || len(lst) != 2 {
 		t.Fatalf("Parse(`(a ,b ,@c)) = %v, want a 2-element List", got)
 	}
-	if s, ok := lst.args[0].(Symbol); !ok || s.content != "quasiquote" {
-		t.Errorf("head = %v, want Symbol(quasiquote)", lst.args[0])
+	if s, ok := lst[0].(Symbol); !ok || s.content != "quasiquote" {
+		t.Errorf("head = %v, want Symbol(quasiquote)", lst[0])
 	}
-	tpl := lst.args[1].(List)
-	if len(tpl.args) != 3 {
-		t.Fatalf("template has %d elements, want 3", len(tpl.args))
+	tpl, err := unpack(lst[1])
+	if err != nil {
+		t.Fatal(err)
 	}
-	if s, ok := tpl.args[0].(Symbol); !ok || s.content != "a" {
-		t.Errorf("tpl[0] = %v, want Symbol(a)", tpl.args[0])
+	if len(tpl) != 3 {
+		t.Fatalf("template has %d elements, want 3", len(tpl))
 	}
-	un := tpl.args[1].(List)
-	if s, ok := un.args[0].(Symbol); !ok || s.content != "unquote" {
-		t.Errorf("tpl[1] head = %v, want Symbol(unquote)", un.args[0])
+	if s, ok := tpl[0].(Symbol); !ok || s.content != "a" {
+		t.Errorf("tpl[0] = %v, want Symbol(a)", tpl[0])
 	}
-	if s, ok := un.args[1].(Symbol); !ok || s.content != "b" {
-		t.Errorf("tpl[1] body = %v, want Symbol(b)", un.args[1])
+	un, err := unpack(tpl[1])
+	if err != nil {
+		t.Fatal(err)
 	}
-	sp := tpl.args[2].(List)
-	if s, ok := sp.args[0].(Symbol); !ok || s.content != "unquote-splicing" {
-		t.Errorf("tpl[2] head = %v, want Symbol(unquote-splicing)", sp.args[0])
+	if s, ok := un[0].(Symbol); !ok || s.content != "unquote" {
+		t.Errorf("tpl[1] head = %v, want Symbol(unquote)", un[0])
 	}
-	if s, ok := sp.args[1].(Symbol); !ok || s.content != "c" {
-		t.Errorf("tpl[2] body = %v, want Symbol(c)", sp.args[1])
+	if s, ok := un[1].(Symbol); !ok || s.content != "b" {
+		t.Errorf("tpl[1] body = %v, want Symbol(b)", un[1])
+	}
+	sp, err := unpack(tpl[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, ok := sp[0].(Symbol); !ok || s.content != "unquote-splicing" {
+		t.Errorf("tpl[2] head = %v, want Symbol(unquote-splicing)", sp[0])
+	}
+	if s, ok := sp[1].(Symbol); !ok || s.content != "c" {
+		t.Errorf("tpl[2] body = %v, want Symbol(c)", sp[1])
 	}
 }
 
@@ -874,4 +883,54 @@ func TestEvalVectors(t *testing.T) {
 	mustError(t, "(vector-set! #() 0 3)", "index")
 	mustError(t, "(vector-ref #(1) -1)", "index")
 	mustError(t, "(define v (vector 1)) (vector-set! v 0 v) v", "cyclic")
+}
+
+func TestEvalPairs(t *testing.T) {
+	mustEval(t, "(list (null? null) (eq? '() null) (pair? null) (list? null) (null? (display)))", "(listof 'true 'true 'false 'true 'false)")
+	mustEval(t, "(list (pair? '(1 . 2)) (list? '(1 . 2)) (list? #(1)) (pair? #(1)))", "(listof 'true 'false 'false 'false)")
+	mustEval(t, "(cons 1 2)", "(1 . 2)")
+	mustEval(t, "'(1 2 . 3)", "(1 2 . 3)")
+	mustEval(t, "'(1 . (2 . ()))", "(listof 1 2)")
+	mustEval(t, "(cdar '((1 . 2)))", "2")
+	mustEval(t, "(define xs (list 2 3)) (define ys (cons 1 xs)) (set-car! xs 4) (list (eq? xs (cdr ys)) (eq? xs (list-tail ys 1)) ys)", "(listof 'true 'true (listof 1 4 3))")
+	mustEval(t, "(define xs (list 1 2)) (set-cdr! xs 3) xs", "(1 . 3)")
+	mustEval(t, "(define p (cons 1 2)) (set-cdr! p null) (list? p)", "'true")
+	mustError(t, "(cons 1 (/ 1 0))", "zero")
+	mustError(t, "(set-car! null 1)", "pair")
+	for _, code := range []string{"(length '(1 . 2))", "(apply + '(1 . 2))", "(map + '(1 . 2))", "(eval '(+ 1 . 2))", "(list-ref '(1 . 2) 0)"} {
+		mustError(t, code, "list")
+	}
+}
+
+func TestEvalPairCycles(t *testing.T) {
+	const cycle = "(define xs (list 1 2 3)) (set-cdr! (cddr xs) (cdr xs)) "
+	mustEval(t, cycle+"(list? xs)", "'false")
+	mustEval(t, cycle+"(cadddr xs)", "2")
+	for _, expr := range []string{"xs", "(length xs)", "(eval xs)"} {
+		mustError(t, cycle+expr, "cyclic")
+	}
+	mustError(t, "(define xs (list 1)) (set-car! xs xs) (eval xs)", "cyclic")
+	mustError(t, "(define v (vector 0)) (vector-set! v 0 (cons v 2)) v", "cyclic")
+}
+
+func TestParseInvalidDots(t *testing.T) {
+	for _, code := range []string{".", "'(. 1)", "'(1 .)", "'(1 .", "'(1 . 2 3)", "'(1 . . 2)", "#(1 . 2)", "'(1 .2)"} {
+		l := Lexer{input: code}
+		p := Parser{tokens: l.GetToken()}
+		if _, err := p.ParseSequence(); err == nil {
+			t.Errorf("accepted invalid dot in %q", code)
+		}
+	}
+}
+
+func TestEvalPairSyntax(t *testing.T) {
+	mustEval(t, "(define (sum . args) (apply + args)) (sum 1 2 3)", "6")
+	mustEval(t, "((lambda xs (length xs)) (/ 1 0))", "1")
+	mustEval(t, "((lambda (x . xs) (car xs)) 0 42 (/ 1 0))", "42")
+	mustEval(t, "(defmacro call (f . args) (cons f args)) (call + 20 22)", "42")
+	mustEval(t, "(define code '(+ 1 2)) (set-car! (cdr code) 40) (eval code)", "42")
+	mustEval(t, "`(1 ,@'(2 3) . ,(+ 2 2))", "(1 2 3 . 4)")
+	mustEval(t, "`#(1 ,(+ 1 1) ,@'(3 4))", "#(1 2 3 4)")
+	mustError(t, "`(1 . ,@'(2))", "splicing")
+	mustError(t, "(lambda (a . 1) a)", "symbol")
 }

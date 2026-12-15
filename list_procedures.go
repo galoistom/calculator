@@ -28,11 +28,10 @@ func evalListCall(name string, args []Expr, env *Environment) (Expr, error) {
 			}
 			lists[i] = v.elements
 		} else {
-			l, ok := value.(List)
-			if !ok {
-				return nil, fmt.Errorf("%s expects a list at argument %d", name, i+2)
+			lists[i], err = unpack(value)
+			if err != nil {
+				return nil, fmt.Errorf("%s expects a list at argument %d: %w", name, i+2, err)
 			}
-			lists[i] = l.args
 		}
 		if i > 0 && len(lists[i]) != len(lists[0]) {
 			return nil, fmt.Errorf("%s expects sequences of equal length", name)
@@ -65,7 +64,7 @@ func evalListCall(name string, args []Expr, env *Environment) (Expr, error) {
 	if vector {
 		return &Vector{results}, nil
 	}
-	return List{results}, nil
+	return makeList(results...), nil
 }
 
 func evalFilter(args []Expr, env *Environment) (Expr, error) {
@@ -80,11 +79,11 @@ func evalFilter(args []Expr, env *Environment) (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	list, ok := xs.(List)
-	if !ok {
+	l, err := unpack(xs)
+	if err != nil {
 		return nil, errors.New("filter expects a list")
 	}
-	l := list.args
+
 	res := []Expr{}
 	for _, k := range l {
 		r, err := applyValues(proc, []Expr{k}, env)
@@ -103,7 +102,7 @@ func evalFilter(args []Expr, env *Environment) (Expr, error) {
 			res = append(res, k)
 		}
 	}
-	return List{res}, nil
+	return makeList(res...), nil
 }
 
 func evalFold(args []Expr, env *Environment) (Expr, error) {
@@ -122,11 +121,11 @@ func evalFold(args []Expr, env *Environment) (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	list, ok := plist.(List)
-	if !ok {
+	list, err := unpack(plist)
+	if err != nil {
 		return nil, fmt.Errorf("fold expects a list as its third argument, got %T", plist)
 	}
-	for _, k := range list.args {
+	for _, k := range list {
 		init, err = applyValues(proc, []Expr{init, k}, env)
 		if err != nil {
 			return nil, err

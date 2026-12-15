@@ -42,13 +42,7 @@ func (p *valuePrinter) write(v Expr) error {
 	// Track the current path only. Sibling expressions can share a list.
 	var key any
 	switch x := v.(type) {
-	case List:
-		if len(x.args) == 0 {
-			b.WriteString("(listof)")
-			return nil
-		}
-		key = &x.args[0]
-	case *Hash, *Vector:
+	case *Pair, *Hash, *Vector:
 		key = x
 	default:
 		b.WriteString(Print(v))
@@ -61,11 +55,27 @@ func (p *valuePrinter) write(v Expr) error {
 	defer delete(p.active, key)
 
 	switch x := v.(type) {
-	case List:
-		b.WriteString("(listof")
-		for _, item := range x.args {
-			b.WriteByte(' ')
+	case *Pair:
+		items, end, err := spine(x)
+		if err != nil {
+			return err
+		}
+		b.WriteByte('(')
+		if end == (Nil{}) {
+			b.WriteString("listof")
+		}
+		values := snapshot(x, items)
+		for i, item := range values {
+			if i > 0 || end == (Nil{}) {
+				b.WriteByte(' ')
+			}
 			if err := p.write(item); err != nil {
+				return err
+			}
+		}
+		if end != (Nil{}) {
+			b.WriteString(" . ")
+			if err := p.write(end); err != nil {
 				return err
 			}
 		}

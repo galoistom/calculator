@@ -85,7 +85,7 @@ func applyExpressions(proc Expr, args []Expr, env *Environment) evalStep {
 		if err != nil {
 			return finish(nil, fmt.Errorf("expanding %s: %w", p.name, err))
 		}
-		return tailEval(expansion, env)
+		return evalGenerated(expansion, env)
 	}
 	return finish(nil, fmt.Errorf("invalid procedure: %s", Print(proc)))
 }
@@ -145,11 +145,11 @@ func evalFuncApply(args []Expr, env *Environment) evalStep {
 	if err != nil {
 		return finish(nil, err)
 	}
-	lst, ok := argList.(List)
-	if !ok {
+	lst, err := unpack(argList)
+	if err != nil {
 		return finish(nil, fmt.Errorf("apply expects a list as its last argument, got %T", argList))
 	}
-	return applyMixed(proc, args[1:len(args)-1], lst.args, env)
+	return applyMixed(proc, args[1:len(args)-1], lst, env)
 }
 
 func evalCodeValue(args []Expr, env *Environment) evalStep {
@@ -160,5 +160,30 @@ func evalCodeValue(args []Expr, env *Environment) evalStep {
 	if err != nil {
 		return finish(nil, err)
 	}
+	return evalGenerated(code, env)
+}
+
+// Mutable pairs can form cycles through the operator or nested operands.
+// Check generated syntax once at entry, allowing shared subexpressions.
+func evalGenerated(code Expr, env *Environment) evalStep {
+	if cyclicCode(code, make(map[*Pair]bool)) {
+		return finish(nil, fmt.Errorf("cannot evaluate cyclic code"))
+	}
 	return tailEval(code, env)
+}
+
+func cyclicCode(code Expr, active map[*Pair]bool) bool {
+	p, ok := code.(*Pair)
+	if !ok {
+		return false
+	}
+	if visiting, seen := active[p]; seen {
+		return visiting
+	}
+	active[p] = true
+	if cyclicCode(p.car, active) || cyclicCode(p.cdr, active) {
+		return true
+	}
+	active[p] = false
+	return false
 }

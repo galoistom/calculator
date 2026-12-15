@@ -77,13 +77,6 @@ func (s Symbol) Print() string {
 	return fmt.Sprintf("'%s", s.content)
 }
 
-type List struct {
-	args []Expr
-}
-
-func (List) exprNode()       {}
-func (l List) Print() string { return diagnosticValue(l) }
-
 type Action struct {
 	name string
 	f    func([]Expr) (Expr, error)
@@ -174,6 +167,7 @@ const (
 	INVALID TokenType = iota
 	LPAREN
 	VECTOR
+	DOT
 	RPAREN
 	NUMBER
 	IDENT

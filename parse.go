@@ -124,6 +124,12 @@ func (l *Lexer) nextToken() Token {
 	}
 	ch := l.input[l.position]
 	switch ch {
+	case '.':
+		l.position++
+		if l.position < len(l.input) && isSymbol(l.input[l.position]) {
+			return Token{Type: INVALID, Value: "expected delimiter after dot"}
+		}
+		return Token{Type: DOT, Value: "."}
 	case '#':
 		if l.position+1 < len(l.input) && l.input[l.position+1] == '(' {
 			l.position += 2
@@ -204,17 +210,32 @@ func (p *Parser) Parse() (Expr, error) {
 			return nil, err
 		}
 		names := [...]string{QUOTE: "quote", QUASIQUOTE: "quasiquote", UNQUOTE: "unquote", SPLICE: "unquote-splicing"}
-		return List{args: []Expr{Symbol{content: names[x.Type]}, content}}, nil
+		return makeList(Symbol{names[x.Type]}, content), nil
 	case STRING:
 		p.position++
 		return String{content: x.Value}, nil
 	case VECTOR, LPAREN:
 		p.position++
-		res := List{args: []Expr{}}
+		var res []Expr
 		for {
 			y := p.tokens[p.position]
 			if y.Type == RPAREN {
 				break
+			}
+			if y.Type == DOT {
+				if x.Type == VECTOR || len(res) == 0 {
+					return nil, fmt.Errorf("unexpected dot")
+				}
+				p.position++
+				tail, err := p.Parse()
+				if err != nil {
+					return nil, err
+				}
+				if tail == nil || p.position >= len(p.tokens) || p.tokens[p.position].Type != RPAREN {
+					return nil, fmt.Errorf("expected exactly one expression after dot")
+				}
+				p.position++
+				return prepend(res, tail), nil
 			}
 			if y.Type == EOF {
 				return nil, fmt.Errorf("unbalanced parentheses: ( is not closed")
@@ -223,13 +244,13 @@ func (p *Parser) Parse() (Expr, error) {
 			if err != nil {
 				return nil, err
 			}
-			res.args = append(res.args, t)
+			res = append(res, t)
 		}
 		p.position++
 		if x.Type == VECTOR {
-			return &Vector{res.args}, nil
+			return &Vector{res}, nil
 		}
-		return res, nil
+		return makeList(res...), nil
 	case EOF:
 		p.position++
 		return nil, nil
