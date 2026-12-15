@@ -28,6 +28,7 @@ type stringNumber struct {
 type Number struct {
 	value Value
 }
+
 func (Number) exprNode() {}
 func (n Number) Print() string {
 	return Reduce(n.value).Print()
@@ -55,6 +56,9 @@ func (x stringNumber) getValue() (Number, error) {
 		if err != nil {
 			return Number{}, err
 		}
+		if q == 0 {
+			return Number{}, errors.New("division by zero")
+		}
 		return Number{Reduce(Rational{p: int(p), q: int(q)})}, nil
 	}
 	i, err := strconv.Atoi(num)
@@ -67,6 +71,7 @@ func (x stringNumber) getValue() (Number, error) {
 type Symbol struct {
 	content string
 }
+
 func (Symbol) exprNode() {}
 func (s Symbol) Print() string {
 	return fmt.Sprintf("'%s", s.content)
@@ -75,12 +80,13 @@ func (s Symbol) Print() string {
 type List struct {
 	args []Expr
 }
+
 func (List) exprNode() {}
 func (l List) Print() string {
 	var b strings.Builder
 	b.WriteString("(listof")
 	for _, i := range l.args {
-		fmt.Fprintf(&b, " %s", i.Print())
+		fmt.Fprintf(&b, " %s", Print(i))
 	}
 	b.WriteString(")")
 	return b.String()
@@ -90,6 +96,7 @@ type Action struct {
 	name string
 	f    func([]Expr) (Expr, error)
 }
+
 func (Action) exprNode() {}
 func (f Action) Print() string {
 	return f.name
@@ -100,6 +107,7 @@ type Procedure struct {
 	parameters []Expr
 	env        *Environment
 }
+
 func (Procedure) exprNode() {}
 func (Procedure) Print() string {
 	return "(Procedure)"
@@ -108,12 +116,13 @@ func (Procedure) Print() string {
 type Hash struct {
 	hash map[string]Expr
 }
+
 func (Hash) exprNode() {}
 func (h Hash) Print() string {
 	var b strings.Builder
 	b.WriteString("(hash:")
 	for i, j := range h.hash {
-		fmt.Fprintf(&b, " (%s: %s)", i, j.Print())
+		fmt.Fprintf(&b, " (%s: %s)", i, Print(j))
 	}
 	b.WriteString(")")
 	return b.String()
@@ -133,9 +142,10 @@ type Thunk struct {
 	exp   Expr
 	env   *Environment
 }
+
 func (Thunk) exprNode() {}
 func (t Thunk) Print() string {
-	return fmt.Sprintf("(thunk: %v (%s))", t.thunk, t.exp.Print())
+	return fmt.Sprintf("(thunk: %v (%s))", t.thunk, Print(t.exp))
 }
 
 type Macro struct {
@@ -144,6 +154,7 @@ type Macro struct {
 	body   []Expr
 	defEnv *Environment
 }
+
 func (Macro) exprNode() {}
 func (m Macro) Print() string {
 	return fmt.Sprintf("(Macro %s)", m.name)
@@ -152,6 +163,7 @@ func (m Macro) Print() string {
 type String struct {
 	content string
 }
+
 func (String) exprNode() {}
 func (s String) Print() string {
 	return fmt.Sprintf("%s", s.content)
@@ -160,6 +172,7 @@ func (s String) Print() string {
 type splice struct {
 	args []Expr
 }
+
 func (splice) exprNode() {}
 func (splice) Print() string {
 	return "(splice)"
@@ -169,6 +182,7 @@ type frame map[string]Expr
 type Environment struct {
 	env []frame
 }
+
 func (env Environment) extend_environment(vars []Expr, vals []Expr) (Environment, error) {
 	if len(vars) == len(vals) {
 		res, err := make_frame(vars, vals)
@@ -182,13 +196,12 @@ func (env Environment) extend_environment(vars []Expr, vals []Expr) (Environment
 		fmt.Errorf("extend_environment: number of variables (%d) does not match number of values (%d)", len(vars), len(vals))
 }
 
-
-
 // Lexer and Parser types
 type TokenType int
 
 const (
-	LPAREN TokenType = iota
+	INVALID TokenType = iota
+	LPAREN
 	RPAREN
 	NUMBER
 	IDENT
@@ -284,7 +297,7 @@ func (a Rational) simp() Rational {
 	for n != 0 {
 		m, n = n, m%n
 	}
-	if a.q < 0 {
+	if (a.q < 0) != (m < 0) {
 		m = -m
 	}
 	return Rational{
@@ -607,7 +620,7 @@ func Int(a Value) (Integer, error) {
 	case Real:
 		return x.Int(), nil
 	default:
-		panic(fmt.Sprintf("unsupported type: %T", a))
+		return 0, errors.New("int expects a real number")
 	}
 }
 

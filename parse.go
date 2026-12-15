@@ -66,7 +66,7 @@ func isDigit(ch byte) bool {
 func (l *Lexer) skipWhitespace() {
 	for l.position < len(l.input) {
 		switch l.input[l.position] {
-		case ' ', '\n', '\t':
+		case ' ', '\n', '\t', '\r':
 			l.position++
 		case ';':
 			for l.position < len(l.input) && l.input[l.position] != '\n' {
@@ -90,7 +90,7 @@ func (l *Lexer) getString() Token {
 		case '\\':
 			l.position++
 			if l.position >= len(l.input) {
-				panic("unterminated string literal")
+				return Token{Type: INVALID, Value: "unterminated string literal"}
 			}
 			switch l.input[l.position] {
 			case 'n':
@@ -114,7 +114,7 @@ func (l *Lexer) getString() Token {
 			l.position++
 		}
 	}
-	panic("unterminated string literal")
+	return Token{Type: INVALID, Value: "unterminated string literal"}
 }
 
 func (l *Lexer) nextToken() Token {
@@ -146,6 +146,12 @@ func (l *Lexer) nextToken() Token {
 		}
 		return Token{Type: UNQUOTE, Value: ","}
 	}
+	if (ch == '-' || ch == '+') && l.position+1 < len(l.input) && isDigit(l.input[l.position+1]) {
+		l.position++
+		num := l.getNumber()
+		num.Value = string(ch) + num.Value
+		return num
+	}
 	if isOperator(ch) {
 		l.position++
 		return Token{Type: IDENT, Value: string(ch)}
@@ -154,13 +160,13 @@ func (l *Lexer) nextToken() Token {
 	} else if isLetter(ch) {
 		return l.getOp()
 	}
-	panic(fmt.Sprintf("unexpected character %q", ch))
+	return Token{Type: INVALID, Value: fmt.Sprintf("unexpected character %q", ch)}
 }
 
 func (l *Lexer) GetToken() []Token {
 	l.position = 0
 	res := []Token{l.nextToken()}
-	for res[len(res)-1].Type != EOF {
+	for res[len(res)-1].Type != EOF && res[len(res)-1].Type != INVALID {
 		res = append(res, l.nextToken())
 	}
 	return res
@@ -171,6 +177,8 @@ func (p *Parser) Parse() (Expr, error) {
 		return nil, fmt.Errorf("no tokens to parse")
 	}
 	switch x := p.tokens[p.position]; x.Type {
+	case INVALID:
+		return nil, fmt.Errorf("lexer: %s", x.Value)
 	case NUMBER:
 		p.position++
 		res, err := stringNumber{Value: x.Value}.getValue()
@@ -181,34 +189,17 @@ func (p *Parser) Parse() (Expr, error) {
 	case IDENT:
 		p.position++
 		return Symbol{content: x.Value}, nil
-	case QUOTE:
+	case QUOTE, QUASIQUOTE, UNQUOTE, SPLICE:
 		p.position++
+		if p.position >= len(p.tokens) || p.tokens[p.position].Type == EOF {
+			return nil, fmt.Errorf("expected expression after %s", x.Value)
+		}
 		content, err := p.Parse()
 		if err != nil {
 			return nil, err
 		}
-		return List{args: []Expr{Symbol{content: "quote"}, content}}, nil
-	case QUASIQUOTE:
-		p.position++
-		content, err := p.Parse()
-		if err != nil {
-			return nil, err
-		}
-		return List{args: []Expr{Symbol{content: "quasiquote"}, content}}, nil
-	case UNQUOTE:
-		p.position++
-		content, err := p.Parse()
-		if err != nil {
-			return nil, err
-		}
-		return List{args: []Expr{Symbol{content: "unquote"}, content}}, nil
-	case SPLICE:
-		p.position++
-		content, err := p.Parse()
-		if err != nil {
-			return nil, err
-		}
-		return List{args: []Expr{Symbol{content: "unquote-splicing"}, content}}, nil
+		names := [...]string{QUOTE: "quote", QUASIQUOTE: "quasiquote", UNQUOTE: "unquote", SPLICE: "unquote-splicing"}
+		return List{args: []Expr{Symbol{content: names[x.Type]}, content}}, nil
 	case STRING:
 		p.position++
 		return String{content: x.Value}, nil

@@ -112,17 +112,6 @@ func TestParseStringInList(t *testing.T) {
 	}
 }
 
-func TestParseUnterminatedString(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Errorf("Parse(%q) expected a panic for unterminated string", `"abc`)
-		}
-	}()
-	l := Lexer{input: `"abc`}
-	p := Parser{tokens: l.GetToken(), position: 0}
-	_, _ = p.Parse()
-}
-
 func TestParseList(t *testing.T) {
 	got := parseExpr(t, "(+ 1 2)")
 	lst, ok := got.(List)
@@ -181,6 +170,12 @@ func TestParseErrors(t *testing.T) {
 		in, want string
 	}{
 		{"( + 1", "( is not closed"},
+		{`"abc`, "unterminated string"},
+		{`"abc\`, "unterminated string"},
+		{"#t", "unexpected character"},
+		{"(list '", "expected expression"},
+		{"1/0", "division by zero"},
+		{"0/0", "division by zero"},
 		{")", "unexpected token"},
 	}
 	for _, c := range cases {
@@ -524,5 +519,90 @@ func TestLazyMemoization(t *testing.T) {
 	}
 	if count != 0 {
 		t.Errorf("count = %d, want 0 (unused argument must not be forced)", count)
+	}
+}
+
+func TestEvalRegressions(t *testing.T) {
+	tests := []struct{ name, code, want string }{
+		{"negative integer", "(+ 1 -42)", "-41"},
+		{"negative fraction", "-2/6", "-1/3"},
+		{"negative exponent", "(pow 2 -3)", "1/8"},
+		{"negative denominator", "(/ 1 -2)", "-1/2"},
+		{"negative decimal", "(- -2.5 -1)", "-1.5"},
+		{"additive identity", "(+)", "0"},
+		{"negate true", "(not true)", "'false"},
+		{"negate false", "(not false)", "'true"},
+		{"lazy if", "((lambda (x) (if x 1 2)) true)", "1"},
+		{"lazy and", "(let ((x false)) (and x (/ 1 0)))", "'false"},
+		{"lazy or", "(let ((x true)) (or x (/ 1 0)))", "'true"},
+		{"cond recipient", "(define value 2) (cond (3 => (lambda (x) (+ x value))) (else 0))", "5"},
+		{"cond once", "(define n 0) (cond ((begin (set! n (+ n 1)) n) => (lambda (x) (+ n x))))", "2"},
+		{"cond fallback", "(cond (false => unknown) (else 9))", "9"},
+		{"eval quoted code", "(eval '(+ 1 2))", "3"},
+		{"eval local scope", "(let ((x 3)) (eval (list '+ 'x 4)))", "7"},
+		{"eval lazy code", "((lambda (e) (eval e)) '(+ 2 3))", "5"},
+		{"map lists", "(map + '(1 2) '(3 4))", "(listof 4 6)"},
+		{"map quoted data", "(map list '(a b) '(1 2))", "(listof (listof 'a 1) (listof 'b 2))"},
+		{"empty lists", "(eq? '() '())", "'true"},
+		{"same list", "(define xs (list 1)) (eq? xs xs)", "'true"},
+		{"different lists", "(eq? (list 1) (list 1))", "'false"},
+		{"tail at end", "(list-tail '(1 2) 2)", "(listof)"},
+		{"let star", "(let* ((x 2) (y (+ x 1))) (* x y))", "6"},
+		{"empty quasiquote", "`()", "(listof)"},
+		{"macro empty parameters", "(defmacro m (x) `((lambda () ,x))) (m 42)", "42"},
+		{"lazy macro helper", "(define (id x) x) (defmacro m (x) (id x)) (m (+ 1 2))", "3"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mustEval(t, tt.code, tt.want)
+		})
+	}
+}
+
+func TestEvalInvalidInputs(t *testing.T) {
+	tests := []struct{ name, code, want string }{
+		{"macro expansion", "(defmacro bad () (/ 1 0)) (bad) 42", "division by zero"},
+		{"missing macro name", "(defmacro)", "defmacro"},
+		{"invalid name", "(defmacro 1 () 2)", "defmacro"},
+		{"invalid parameters", "(defmacro m x x)", "defmacro"},
+		{"non-symbol parameter", "(defmacro m (1) 2)", "defmacro"},
+		{"missing rest name", "(defmacro m (&rest) 2)", "&rest"},
+		{"missing body", "(defmacro m (x))", "defmacro"},
+		{"empty application", "()", "empty"},
+		{"invalid quote", "(quote)", "quote"},
+		{"invalid quasiquote", "(quasiquote)", "quasiquote"},
+		{"invalid unquote", "`(a (unquote 1 2))", "unquote"},
+		{"missing definition", "(define x)", "define"},
+		{"missing lambda", "(lambda)", "lambda"},
+		{"bad let", "(let* (x) x)", "let*"},
+		{"empty clause", "(cond ())", "cond"},
+		{"early else", "(cond (true 1) (else 2) (true 3))", "else"},
+		{"invalid recipient", "(cond (1 =>))", "cond"},
+		{"missing eval", "(eval)", "eval"},
+		{"extra eval", "(eval 1 2)", "eval"},
+		{"no list", "(map +)", "map"},
+		{"non-list", "(map + 1)", "list"},
+		{"unequal lists", "(map + '(1 2) '(3))", "length"},
+		{"unequal for-each", "(for-each + '(1 2) '(3))", "length"},
+		{"filter input", "(filter not 1)", "list"},
+		{"empty car", "(car '())", "empty"},
+		{"empty cdr", "(cdr '())", "empty"},
+		{"negative index", "(list-ref '(1) -1)", "index"},
+		{"past end", "(list-set! '(1) 1 2)", "index"},
+		{"tail past end", "(list-tail '(1) 2)", "index"},
+		{"fractional index", "(list-ref '(1) 1/2)", "index"},
+		{"length arity", "(length)", "length"},
+		{"bad hash", "(hash-ref 1 2)", "hash"},
+		{"bad filename", "(load 42)", "filename"},
+		{"complex integer", "(int (c 1 2))", "real"},
+		{"complex sine", "(sin (c 1 2))", "complex"},
+		{"zero to negative power", "(pow 0 -1)", "zero"},
+		{"mod zero", "(mod 1 0)", "zero"},
+		{"multiply type", "(* 2 'a)", "number"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mustError(t, tt.code, tt.want)
+		})
 	}
 }
