@@ -131,3 +131,14 @@ func evalFuncApply(args []Expr, env *Environment) (Expr, error) {
 	}
 	return applyMixed(proc, args[1:len(args)-1], lst.args, env)
 }
+
+func evalCodeValue(args []Expr, env *Environment) (Expr, error) {
+	if len(args) != 1 {
+		return nil, fmt.Errorf("eval expects one argument")
+	}
+	code, err := actualValue(args[0], env)
+	if err != nil {
+		return nil, err
+	}
+	return Eval(code, env)
+}

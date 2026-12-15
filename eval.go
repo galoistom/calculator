@@ -13,7 +13,6 @@ var keywords = map[string]bool{
 	"quote": true, "quasiquote": true, "unquote": true, "unquote-splicing": true,
 	"set!": true, "define": true, "let": true, "letrec": true, "if": true, "and": true, "or": true,
 	"lambda": true, "begin": true, "defmacro": true, "cond": true,
-	"eval": true, "apply": true,
 }
 
 func isKeyword(name Symbol) bool {
@@ -734,6 +733,8 @@ func InitEnvironment() (*Environment, error) {
 	}
 	env.Define("filter", contextualAction{"filter", evalFilter})
 	env.Define("fold", contextualAction{"fold", evalFold})
+	env.Define("apply", contextualAction{"apply", evalFuncApply})
+	env.Define("eval", contextualAction{"eval", evalCodeValue})
 	return env, nil
 }
 
@@ -1476,17 +1477,6 @@ func Eval(exp Expr, env *Environment) (Expr, error) {
 				return evalDefMacro(x.args[1:], env)
 			case "cond":
 				return evalCond(x.args[1:], env)
-			case "eval":
-				if len(x.args) != 2 {
-					return nil, errors.New("eval expects one argument")
-				}
-				code, err := actualValue(x.args[1], env)
-				if err != nil {
-					return nil, err
-				}
-				return Eval(code, env)
-			case "apply":
-				return evalFuncApply(x.args[1:], env)
 			default:
 				return evalApply(x.args, env)
 			}

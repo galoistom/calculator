@@ -280,7 +280,7 @@ func TestEvalKeywordShadowing(t *testing.T) {
 	mustEval(t, "(define (map f l) (list (quote custom) f)) (map car (list 1 2))", "(listof 'custom car)")
 	mustEval(t, "(define (eval x y) (quote custom)) (eval (quote a) (quote b))", "'custom")
 	mustEval(t, "(define x 5) (let ((a 1)) (+ a x))", "6")
-	mustEval(t, "(define x apply) x", "'apply")
+	mustEval(t, "(define x apply) x", "apply")
 	mustEval(t, "(define x define) x", "'define")
 	mustEval(t, "(define x let) x", "'let")
 }
@@ -768,4 +768,20 @@ func TestEvalFirstClassListProcedures(t *testing.T) {
 	mustEval(t, "(eq? map map)", "'true")
 	mustEval(t, "(symbol? map)", "'false")
 	mustError(t, "(define m map) (m + '(1) '())", "length")
+}
+
+func TestEvalFirstClassApplyAndEval(t *testing.T) {
+	mustEval(t, "(define run apply) (run + '(20 22))", "42")
+	mustEval(t, "(define run apply) (run (lambda (a b) b) (/ 1 0) '(42))", "42")
+	mustError(t, "(define run apply) (run + (/ 1 0) '(42))", "division by zero")
+	mustEval(t, "(apply apply (list + '(1 2 3)))", "6")
+	mustEval(t, "(map apply (list + *) '((2 3) (4 5)))", "(listof 5 20)")
+	mustEval(t, "(define run eval) (let ((x 41)) (run '(+ x 1)))", "42")
+	mustEval(t, "(let ((x 41)) (apply eval '((+ x 1))))", "42")
+	mustEval(t, "(let ((x 41)) (map eval '(x (+ x 1))))", "(listof 41 42)")
+	mustEval(t, "((lambda (run x) (run '(+ x 2))) eval 40)", "42")
+	mustEval(t, "(let ((x 41)) (define run eval) (let ((eval +)) (run 'x)))", "41")
+	mustEval(t, "(list (symbol? apply) (symbol? 'apply) (eq? eval apply))", "(listof 'false 'true 'false)")
+	mustError(t, "(define run eval) (run 1 2)", "eval expects one argument")
+	mustError(t, "(define run apply) (run + 1)", "expects a list")
 }
