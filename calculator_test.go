@@ -753,3 +753,19 @@ func TestEvalArgumentKinds(t *testing.T) {
 	mustEval(t, "(define n 0) (apply list '( (set! n 1) )) n", "0")
 	mustEval(t, "(defmacro literal (v) (list 'quote v)) (literal (/ 1 0))", "(listof '/ 1 0)")
 }
+
+func TestEvalFirstClassListProcedures(t *testing.T) {
+	mustEval(t, "(define transform map) (transform abs '(-1 -2 -3))", "(listof 1 2 3)")
+	mustEval(t, "((lambda (f) (f abs '(-1 -2))) map)", "(listof 1 2)")
+	mustEval(t, "((if false map filter) number? '(x 2 3))", "(listof 2 3)")
+	mustEval(t, "((car (list fold)) + 0 '(1 2 3))", "6")
+	mustEval(t, "(apply map (list + '(1 2) '(3 4)))", "(listof 4 6)")
+	mustEval(t, "(apply filter (list symbol? '(a 2 b)))", "(listof 'a 'b)")
+	mustEval(t, "(apply fold (list + 10 '(1 2)))", "13")
+	mustEval(t, "(define n 0) (define visit for-each) (visit (lambda (v) (set! n (+ n v))) '(1 2)) n", "3")
+	mustEval(t, "(define m map) (let ((map +)) (m map '(1 2) '(3 4)))", "(listof 4 6)")
+	mustEval(t, "(map map (list abs car) (list '(-1 -2) '((a) (b))))", "(listof (listof 1 2) (listof 'a 'b))")
+	mustEval(t, "(eq? map map)", "'true")
+	mustEval(t, "(symbol? map)", "'false")
+	mustError(t, "(define m map) (m + '(1) '())", "length")
+}

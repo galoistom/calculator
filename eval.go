@@ -13,7 +13,7 @@ var keywords = map[string]bool{
 	"quote": true, "quasiquote": true, "unquote": true, "unquote-splicing": true,
 	"set!": true, "define": true, "let": true, "letrec": true, "if": true, "and": true, "or": true,
 	"lambda": true, "begin": true, "defmacro": true, "cond": true,
-	"map": true, "for-each": true, "filter": true, "fold": true, "eval": true, "apply": true,
+	"eval": true, "apply": true,
 }
 
 func isKeyword(name Symbol) bool {
@@ -727,6 +727,13 @@ func InitEnvironment() (*Environment, error) {
 	for name, action := range primitiveAction {
 		env.Define(name, action)
 	}
+	for _, name := range []string{"map", "for-each"} {
+		env.Define(name, contextualAction{name, func(args []Expr, env *Environment) (Expr, error) {
+			return evalListCall(name, args, env)
+		}})
+	}
+	env.Define("filter", contextualAction{"filter", evalFilter})
+	env.Define("fold", contextualAction{"fold", evalFold})
 	return env, nil
 }
 
@@ -736,6 +743,9 @@ func sameObject(a, b Expr) bool {
 		// Non-empty lists are identical when they share the same cells.
 		y, ok := b.(List)
 		return ok && len(x.args) == len(y.args) && (len(x.args) == 0 || &x.args[0] == &y.args[0])
+	case contextualAction:
+		y, ok := b.(contextualAction)
+		return ok && x.name == y.name
 	case Action:
 		y, ok := b.(Action)
 		return ok && x.name == y.name
@@ -1464,12 +1474,6 @@ func Eval(exp Expr, env *Environment) (Expr, error) {
 				return EvalSequence(x.args[1:], env)
 			case "defmacro":
 				return evalDefMacro(x.args[1:], env)
-			case "map", "for-each":
-				return evalListCall(y.content, x.args[1:], env)
-			case "filter":
-				return evalFilter(x.args[1:], env)
-			case "fold":
-				return evalFold(x.args[1:], env)
 			case "cond":
 				return evalCond(x.args[1:], env)
 			case "eval":

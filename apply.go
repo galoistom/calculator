@@ -2,6 +2,16 @@ package main
 
 import "fmt"
 
+// contextualAction is a built-in that needs the caller's scope and controls
+// when its arguments are evaluated. It is a value just like a strict Action.
+type contextualAction struct {
+	name string
+	call func([]Expr, *Environment) (Expr, error)
+}
+
+func (contextualAction) exprNode()       {}
+func (a contextualAction) Print() string { return a.name }
+
 // applyValues protects data such as symbols and lists from being evaluated as code.
 func applyValues(proc Expr, values []Expr, env *Environment) (Expr, error) {
 	return applyMixed(proc, nil, values, env)
@@ -19,6 +29,8 @@ func applyMixed(proc Expr, prefix, values []Expr, env *Environment) (Expr, error
 // applyExpressions lets the callee choose whether to force, delay or expand arguments.
 func applyExpressions(proc Expr, args []Expr, env *Environment) (Expr, error) {
 	switch p := proc.(type) {
+	case contextualAction:
+		return p.call(args, env)
 	case Action:
 		a, err := listOfArgValues(args, env)
 		if err != nil {
