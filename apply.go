@@ -53,11 +53,8 @@ func applyExpressions(proc Expr, args []Expr, env *Environment) evalStep {
 	case contextualAction:
 		return p.call(args, env)
 	case Action:
-		a, err := listOfArgValues(args, env)
-		if err != nil {
-			return finish(nil, err)
-		}
-		return finish(p.f(a))
+		return arguments(p.name, args, env, func(a []Expr) evalStep { return finish(p.f(a)) })
+
 	case Procedure:
 		a := listOfDelayedArgs(args, env)
 		vars, vals, err := bindParameters(p.parameters, a)
@@ -75,11 +72,22 @@ func applyExpressions(proc Expr, args []Expr, env *Environment) evalStep {
 }
 
 func evalApply(exps []Expr, env *Environment) evalStep {
-	procedure, err := actualValue(exps[0], env)
-	if err != nil {
-		return finish(nil, err)
+	return await("operator", tailEval(exps[0], env), func(proc Expr) evalStep { return tailCall(proc, exps[1:], env) })
+}
+
+func arguments(name string, args []Expr, env *Environment, next func([]Expr) evalStep) evalStep {
+	values := make([]Expr, 0, len(args))
+	var advance func() evalStep
+	advance = func() evalStep {
+		if len(values) == len(args) {
+			return next(values)
+		}
+		return await(name, tailEval(args[len(values)], env), func(v Expr) evalStep {
+			values = append(values, v)
+			return advance()
+		})
 	}
-	return tailCall(procedure, exps[1:], env)
+	return advance()
 }
 
 func delayIt(exps Expr, env *Environment) *Thunk {
@@ -121,41 +129,31 @@ func evalFuncApply(args []Expr, env *Environment) evalStep {
 	if len(args) < 2 {
 		return finish(nil, fmt.Errorf("wrong number of arguments of apply, need at least 2, get %d", len(args)))
 	}
-	proc, err := actualValue(args[0], env)
-	if err != nil {
-		return finish(nil, err)
-	}
-	argList, err := actualValue(args[len(args)-1], env)
-	if err != nil {
-		return finish(nil, err)
-	}
-	lst, err := unpack(argList)
-	if err != nil {
-		return finish(nil, fmt.Errorf("apply expects a list as its last argument, got %T", argList))
-	}
-	return applyMixed(proc, args[1:len(args)-1], lst, env)
+	return await("apply", tailEval(args[0], env), func(proc Expr) evalStep {
+		return await("apply list", tailEval(args[len(args)-1], env), func(argList Expr) evalStep {
+			lst, err := unpack(argList)
+			if err != nil {
+				return finish(nil, fmt.Errorf("apply expects a list as its last argument, got %T", argList))
+			}
+			return applyMixed(proc, args[1:len(args)-1], lst, env)
+		})
+	})
 }
 
 func evalCodeValue(args []Expr, env *Environment) evalStep {
 	if len(args) < 1 || len(args) > 2 {
 		return finish(nil, fmt.Errorf("eval expects one argument and an optional environment"))
 	}
-	code, err := actualValue(args[0], env)
-	if err != nil {
-		return finish(nil, err)
-	}
-	if len(args) == 2 {
-		target, err := actualValue(args[1], env)
-		if err != nil {
-			return finish(nil, err)
+	return arguments("eval", args, env, func(values []Expr) evalStep {
+		if len(values) == 2 {
+			scope, ok := values[1].(*Environment)
+			if !ok {
+				return finish(nil, fmt.Errorf("eval expects an environment as its second argument"))
+			}
+			env = scope
 		}
-		scope, ok := target.(*Environment)
-		if !ok {
-			return finish(nil, fmt.Errorf("eval expects an environment as its second argument"))
-		}
-		env = scope
-	}
-	return evalGenerated(code, env)
+		return evalGenerated(values[0], env)
+	})
 }
 
 // Mutable pairs can form cycles through the operator or nested operands.

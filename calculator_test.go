@@ -2,8 +2,11 @@ package main
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -1401,4 +1404,97 @@ func TestEvalPortScope(t *testing.T) {
 	mustEval(t, "(with-output-to-file "+path+" (lambda () (display 42))) (call-with-input-file "+path+" (lambda (p) (identity (read p))))", "42")
 	path = fmt.Sprintf("%q", t.TempDir()+"/escaped")
 	mustError(t, "(with-output-to-file "+path+" (lambda () (display 42))) (define p (call-with-input-file "+path+" identity)) (read p)", "closed")
+}
+
+func TestMachineResume(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewMachine(parseExpr(t, "(begin (define n 0) (+ (begin (set! n (+ n 1)) n) (* 2 3)))"), env)
+	if m.RunSteps(0) || m.Done() {
+		t.Fatal("empty budget completed evaluation")
+	}
+	paused := false
+	for !m.Step() {
+		if slices.Contains(m.Stack(), "*") {
+			paused = true
+			break
+		}
+	}
+	if !paused || m.Depth() < 2 {
+		t.Fatal("missing pending arithmetic frames")
+	}
+	for !m.RunSteps(3) {
+	}
+	for range 2 {
+		result, err := m.Run()
+		if err != nil || Print(result) != "7" || m.Depth() != 0 {
+			t.Fatalf("result %v depth %d error %v", result, m.Depth(), err)
+		}
+	}
+	n, _ := env.Lookup("n")
+	if Print(n) != "1" {
+		t.Fatal("repeated side effect")
+	}
+}
+
+func TestMachineCancel(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Eval(parseExpr(t, "(define p (delay (if stop 42 (let loop () (loop)))))"), env); err != nil {
+		t.Fatal(err)
+	}
+	env.Define("stop", Boolean(false))
+	m := NewMachine(parseExpr(t, "(force p)"), env)
+	if m.RunSteps(10000) || m.Depth() > 12 {
+		t.Fatalf("unexpected state: %v", m.Stack())
+	}
+	m.Cancel()
+	if _, err := m.Run(); !errors.Is(err, context.Canceled) || m.Depth() != 0 {
+		t.Fatalf("cancel: %v", err)
+	}
+	env.Define("stop", Boolean(true))
+	v, err := actualValue(parseExpr(t, "(force p)"), env)
+	if err != nil || Print(v) != "42" {
+		t.Fatalf("retry: %v %v", v, err)
+	}
+}
+
+func TestMachineStack(t *testing.T) {
+	for _, tc := range []struct{ name, code string }{
+		{"non-tail", "(let loop ((n %d)) (if (= n 0) (probe) (+ 1 (loop (- n 1)))))"},
+		{"lazy accumulator", "(let loop ((n %d) (a (probe))) (if (= n 0) a (loop (- n 1) (+ 1 a))))"},
+		{"promises", "(let loop ((n %d)) (if (= n 0) (probe) (+ 1 (force (delay (loop (- n 1)))))))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			measure := func(n int) int {
+				env, err := InitEnvironment()
+				if err != nil {
+					t.Fatal(err)
+				}
+				var goDepth int
+				m := NewMachine(parseExpr(t, fmt.Sprintf(tc.code, n)), env)
+				env.Define("probe", Action{"probe", func([]Expr) (Expr, error) {
+					goDepth = runtime.Callers(0, make([]uintptr, 4096))
+					if m.Depth() < n {
+						t.Fatalf("only %d machine frames at depth %d", m.Depth(), n)
+					}
+					return integer(0), nil
+				}})
+				v, err := m.Run()
+				if err != nil || !sameObject(v, integer(n)) || goDepth == 0 {
+					t.Fatalf("depth %d: %v %v", n, v, err)
+				}
+				return goDepth
+			}
+			shallow, deep := measure(4), measure(2048)
+			t.Logf("Go frames at 4 and 2048 iterations: %d, %d", shallow, deep)
+			if deep > shallow+8 {
+				t.Fatal("host stack grew")
+			}
+		})
+	}
 }

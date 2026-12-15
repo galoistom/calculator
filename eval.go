@@ -299,24 +299,20 @@ func composedAccessors() []Action {
 	return res
 }
 
-func evalAssignment(exp []Expr, env *Environment) error {
+func evalAssignment(exp []Expr, env *Environment) evalStep {
 	if len(exp) != 2 {
-		return fmt.Errorf("wrong number of arguments of set!, need 2, get %d", len(exp))
+		return finish(nil, fmt.Errorf("wrong number of arguments of set!, need 2, get %d", len(exp)))
 	}
 	target, ok := exp[0].(Symbol)
 	if !ok {
-		return errors.New("set! requires a variable name")
+		return finish(nil, errors.New("set! requires a variable name"))
 	}
-	// Resolve before evaluating the RHS, which may itself introduce a binding.
+	// Resolve before evaluating the RHS, which may introduce a binding.
 	scope, err := env.resolve(target.content)
 	if err != nil {
-		return err
+		return finish(nil, err)
 	}
-	value, err := actualValue(exp[1], env)
-	if err != nil {
-		return err
-	}
-	return scope.Set(target.content, value)
+	return await("set!", tailEval(exp[1], env), func(v Expr) evalStep { return finish(Symbol{"ok"}, scope.Set(target.content, v)) })
 }
 
 func definitionVariable(exp []Expr) (Symbol, error) {
@@ -344,23 +340,22 @@ func definitionValue(exp []Expr) Expr {
 	return exp[1]
 }
 
-func evalDefinition(exp []Expr, env *Environment) error {
+func evalDefinition(exp []Expr, env *Environment) evalStep {
 	if len(exp) < 2 {
-		return errors.New("define: expected a name and a value or body")
+		return finish(nil, errors.New("define: expected a name and a value or body"))
 	}
 	if _, ok := exp[0].(Symbol); ok && len(exp) != 2 {
-		return errors.New("define: expected one value")
+		return finish(nil, errors.New("define: expected one value"))
 	}
-	res, err := definitionVariable(exp)
+	name, err := definitionVariable(exp)
 	if err != nil {
-		return err
+		return finish(nil, err)
 	}
-	val, err := Eval(definitionValue(exp), env)
-	if err != nil {
-		return err
-	}
-	env.Define(res.content, val)
-	return nil
+	// Definitions preserve delayed results until the binding is demanded.
+	return push(tailEval(definitionValue(exp), env), frame{name: "define", resume: func(v Expr) evalStep {
+		env.Define(name.content, v)
+		return returned(Symbol{"ok"})
+	}})
 }
 
 func parseBinding(expr Expr) (Symbol, Expr, error) {
@@ -476,33 +471,27 @@ func evalIf(exp []Expr, env *Environment) evalStep {
 	if len(exp) != 3 {
 		return finish(nil, fmt.Errorf("wrong number of arguments of if, need 3, get %d", len(exp)))
 	}
-	condition, err := actualValue(exp[0], env)
-	if err != nil {
-		return finish(nil, err)
-	}
-	if isTrue(condition) {
-		return tailEval(exp[1], env)
-	} else {
+	return await("if", tailEval(exp[0], env), func(v Expr) evalStep {
+		if isTrue(v) {
+			return tailEval(exp[1], env)
+		}
 		return tailEval(exp[2], env)
-	}
+	})
 }
 
 func evalLogical(name string, args []Expr, env *Environment) evalStep {
-	conjunction := name == "and"
 	if len(args) == 0 {
-		return finish(truth(conjunction), nil)
+		return returned(truth(name == "and"))
 	}
-	last := len(args) - 1
-	for _, arg := range args[:last] {
-		value, err := actualValue(arg, env)
-		if err != nil {
-			return finish(nil, err)
-		}
-		if isTrue(value) != conjunction {
-			return finish(value, nil)
-		}
+	if len(args) == 1 {
+		return tailEval(args[0], env)
 	}
-	return tailEval(args[last], env)
+	return await(name, tailEval(args[0], env), func(v Expr) evalStep {
+		if isTrue(v) != (name == "and") {
+			return returned(v)
+		}
+		return evalLogical(name, args[1:], env)
+	})
 }
 
 // Normalize dotted formals to the existing &rest binding convention.
@@ -533,14 +522,10 @@ func tailSequence(exprs []Expr, env *Environment) evalStep {
 	if len(exprs) == 0 {
 		return finish(nil, errors.New("begin body should not be empty"))
 	}
-	// Force discarded results for their effects, leaving the final value lazy.
-	last := len(exprs) - 1
-	for _, e := range exprs[:last] {
-		if _, err := actualValue(e, env); err != nil {
-			return finish(nil, err)
-		}
+	if len(exprs) == 1 {
+		return tailEval(exprs[0], env)
 	}
-	return tailEval(exprs[last], env)
+	return await("begin", tailEval(exprs[0], env), func(Expr) evalStep { return tailSequence(exprs[1:], env) })
 }
 
 func evalCond(clauses []Expr, env *Environment) evalStep {
@@ -560,63 +545,36 @@ func evalCond(clauses []Expr, env *Environment) evalStep {
 			return finish(nil, errors.New("cond: => requires one recipient"))
 		}
 	}
-	for _, args := range parsed {
-		test, body := args[0], args[1:]
-		if test == (Symbol{"else"}) {
-			return tailSequence(body, env)
-		}
-		// Evaluate the test once without introducing a binding in the caller's scope.
-		value, err := actualValue(test, env)
-		if err != nil {
-			return finish(nil, err)
-		}
-		if !isTrue(value) {
-			continue
-		}
-		if len(body) == 0 {
-			return finish(value, nil)
-		}
-		if body[0] == (Symbol{"=>"}) {
-			proc, err := actualValue(body[1], env)
-			if err != nil {
-				return finish(nil, err)
-			}
-			return tailValues(proc, []Expr{value}, env)
-		}
+	return nextClause(parsed, env)
+}
+
+func nextClause(clauses [][]Expr, env *Environment) evalStep {
+	if len(clauses) == 0 {
+		return returned(Boolean(false))
+	}
+	test, body := clauses[0][0], clauses[0][1:]
+	if test == (Symbol{"else"}) {
 		return tailSequence(body, env)
 	}
-	return finish(Boolean(false), nil)
+	return await("cond", tailEval(test, env), func(v Expr) evalStep {
+		if !isTrue(v) {
+			return nextClause(clauses[1:], env)
+		}
+		if len(body) == 0 {
+			return returned(v)
+		}
+		if body[0] == (Symbol{"=>"}) {
+			return await("cond =>", tailEval(body[1], env), func(proc Expr) evalStep { return tailValues(proc, []Expr{v}, env) })
+		}
+		return tailSequence(body, env)
+	})
 }
 
-func forceIt(obj *Thunk) (Expr, error) {
-	switch obj.state {
-	case thunkEvaluating:
-		return nil, errors.New("cyclic thunk evaluation")
-	case thunkEvaluated, thunkFailed:
-		return obj.value, obj.err
-	}
-	obj.state = thunkEvaluating
-	obj.value, obj.err = actualValue(obj.exp, obj.env)
-	obj.exp, obj.env = nil, nil
-	if obj.err != nil {
-		obj.state = thunkFailed
-	} else {
-		obj.state = thunkEvaluated
-	}
-	return obj.value, obj.err
-}
-
-func actualValue(exp Expr, env *Environment) (Expr, error) {
-	res, err := Eval(exp, env)
-	if err != nil {
-		return nil, err
-	}
-	return forceValue(res)
-}
+func actualValue(exp Expr, env *Environment) (Expr, error) { return NewMachine(exp, env).Run() }
 
 func forceValue(value Expr) (Expr, error) {
 	if t, ok := value.(*Thunk); ok {
-		return forceIt(t)
+		return run(forceStep(t))
 	}
 	return value, nil
 }
@@ -700,9 +658,9 @@ func evalSpecialForm(name string, args []Expr, env *Environment) evalStep {
 		}
 		return finish(res, nil)
 	case "set!":
-		return finish(Symbol{"ok"}, evalAssignment(args, env))
+		return evalAssignment(args, env)
 	case "define":
-		return finish(Symbol{"ok"}, evalDefinition(args, env))
+		return evalDefinition(args, env)
 	case "let":
 		return evalLet(args, env)
 	case "letrec":

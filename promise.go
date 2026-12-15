@@ -14,14 +14,19 @@ func registerPromises(env *Environment) {
 		_, ok := args[0].(*Promise)
 		return truth(ok), nil
 	})
-	primitive(env, "force", 1, func(args []Expr) (Expr, error) {
-		p, ok := args[0].(*Promise)
-		if !ok {
-			return nil, errors.New("force expects a promise")
+	env.Define("force", contextualAction{"force", func(args []Expr, env *Environment) evalStep {
+		if len(args) != 1 {
+			return finish(nil, errors.New("force expects one argument"))
 		}
-		if p.computation.state == thunkEvaluating {
-			return nil, errors.New("cyclic promise evaluation")
-		}
-		return forceIt(p.computation)
-	})
+		return await("promise", tailEval(args[0], env), func(v Expr) evalStep {
+			p, ok := v.(*Promise)
+			if !ok {
+				return finish(nil, errors.New("force expects a promise"))
+			}
+			if p.computation.state == thunkEvaluating {
+				return finish(nil, errors.New("cyclic promise evaluation"))
+			}
+			return forceStep(p.computation)
+		})
+	}})
 }
