@@ -7,19 +7,46 @@ import "fmt"
 func newTypeLibrary(standard *Environment) (*Environment, error) {
 	env := NewEnvironment(standard)
 	primitive(env, "cyclic-type?", 1, func(a []Expr) (Expr, error) { return truth(cyclicCode(a[0])), nil })
-	strictSteps(env, "type-conflict", func(a []Expr) evalStep {
-		if len(a) != 4 {
-			return finish(nil, fmt.Errorf("type-conflict expects a source, reason and two types"))
-		}
-		var origin *Origin
-		if p, ok := a[0].(*Pair); ok {
-			origin = p.origin
-		}
-		return renderStep(a[2], writeMode, func(left string) evalStep {
-			return renderStep(a[3], writeMode, func(right string) evalStep {
-				return finish(nil, origin.wrap(fmt.Errorf("%s: cannot unify %s with %s", Print(a[1]), left, right)))
+	for _, name := range []string{"type-conflict", "check-conflict"} {
+		strictSteps(env, name, func(a []Expr) evalStep {
+			if len(a) != 4 {
+				return finish(nil, fmt.Errorf("type-conflict expects a source, reason and two types"))
+			}
+			var origin *Origin
+			if p, ok := a[0].(*Pair); ok {
+				origin = p.origin
+			}
+			return renderStep(a[2], writeMode, func(left string) evalStep {
+				return renderStep(a[3], writeMode, func(right string) evalStep {
+					if name == "check-conflict" {
+						label := "expression"
+						if p, ok := a[0].(*Pair); ok {
+							if tag, ok := p.car.(Symbol); ok {
+								label = tag.content
+							}
+							if tail, ok := p.cdr.(*Pair); ok && label == "call" {
+								if fn, ok := tail.car.(Symbol); ok {
+									label += " to " + fn.content
+								}
+							}
+						}
+						return finish(nil, origin.wrap(fmt.Errorf("%s in %s: expected %s, got %s", Print(a[1]), label, left, right)))
+					}
+					return finish(nil, origin.wrap(fmt.Errorf("%s: cannot unify %s with %s", Print(a[1]), left, right)))
+				})
 			})
 		})
+	}
+	if err := loadSources(env, "stdlib/types/base.scm", "stdlib/types/unify.scm", "stdlib/types/infer.scm"); err != nil {
+		return nil, err
+	}
+	parse, err := env.Lookup("parse-annotation")
+	if err != nil {
+		return nil, err
+	}
+	strictSteps(env, "read-annotation", func(a []Expr) evalStep {
+		source := a[0].(*Pair)
+		return push(tailValues(parse, a[1:], env), frame{name: "annotation", unwind: source.origin.wrap, resume: returned})
 	})
-	return env, loadSources(env, "stdlib/types/base.scm", "stdlib/types/unify.scm", "stdlib/types/infer.scm")
+	return env, nil
 }

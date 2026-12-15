@@ -2306,3 +2306,115 @@ func TestEvalTypeInferenceIsolation(t *testing.T) {
 	mustEval(t, `((lambda (id) (id 1) (id "s")) (lambda (x) x))`, "s")
 	mustError(t, "(type-infer '(define special 1)) special", "unbound")
 }
+
+func TestEvalTypeChecking(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for src, want := range map[string]string{
+		`(begin (: twice (-> _ _)) (define (twice f) (lambda (x) (f (f x)))))`:  `(All (X) (-> (-> X X) (-> X X)))`,
+		`(define (width [s : String]) (string-length s))`:                       `(-> String Integer)`,
+		`(define (same x) : Integer x)`:                                         `(-> Integer Integer)`,
+		`(lambda ([x : String] y) y)`:                                           `(All (X) (-> String X X))`,
+		`(lambda ([x : _] [y : _]) (string-length x) (+ y 1))`:                  `(-> String Integer Integer)`,
+		`(ann (lambda (x) x) (-> _ String))`:                                    `(-> String String)`,
+		`(begin (define n : Integer 1) n)`:                                      "Integer",
+		`(let (([s : String] "abc")) (string-length s))`:                        "Integer",
+		`(let ((ann (lambda (x) x))) (ann 1))`:                                  "Integer",
+		`(begin (define (apply1 f x) (f x)) (apply1 (lambda (x) x) "hi"))`:      "String",
+		`(begin (: f (-> _ _)) (define (f x) (if (zero? x) #t (f (- x 1)))) f)`: "(-> Integer Boolean)",
+		`(begin (define id (ann (lambda (x) x) (-> _ _))) (id 1) (id "s"))`:     "String",
+	} {
+		code := fmt.Sprintf("(equal? (type-of '%s) (type-normalize '%s))", src, want)
+		v, err := NewMachine(parseExpr(t, code), env).Run()
+		if err != nil || v != Boolean(true) {
+			t.Errorf("%s: want %s, got %v %v", src, want, v, err)
+		}
+	}
+	for src, want := range map[string]string{
+		`(ann 42 String)`:                 "expected String, got Integer",
+		`(ann 42 Blah)`:                   "invalid type expression",
+		`(ann 42)`:                        "ann expects",
+		`(lambda ([x :]) x)`:              "expected [name : type]",
+		`(lambda ([x : String]) (+ x 1))`: "call to +: expected Integer, got String",
+		`(begin (: x Integer) (: x String) (define x 1))`:                           "duplicate signature",
+		`(begin (: x Integer) 1)`:                                                   "missing definition",
+		`(begin (: x String) (define x 1))`:                                         "expected String, got Integer",
+		`(define (f [x : String]) : Integer x)`:                                     "expected Integer, got String",
+		`(begin (define (apply1 f x) (f x)) (apply1 (lambda ([x : String]) x) 42))`: "expected Integer, got String",
+		`(let (([n : Integer] "bad")) n)`:                                           "expected Integer, got String",
+		`(begin (define-syntax m (syntax-rules () ((_ x) (ann x String)))) (m 42))`: "via [m]",
+	} {
+		_, err := NewMachine(parseExpr(t, "(type-check '"+src+")"), env).Run()
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: expected %s, got %v", src, want, err)
+		}
+	}
+	mustEval(t, `(type-check '(lambda (x) x) '(-> Integer _))`, "#t")
+	mustEval(t, `(type-check '(ann 42 Integer))`, "#t")
+	mustError(t, `(type-check '42 'String)`, "expected String, got Integer")
+	mustEval(t, `(define [x y] (values 20 22)) (+ x y)`, "42")
+	mustEval(t, `(define (ann x y) x) (ann 1 "s")`, "1")
+}
+
+func TestEvalTypedSession(t *testing.T) {
+	for _, execute := range []bool{false, true} {
+		env, err := InitEnvironment()
+		if err != nil {
+			t.Fatal(err)
+		}
+		session := new(typeSession)
+		submit := func(src string) (Expr, error) {
+			return run(env.parent.compiler.typedStep(parseExpr(t, src), env, nil, session, execute))
+		}
+		if _, err := submit(`(define (width [s : String]) (string-length s))`); err != nil {
+			t.Fatal(err)
+		}
+		prior := *session
+		if _, err := submit(`(begin (define failed 1) (width failed))`); err == nil {
+			t.Fatal("accepted invalid call")
+		}
+		if session.scope != prior.scope || session.next != prior.next || session.entries != prior.entries {
+			t.Fatal("failed check committed session")
+		}
+		if _, err := env.Lookup("failed"); err == nil {
+			t.Fatal("checked program leaked into evaluator")
+		}
+		if _, err := submit("failed"); err == nil {
+			t.Fatal("failed binding leaked into checker")
+		}
+		got, err := submit(`(width "hello")`)
+		want := "'Integer"
+		if execute {
+			want = "5"
+		}
+		if err != nil || Print(got) != want {
+			t.Errorf("execute=%v got %v %v", execute, got, err)
+		}
+	}
+}
+
+func TestEvalTypedErasure(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(sourceStep(`(define hits 0) (defmacro once () (set! hits (+ hits 1)) 1)`, env)); err != nil {
+		t.Fatal(err)
+	}
+	code := parseExpr(t, `(begin (define x : Integer 0)
+		(define (twice [y : Integer]) (+ y y))
+		(twice (ann (begin (set! x (+ x (once))) x) Integer))
+		x)`)
+	v, err := run(env.parent.compiler.typedStep(code, env, nil, nil, true))
+	if err != nil || Print(v) != "1" {
+		t.Fatalf("erased program: %v %v", v, err)
+	}
+	hits, _ := env.Lookup("hits")
+	if Print(hits) != "1" {
+		t.Fatalf("macro ran %s times", Print(hits))
+	}
+	mustEval(t, `(begin (define x 0) (define (twice y) (+ y y))
+	  (twice (begin (set! x (+ x 1)) x)) x)`, "1")
+}

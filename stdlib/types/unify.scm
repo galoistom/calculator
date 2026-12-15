@@ -19,14 +19,16 @@
 (define (type-equation left right source)
   (tuple (monotype left) (monotype right) source))
 
-(define (type-solve equations)
+(define (type-solve equations) (solve-equations equations type-conflict))
+
+(define (solve-equations equations report)
   (define (solve subst equation)
     (define [a b source] equation)
     (define left (type-apply subst a))
     (define right (type-apply subst b))
     (define (fail reason)
       (define show (make-type-printer))
-      (type-conflict source reason (show left) (show right)))
+      (report source reason (show left) (show right)))
     (define (bind var t)
       (if (memv (cadr var) (type-free t)) (fail "occurs check failed")
           (type-compose (list (cons (cadr var) t)) subst)))

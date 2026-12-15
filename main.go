@@ -12,7 +12,14 @@ func main() {
 	var err error
 	environment, err = InitEnvironment()
 	if err != nil {
-		fmt.Println(err)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if len(os.Args) > 1 && (os.Args[1] == "--check" || os.Args[1] == "--typed") {
+		if err := typedCLI(os.Args[1:], environment, os.Stdin, os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		return
 	}
 	input := getExpression()
@@ -37,7 +44,8 @@ func getExpression() string {
 		fmt.Println("usage: calculator [option] <code>\n",
 			"        -r/--repl to enter repl\n",
 			"        -f/--file to read code from file\n",
-			"        -e/--eval to read from arguments")
+			"        -e/--eval to read from arguments\n",
+			"        --check or --typed before -e, -f or -r")
 		return ""
 	}
 	switch os.Args[1] {
@@ -57,7 +65,8 @@ func getExpression() string {
 		fmt.Println("usage: calculator [option] <code>\n",
 			"        -r/--repl to enter repl\n",
 			"        -f/--file to read code from file\n",
-			"        -e/--eval to read from arguments")
+			"        -e/--eval to read from arguments\n",
+			"        --check or --typed before -e, -f or -r")
 		return ""
 	}
 	return input

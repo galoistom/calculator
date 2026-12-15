@@ -4,6 +4,7 @@ import "fmt"
 
 // Environment holds one lexical scope. Closures share the bindings of their ancestors.
 type Environment struct {
+	compiler       *schemeCompiler // only set on the standard library scope
 	expansionDepth *int
 	bindings       map[string]Expr
 	parent         *Environment

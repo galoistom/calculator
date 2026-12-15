@@ -10,14 +10,16 @@ import (
 type schemeCompiler struct {
 	host, derived *Environment
 	active        Procedure
+	infer         Expr
 }
 
 type compileContext struct {
-	env     *Environment
-	origin  *Origin
-	depth   int
-	lets    map[*Pair]bool // Only inference needs the original let generalization points.
-	letForm bool
+	env        *Environment
+	origin     *Origin
+	depth      int
+	typed      *typedSyntax
+	annotation annotation
+	letForm    bool
 }
 
 func (*compileContext) exprNode()     {}
@@ -46,32 +48,33 @@ func registerCore(builtins, standard, types *Environment) error {
 	if err != nil {
 		return err
 	}
-	infer, err := types.Lookup("infer-program")
+	c.infer, err = types.Lookup("infer-program")
 	if err != nil {
 		return err
 	}
-	for _, name := range []string{"core-expand", "type-infer"} {
+	standard.compiler = c
+	for _, name := range []string{"core-expand", "type-infer", "type-of", "type-check"} {
 		builtins.Define(name, contextualAction{name, func(args []Expr, caller *Environment) evalStep {
-			if len(args) != 1 {
-				return finish(nil, fmt.Errorf("%s expects one argument", name))
+			if len(args) != 1 && !(name == "type-check" && len(args) == 2) {
+				return finish(nil, fmt.Errorf("%s: wrong number of arguments", name))
 			}
-			return await(name, tailEval(args[0], caller), func(code Expr) evalStep {
+			return arguments(name, args, caller, func(values []Expr) evalStep {
+				code := values[0]
 				if cyclicCode(code) {
 					return finish(nil, fmt.Errorf("%s: cyclic code", name))
 				}
-				compile := func() evalStep {
-					if name == "core-expand" {
-						return compileStep(c.active, code, caller)
-					}
-					return inferStep(c.active, infer, code, caller, standard)
+				if name == "core-expand" {
+					return c.ready(func() evalStep { return compileStep(c.active, code, caller) })
 				}
-				if c.active.env != nil {
-					return compile()
+				var expected Expr
+				if len(values) == 2 {
+					expected = values[1]
 				}
-				return then("bootstrap", c.bootstrap(), func(next Expr) evalStep {
-					c.active = next.(Procedure)
-					return compile()
-				})
+				step := c.typedStep(code, caller, expected, nil, false)
+				if name == "type-check" {
+					return await(name, step, func(Expr) evalStep { return returned(Boolean(true)) })
+				}
+				return step
 			})
 		}})
 	}
@@ -165,12 +168,18 @@ func (c *schemeCompiler) expand(ctx *compileContext, v Expr, trace expansionTrac
 				origin.Macros = append(slices.Clip(origin.Macros), macro.name)
 				next := *ctx
 				next.origin = origin
-				if ctx.lets != nil && macro.name == "let" && len(args) > 0 {
+				if ctx.typed != nil && macro.name == "let" && len(args) > 0 {
 					derived, _ := c.derived.Lookup("let")
 					_, namedLet := args[0].(Symbol)
 					next.letForm = !namedLet && macro.rules == derived.(Macro).rules
 				}
 				return push(trace.expand(macro, args, ctx.env, returned), frame{name: "core rewrite", unwind: origin.wrap, resume: func(code Expr) evalStep { return c.expand(&next, code, trace) }})
+			}
+		}
+		if ctx.typed != nil {
+			v, err = ctx.prepare(p, args)
+			if err != nil {
+				return finish(nil, ctx.origin.wrap(err))
 			}
 		}
 	}
@@ -205,6 +214,7 @@ func (c *schemeCompiler) bridge() {
 		child := *ctx
 		child.depth++
 		child.letForm = false
+		child.annotation = annotation{}
 		if p, ok := a[0].(*Pair); ok && p.origin != nil {
 			child.origin = p.origin
 		}
@@ -215,8 +225,15 @@ func (c *schemeCompiler) bridge() {
 		if p, ok := a[0].(*Pair); ok && p.origin == nil {
 			a[0] = &Pair{car: p.car, cdr: p.cdr, origin: ctx.origin}
 		}
+		if ctx.annotation.datum != nil {
+			node := a[0].(*Pair)
+			if named(node.car, "define") {
+				node = node.cdr.(*Pair)
+			}
+			ctx.typed.annotations[node] = ctx.annotation
+		}
 		if ctx.letForm {
-			ctx.lets[a[0].(*Pair)] = true
+			ctx.typed.lets[a[0].(*Pair)] = true
 		}
 		return returned(a[0])
 	})
@@ -253,5 +270,15 @@ func (c *schemeCompiler) bridge() {
 		}
 		local := NewEnvironment(ctx.env)
 		return then("core transformer", evalSpecialForm(name, args, local), func(Expr) evalStep { return returned(ctx.with(local)) })
+	})
+}
+
+func (c *schemeCompiler) ready(next func() evalStep) evalStep {
+	if c.active.env != nil {
+		return next()
+	}
+	return then("bootstrap", c.bootstrap(), func(proc Expr) evalStep {
+		c.active = proc.(Procedure)
+		return next()
 	})
 }

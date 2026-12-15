@@ -2,25 +2,74 @@ package main
 
 import "fmt"
 
-// Use the same hygienic expansion as core-expand, without evaluating the
-// program. Binding numbers and the write set belong to this expansion only.
-func inferStep(proc Procedure, infer, code Expr, caller, standard *Environment) evalStep {
-	ctx := &compileContext{env: NewEnvironment(caller), lets: make(map[*Pair]bool)}
-	return await("type inference", tailValues(proc, []Expr{code, ctx}, caller), func(core Expr) evalStep {
-		if _, err := AnalyzeCore(core, caller); err != nil {
-			return finish(nil, err)
+// A session retains only successfully checked top-level bindings. Each
+// submission gets a child scope and a fresh immutable substitution.
+type typeSession struct {
+	scope   *Environment
+	entries Expr
+	next    int
+}
+
+func (c *schemeCompiler) typedStep(code Expr, caller *Environment, expected Expr, session *typeSession, execute bool) evalStep {
+	return c.ready(func() evalStep {
+		prev := typeSession{scope: caller, entries: Nil{}}
+		if session != nil && session.scope != nil {
+			prev = *session
 		}
-		r := typeResolver{lets: ctx.lets, standard: standard}
-		tree, err := r.resolve(core, NewEnvironment(caller))
-		if err != nil {
-			return finish(nil, err)
+		// In a check-only REPL no runtime definitions have been installed.
+		// Still respect prior bindings that shadow syntax.
+		expansion := caller
+		if !execute {
+			expansion = prev.scope
 		}
-		return tailValues(infer, []Expr{tree, makeList(r.written...)}, caller)
+		ctx := &compileContext{env: NewEnvironment(expansion), typed: newTypedSyntax()}
+		return await("typed expansion", tailValues(c.active, []Expr{code, ctx}, caller), func(core Expr) evalStep {
+			if _, err := AnalyzeCore(core, expansion); err != nil {
+				return finish(nil, err)
+			}
+			scope := NewEnvironment(prev.scope)
+			r := typeResolver{typedSyntax: ctx.typed, standard: c.host.parent, next: prev.next}
+			tree, err := r.resolve(core, scope)
+			if err != nil {
+				return finish(nil, err)
+			}
+			if expected != nil {
+				var origin *Origin
+				if p, ok := core.(*Pair); ok {
+					origin = p.origin
+				}
+				tree = annotate(tree, annotation{expected, origin})
+			}
+			var exports []Expr
+			for _, binding := range scope.bindings {
+				if b, ok := binding.(typeBinding); ok {
+					exports = append(exports, b.Number)
+				}
+			}
+			inputs := []Expr{tree, makeList(r.written...), prev.entries, makeList(exports...)}
+			return await("check program", tailValues(c.infer, inputs, caller), func(v Expr) evalStep {
+				values := v.(*Tuple).elements
+				commit := func(result Expr) evalStep {
+					if session != nil {
+						*session = typeSession{scope, values[1], r.next}
+					}
+					return returned(result)
+				}
+				if execute {
+					return await("typed execution", tailEval(core, caller), commit)
+				}
+				return commit(values[0])
+			})
+		})
 	})
 }
 
+func annotate(expr Expr, a annotation) Expr {
+	return &Pair{car: Symbol{content: "ann"}, cdr: makeList(expr, a.datum), origin: a.origin}
+}
+
 type typeResolver struct {
-	lets     map[*Pair]bool
+	*typedSyntax
 	standard *Environment
 	next     int
 	written  []Expr
@@ -99,6 +148,14 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 	form := func(name string, operands ...Expr) (Expr, error) {
 		return &Pair{car: Symbol{content: name}, cdr: makeList(operands...), origin: p.origin}, nil
 	}
+	a, hasAnnotation := r.annotations[p]
+	if hasAnnotation && tag == "begin" {
+		node, err := r.resolve(args[0], env)
+		if err != nil {
+			return nil, err
+		}
+		return annotate(node, a), nil
+	}
 	switch tag {
 	case "quote":
 		t, err := literalType(args[0])
@@ -120,7 +177,11 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		return form(tag, makeList(params...), body)
+		node, _ := form(tag, makeList(params...), body)
+		if hasAnnotation {
+			return annotate(node, a), nil
+		}
+		return node, nil
 	case "set!":
 		s, ok := args[0].(Symbol)
 		if !ok {
@@ -161,6 +222,18 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 		}
 		args[i] = node
 	}
+	if tag == "let" && named(args[0].(*Pair).car, "ann") {
+		// An annotated let is lowered through a synthetic lambda. Keep
+		// the generalization point on each initializer.
+		wrapped, _ := unpack(args[0])
+		types, _ := unpack(wrapped[2])
+		args[0] = wrapped[1]
+		for i := 1; i < len(args); i++ {
+			if !named(types[i], "_") {
+				args[i] = annotate(args[i], annotation{types[i], p.origin})
+			}
+		}
+	}
 	return form(tag, args...)
 }
 
@@ -169,6 +242,9 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 func (r *typeResolver) sequence(forms []Expr, env *Environment) (Expr, error) {
 	// A nested begin shares the surrounding scope, including its definitions.
 	for syntaxTag(env, forms[0]).content == "begin" {
+		if _, ok := r.annotations[forms[0].(*Pair)]; ok {
+			break
+		}
 		inner, _ := unpack(forms[0].(*Pair).cdr)
 		forms = append(inner, forms[1:]...)
 	}
@@ -213,6 +289,9 @@ func (r *typeResolver) group(bindings, body []Expr, env *Environment) (Expr, err
 		if err != nil {
 			return nil, err
 		}
+		if a, ok := r.annotations[bindings[i].(*Pair)]; ok {
+			node = annotate(node, a)
+		}
 		values[i] = node
 	}
 	var result Expr
@@ -247,6 +326,10 @@ func typeComponents(ids, values []Expr) Expr {
 		var scan func(Expr)
 		scan = func(v Expr) {
 			if p, ok := v.(*Pair); ok {
+				if named(p.car, "ann") {
+					scan(p.cdr.(*Pair).car)
+					return
+				}
 				scan(p.car)
 				scan(p.cdr)
 				return

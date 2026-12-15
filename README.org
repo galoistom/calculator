@@ -12,6 +12,7 @@ where option can be:
 - "-e/--eval" to read from commandline arguments
 - "-r/--repl" to start a simple repl
 - "-h/--help" to get help
+- Prefix =-e=, =-f= or =-r= with =--check= to report types or =--typed= to check and execute.
 
 * Local bindings
 =let= and named =let= evaluate initializers in the outer scope. In =let*=,
@@ -302,7 +303,41 @@ Pass one quoted source expression to =type-infer=. Use =begin= to keep definitio
 
 Pass source directly so inference can distinguish =let= from a lambda call. Macro expansion can run transformers. Inference never executes the quoted program body or installs its definitions in the caller.
 
-The current subset supports fixed-arity functions, scalar literals, quoted symbols and the empty list. Conditions require Boolean tests and matching branch types. The [[file:stdlib/types/infer.scm][primitive signatures]] cover selected integer, Boolean and string operations. Annotations, numeric promotion and container inference are planned. Ordinary evaluation remains dynamic.
+The current subset supports fixed-arity functions, scalar literals, quoted symbols and the empty list. Conditions require Boolean tests and matching branch types. The [[file:stdlib/types/infer.scm][primitive signatures]] cover selected integer, Boolean and string operations. Numeric promotion and container inference are planned. Ordinary evaluation remains dynamic.
+
+* Partial annotations and type checking
+
+=type-of= accepts the same quoted input as =type-infer=. =type-check= returns =#t= on success and raises an error on mismatch. Its optional second argument supplies the expected type.
+
+#+begin_src scheme
+(write (type-of '(define (width [s : String]) (string-length s))))
+;; (-> String Integer)
+(type-check '(lambda (x) x) '(-> Integer _))  ; #t
+(type-check '(ann 42 String))                 ; expected String, got Integer
+#+end_src
+
+Annotate only the parts you know. Each =_= is independent. A signature must precede its definition in the same block. Parameter types and return types are optional. =[x y]= retains its ordinary destructuring syntax.
+
+#+begin_src scheme
+(: twice (-> _ _))
+(define (twice f) (lambda (x) (f (f x))))
+(define (inc [x : Integer]) : Integer (+ x 1))
+(define answer : Integer ((twice inc) 40))
+answer
+#+end_src
+
+Save the example as =example.scm= and run either command.
+
+#+begin_src bash
+calculator --check example.scm    # Integer
+calculator --typed example.scm    # 42
+calculator --check -e '(ann (lambda (x) x) (-> String _))'
+calculator --typed -r
+#+end_src
+
+Both batch modes exit with a nonzero status on failure. =--check= skips execution. =--typed= evaluates the same expansion after erasing annotations. Macro transformers can run in both modes.
+
+In a typed REPL, a successful submission makes its bindings available to later submissions. A failed check leaves earlier bindings intact. Enter a signature followed by its definition, or group mutually recursive definitions in one =begin=. Use ='exit= to quit. Generalized bindings from earlier submissions cannot be reassigned with =set!=.
 
 * Core Scheme
 =core-expand= takes one datum and returns executable Scheme data.

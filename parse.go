@@ -182,6 +182,9 @@ func (l *Lexer) nextToken() Token {
 			l.position += 2
 			return Token{Type: VECTOR, Value: "#("}
 		}
+	case ':':
+		l.position++
+		return Token{Type: IDENT, Value: ":"}
 	case '[':
 		l.position++
 		return Token{Type: LPAREN, Value: "["}
