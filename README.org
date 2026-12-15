@@ -265,6 +265,19 @@ pass. It expands the matcher once with =core-expand= before traversing
 the input, rewrites a function definition and a local binding, then
 evaluates the generated program. The final result is 42.
 
+* Type expressions and unification
+
+Pass quoted type expressions to =type-normalize= and =type-unify=. Use =write= to display the result as Scheme data.
+
+#+begin_src scheme
+(write (type-normalize '(All (T) (-> T T)))) ; (All (A) (-> A A))
+(write (type-unify '(-> A A) '(-> Integer B))) ; (-> Integer Integer)
+#+end_src
+
+Repeated variable names share a type across both inputs. Each =_= introduces a fresh unknown. Unification requires equal constructors and arities and rejects infinite types such as =A= unified with =(Listof A)=. =Dynamic= does not match arbitrary types.
+
+These procedures operate on type data. Program inference and checking are still planned.
+
 * Core Scheme
 =core-expand= takes one datum and returns executable Scheme data.
 Use =write= to see the syntax, =car= and =cdr= to inspect it, and
