@@ -1193,3 +1193,48 @@ func TestEvalNumericTower(t *testing.T) {
 	mustError(t, "(vector-ref #(1) 18446744073709551616)", "index")
 	mustError(t, "(floor +i)", "real")
 }
+
+func TestEvalNumberConversions(t *testing.T) {
+	for _, tc := range []struct{ name, src, want string }{
+		{"radix literals", "(list #b1010 #o77 #d123 #xFF #x-10/20)", "(listof 10 63 123 255 -1/2)"},
+		{"exactness prefixes", "(list #e0.125 #e1e-3 #i1/4 #i#x10 #b#e101)", "(listof 1/8 1/1000 0.25 16.0 5)"},
+		{"decimal syntax", "(list .2 -.5 2. 1d2 5s-1 12## 1.2##)", "(listof 0.2 -0.5 2.0 100.0 0.5 1200.0 1.2)"},
+		{"complex syntax", "(list +i -i 2+i #x1e-2i 1e-2+3e-3i 2@0)", "(listof 0+1i 0-1i 2+1i 30-2i 0.01+0.003i 2.0)"},
+		{"parse string", "(list (string->number \"ff\" 16) (string->number \"1010\" 2) (string->number \"#o17\") (string->number \"#e0.1\"))", "(listof 255 10 15 1/10)"},
+		{"format string", "(list (number->string 255 16) (number->string 5/2 2) (number->string -15 8))", "(listof ff 101/10 -17)"},
+		{"integer-valued decimal", "(number->string 3.0)", "3.0"},
+		{"dot vs tail", "'(1 .2 . 3)", "(1 0.2 . 3)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { mustEval(t, tc.src, tc.want) })
+	}
+	for _, src := range []string{"", " ", "#i#e1", "#b2", "#x#d2", "#x", "1/0", "1/", "1.2.3", "3e", "1#2", "1e#", "3+4", "1++i", "1@2@3", "1/2/3", "1e10000"} {
+		t.Run("invalid "+src, func(t *testing.T) { mustEval(t, fmt.Sprintf("(string->number %q)", src), "#f") })
+	}
+	mustError(t, "(number->string 3.0 16)", "exact")
+	mustError(t, "(string->number \"10\" 3)", "radix")
+	mustError(t, "(number->string 'x)", "number")
+}
+
+func TestParseNumberRoundTrip(t *testing.T) {
+	for _, src := range []string{"0", "-123456789012345678901234567890", "1/7", "-1/3+4/5i", "1.0", "3e-90", "1e+20-2e-8i", "-2.0+3.0i", "5e-324"} {
+		t.Run(src, func(t *testing.T) {
+			n := parseExpr(t, src).(Number)
+			if got := parseExpr(t, n.Print()); !sameObject(n, got) {
+				t.Fatalf("%s read back as %s", src, Print(got))
+			}
+			if n.exact() {
+				for _, base := range []int{2, 8, 10, 16} {
+					got, err := parseNumber(n.text(base), base)
+					if err != nil || !sameObject(n, got) {
+						t.Fatalf("%s in base %d: %v", src, base, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestEvalExactComplexRoots(t *testing.T) {
+	mustEval(t, "(list (sqrt 3+4i) (sqrt -3-4i) (expt -1 1/2) (expt 9/16 1/2))", "(listof 2+1i 1-2i 0+1i 3/4)")
+	mustEval(t, "(exact? (sqrt 1+i))", "#f")
+}

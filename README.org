@@ -172,9 +172,9 @@ Startup errors identify the file and the one-based top-level form.
   =assq=, =assv= and =assoc=. Search returns the matching tail or
   association pair, or =false= on failure.
 - =number.scm= provides =zero?=, =positive?=, =negative?=, =odd?=,
-  =even?=, =min=, =max=, =gcd= and =lcm=. The runtime supplies
+  =even?=, =gcd= and =lcm=. The runtime supplies =min=, =max=,
   =integer?=, =rational?=, =real?=, =complex?=, =quotient=,
-  =remainder= and =modulo=. Arithmetic retains machine integer limits.
+  =remainder= and =modulo=. Exact arithmetic uses arbitrary-precision integers.
 - =functional.scm= adds =fold-left=, =fold-right=, =reduce=,
   =compose=, =curry=, =flip= and =partial=. The left fold passes the
   accumulator first. The right fold passes the element first.
@@ -243,3 +243,72 @@ diagnostic representations and cannot be reconstructed from output.
 (display '(hello "world"))           ; (hello world)
 (write-char #\newline)
 #+end_src
+
+* Numbers and exactness
+Integers, ratios and rectangular complex numbers with exact components
+use arbitrary-precision rationals. Decimal points and exponent markers
+select inexact arithmetic unless prefixed with =#e=. Inexact values
+use one float64 per component. The reader accepts =e=, =s=, =f=, =d=
+and =l= as decimal exponent markers. Trailing digit placeholders such
+as =12##= are read as zeros and default to inexact.
+
+#+begin_src scheme
+(expt 2 100)                 ; 1267650600228229401496703205376
+(+ 1/3 1/6)                  ; 1/2
+(+ 1 1.0)                    ; 2.0
+#e0.1                        ; 1/10
+#i3/2                        ; 1.5
+(integer? 3.0)               ; #t
+(exact? 3.0)                 ; #f
+(= 3 3.0)                    ; #t
+(eqv? 3 3.0)                 ; #f
+(inexact->exact 0.1)         ; 3602879701896397/36028797018963968
+(rationalize 3/10 1/10)      ; 1/3
+(round 5/2)                  ; 2
+#+end_src
+
+=inexact->exact= recovers the stored binary value. Use =#e= on input
+to preserve the original decimal fraction. Mixed comparisons compare
+the stored values without rounding large integers to float64.
+The predicates =integer?=, =rational?=, =real?= and =complex?= overlap.
+For example, all four accept 3. Sequence indices require exact integers.
+
+=numerator= and =denominator= use the reduced fraction. =floor=,
+=ceiling=, =truncate= and =round= preserve exactness. Ties round to
+the nearest even integer. The legacy =int= truncates to an exact integer.
+
+** Complex arithmetic
+Use =make-rectangular= or =make-polar= to construct a complex value.
+Angles use radians. =real-part=, =imag-part=, =magnitude= and =angle=
+extract its components. Polar conversion and transcendental functions
+use floating-point arithmetic. =sqrt= preserves exact rational roots
+when possible, including complex roots.
+
+#+begin_src scheme
+(/ 1 1+1i)                    ; 1/2-1/2i
+(sqrt 3+4i)                   ; 2+1i
+(magnitude (make-rectangular 3 4)) ; 5
+2@0                           ; 2.0
+(atan 0 1)                    ; 0.0
+#+end_src
+
+The names =pow=, =c=, =ln=, =arcsin= and =arccos= remain available
+alongside =expt=, =make-rectangular=, =log=, =asin= and =acos=.
+
+** Reading and printing
+Use =#b=, =#o=, =#d= or =#x= for base 2, 8, 10 or 16. Radix and
+exactness prefixes may appear in either order. Nondecimal output
+requires exact numbers. Invalid numeric strings return =#f=, while
+invalid source literals raise a reader error.
+
+#+begin_src scheme
+#xFF                           ; 255
+#i#b101                        ; 5.0
+(number->string 255 16)        ; "ff"
+(string->number "1010" 2)      ; 10
+(string->number "1/0")         ; #f
+#+end_src
+
+Division by zero and non-finite results raise errors. To limit memory
+growth, exact integer powers reject intermediate numerators or
+denominators larger than 16,777,216 bits.

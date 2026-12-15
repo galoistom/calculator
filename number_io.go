@@ -101,6 +101,17 @@ func parseNumber(input string, base int) (Number, error) {
 		}
 		s = s[2:]
 	}
+	// Accept the Scheme exponent markers without treating hexadecimal
+	// digits d, e and f as exponents. All inexact precisions use float64.
+	if base == 10 && strings.ContainsAny(s, "sfdl") {
+		s = strings.Map(func(r rune) rune {
+			switch r {
+			case 's', 'f', 'd', 'l':
+				return 'e'
+			}
+			return r
+		}, s)
+	}
 	if radius, angle, ok := strings.Cut(s, "@"); ok {
 		a, err := parseScalar(radius, base, mode)
 		if err != nil {
@@ -145,6 +156,16 @@ func parseNumber(input string, base int) (Number, error) {
 
 func parseScalar(s string, base int, mode byte) (Number, error) {
 	invalid := fmt.Errorf("invalid number %q", s)
+	if strings.Contains(s, "#") {
+		// Trailing unknown digits stand for zero and imply inexactness.
+		if !validPlaceholders(s, base) {
+			return Number{}, invalid
+		}
+		s = strings.ReplaceAll(s, "#", "0")
+		if mode == 0 {
+			mode = 'i'
+		}
+	}
 	if base == 10 && strings.ContainsAny(s, ".e") {
 		if !decimal.MatchString(s) {
 			return Number{}, invalid
@@ -200,4 +221,35 @@ func polar(r, theta Number, exact bool) (Number, error) {
 		return z.asExact(), nil
 	}
 	return z, nil
+}
+
+// In each unsigned field, a placeholder needs a preceding digit.
+// No significant digits may follow it, even across a decimal point.
+func validPlaceholders(s string, base int) bool {
+	if base == 10 {
+		mantissa, exponent, _ := strings.Cut(s, "e")
+		if strings.Contains(exponent, "#") {
+			return false
+		}
+		s = mantissa
+	}
+	for field := range strings.SplitSeq(s, "/") {
+		digit, unknown := false, false
+		for _, r := range field {
+			switch r {
+			case '#':
+				if !digit {
+					return false
+				}
+				unknown = true
+			case '.', '+', '-':
+			default:
+				if unknown {
+					return false
+				}
+				digit = true
+			}
+		}
+	}
+	return true
 }

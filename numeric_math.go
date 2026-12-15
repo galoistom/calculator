@@ -82,12 +82,23 @@ func unaryMath(name string, x Number) (Number, error) {
 		}
 		return inexact(complex(cmplx.Abs(x.z), 0))
 	case "sqrt":
-		if x.exact() && x.real() {
-			root, err := squareRoot(new(big.Rat).Abs(x.re))
-			if err != nil || x.re.Sign() >= 0 {
-				return root, err
+		if x.exact() {
+			if x.real() {
+				root, err := squareRoot(new(big.Rat).Abs(x.re))
+				if err != nil || x.re.Sign() >= 0 {
+					return root, err
+				}
+				return rectangular(integer(0), root)
 			}
-			return rectangular(integer(0), root)
+			// For z=a+bi, the principal root has real part sqrt((|z|+a)/2).
+			// If that part is rational, b/(2*real) gives the imaginary part exactly.
+			norm := add(mul(x.re, x.re), mul(x.im, x.im))
+			if length, ok := perfectRoot(norm); ok {
+				two := big.NewRat(2, 1)
+				if re, ok := perfectRoot(new(big.Rat).Quo(add(length, x.re), two)); ok {
+					return Number{re: re, im: new(big.Rat).Quo(x.im, mul(two, re))}, nil
+				}
+			}
 		}
 	}
 	a := x.approx()
@@ -117,11 +128,15 @@ func unaryMath(name string, x Number) (Number, error) {
 	return inexact(z)
 }
 
-func squareRoot(x *big.Rat) (Number, error) {
+func perfectRoot(x *big.Rat) (*big.Rat, bool) {
 	p := new(big.Int).Sqrt(x.Num())
 	q := new(big.Int).Sqrt(x.Denom())
 	r := new(big.Rat).SetFrac(p, q)
-	if mul(r, r).Cmp(x) == 0 {
+	return r, mul(r, r).Cmp(x) == 0
+}
+
+func squareRoot(x *big.Rat) (Number, error) {
+	if r, ok := perfectRoot(x); ok {
 		return rational(r), nil
 	}
 	f, _ := new(big.Float).Sqrt(new(big.Float).SetRat(x)).Float64()
@@ -131,6 +146,9 @@ func squareRoot(x *big.Rat) (Number, error) {
 func power(x, y Number) (Number, error) {
 	if x.zero() && y.real() && y.asExact().re.Sign() < 0 {
 		return Number{}, fmt.Errorf("division by zero")
+	}
+	if y.exact() && y.real() && y.re.Cmp(big.NewRat(1, 2)) == 0 {
+		return unaryMath("sqrt", x)
 	}
 	if !x.exact() || !y.exact() || !y.integer() {
 		a, b := x.approx(), y.approx()
