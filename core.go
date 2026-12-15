@@ -21,13 +21,7 @@ func process(code string) (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	if l, ok := res.(*Thunk); ok {
-		res, err = forceIt(l)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return res, nil
+	return forceValue(res)
 }
 
 func Process(code string) (Expr, error) {
@@ -35,8 +29,12 @@ func Process(code string) (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	if res!=nil{
-		fmt.Fprintln(output, Print(res))
+	if res != nil {
+		text, err := formatValue(res)
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintln(output, text)
 	}
 	return res, nil
 }

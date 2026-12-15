@@ -81,16 +81,8 @@ type List struct {
 	args []Expr
 }
 
-func (List) exprNode() {}
-func (l List) Print() string {
-	var b strings.Builder
-	b.WriteString("(listof")
-	for _, i := range l.args {
-		fmt.Fprintf(&b, " %s", Print(i))
-	}
-	b.WriteString(")")
-	return b.String()
-}
+func (List) exprNode()       {}
+func (l List) Print() string { return diagnosticValue(l) }
 
 type Action struct {
 	name string
@@ -117,25 +109,8 @@ type Hash struct {
 	hash map[string]Expr
 }
 
-func (Hash) exprNode() {}
-func (h Hash) Print() string {
-	var b strings.Builder
-	b.WriteString("(hash:")
-	for i, j := range h.hash {
-		fmt.Fprintf(&b, " (%s: %s)", i, Print(j))
-	}
-	b.WriteString(")")
-	return b.String()
-}
-func (h *Hash) set(vari Expr, val Expr) {
-	h.hash[vari.Print()] = val
-}
-func (h Hash) ref(vari Expr) (Expr, bool) {
-	if e, ok := h.hash[vari.Print()]; ok {
-		return e, true
-	}
-	return nil, false
-}
+func (Hash) exprNode()        {}
+func (h *Hash) Print() string { return diagnosticValue(h) }
 
 type thunkState uint8
 

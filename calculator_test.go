@@ -206,7 +206,7 @@ func evalCode(t *testing.T, code string) (string, error) {
 	if res == nil {
 		return "", nil
 	}
-	return res.Print(), nil
+	return formatValue(res)
 }
 
 func mustEval(t *testing.T, code, want string) {
@@ -493,7 +493,7 @@ func evalWithCounter(t *testing.T, code string, count *int) (string, error) {
 	if res == nil {
 		return "", nil
 	}
-	return res.Print(), nil
+	return formatValue(res)
 }
 
 func TestLazyMemoization(t *testing.T) {
@@ -652,4 +652,31 @@ func TestLazyApply(t *testing.T) {
 	mustEval(t, "(apply list 'a '(b (+ 1 2)))", "(listof 'a 'b (listof '+ 1 2))")
 	mustEval(t, second+"((lambda (&rest xs) (+ (apply second xs) 0)) (/ 1 0) 42)", "42")
 	mustError(t, "(apply + (/ 1 0) '(42))", "division by zero")
+}
+
+func TestLazyOutput(t *testing.T) {
+	const rest = "(define (collect &rest xs) xs) "
+	mustEval(t, rest+"(collect 1 (+ 1 2))", "(listof 1 3)")
+	mustEval(t, rest+"(list (collect 1 (collect (+ 1 2))))", "(listof (listof 1 (listof 3)))")
+	mustEval(t, rest+"(length (collect (/ 1 0)))", "1")
+	mustEval(t, rest+"(car (collect 42 (/ 1 0)))", "42")
+	mustEval(t, rest+"(format (collect 1 (+ 1 2)))", "(listof 1 3)")
+	mustEval(t, rest+"(define h (make-hash)) (hash-set! h 1 (collect (+ 1 2))) h", "(hash: (1: (listof 3)))")
+	mustEval(t, rest+"(define h (make-hash)) (hash-set! h (collect 1) 42) (hash-set! h (collect 2) 0) (hash-ref h '(1))", "42")
+	mustEval(t, rest+"(define xs (collect 1)) (list xs xs)", "(listof (listof 1) (listof 1))")
+	mustError(t, rest+"(collect (/ 1 0))", "division by zero")
+	mustError(t, rest+"(display (collect (/ 1 0)))", "division by zero")
+	mustError(t, rest+"(define xs (collect xs)) xs", "cyclic")
+	mustError(t, "(define xs (list 1)) (list-set! xs 0 xs) xs", "cyclic")
+}
+
+func TestLazyDisplayMemoization(t *testing.T) {
+	var buf strings.Builder
+	previous := output
+	output = &buf
+	t.Cleanup(func() { output = previous })
+	mustEval(t, "(define n 0) (define xs ((lambda (&rest args) args) (begin (set! n (+ n 1)) 42))) (display xs) (displayln xs) n", "1")
+	if got := buf.String(); got != "(listof 42)(listof 42)\n" {
+		t.Fatalf("unexpected output %q", got)
+	}
 }

@@ -92,7 +92,11 @@ func InitEnvironment() (*Environment, error) {
 					if !ok {
 						return nil, errors.New("hash-ref expects a hash")
 					}
-					if a, ok := h.ref(args[1]); ok {
+					key, err := formatValue(args[1])
+					if err != nil {
+						return nil, err
+					}
+					if a, ok := h.hash[key]; ok {
 						return a, nil
 					}
 					return List{}, nil
@@ -103,10 +107,14 @@ func InitEnvironment() (*Environment, error) {
 			f: func(args []Expr) (Expr, error) {
 				if len(args) == 3 {
 					if h, ok := args[0].(*Hash); ok {
-						if a, ok := h.ref(args[1]); ok {
+						key, err := formatValue(args[1])
+						if err != nil {
+							return nil, err
+						}
+						if a, ok := h.hash[key]; ok {
 							return a, nil
 						}
-						h.set(args[1], args[2])
+						h.hash[key] = args[2]
 						return Symbol{"ok"}, nil
 					}
 					return nil, errors.New("hash-ref! only accecpt hash")
@@ -117,7 +125,11 @@ func InitEnvironment() (*Environment, error) {
 			f: func(args []Expr) (Expr, error) {
 				if len(args) == 3 {
 					if h, ok := args[0].(*Hash); ok {
-						h.set(args[1], args[2])
+						key, err := formatValue(args[1])
+						if err != nil {
+							return nil, err
+						}
+						h.hash[key] = args[2]
 						return Symbol{"ok"}, nil
 					}
 					return nil, errors.New("hash-ref! only accecpt hash")
@@ -128,7 +140,11 @@ func InitEnvironment() (*Environment, error) {
 			f: func(args []Expr) (Expr, error) {
 				for _, i := range args {
 					if i != nil {
-						fmt.Fprint(output, Print(i))
+						text, err := formatValue(i)
+						if err != nil {
+							return nil, err
+						}
+						fmt.Fprint(output, text)
 					}
 				}
 				return nil, nil
@@ -137,7 +153,11 @@ func InitEnvironment() (*Environment, error) {
 			f: func(args []Expr) (Expr, error) {
 				for _, i := range args {
 					if i != nil {
-						fmt.Fprintln(output, Print(i))
+						text, err := formatValue(i)
+						if err != nil {
+							return nil, err
+						}
+						fmt.Fprintln(output, text)
 					}
 				}
 				return nil, nil
@@ -145,7 +165,11 @@ func InitEnvironment() (*Environment, error) {
 		"format": {name: "format",
 			f: func(args []Expr) (Expr, error) {
 				if len(args) == 1 {
-					return String{Print(args[0])}, nil
+					text, err := formatValue(args[0])
+					if err != nil {
+						return nil, err
+					}
+					return String{text}, nil
 				}
 				return nil, nil
 			}},
@@ -177,7 +201,11 @@ func InitEnvironment() (*Environment, error) {
 				b := strings.Builder{}
 				b.WriteString("error:")
 				for _, a := range args {
-					fmt.Fprintf(&b, " %s", Print(a))
+					text, err := formatValue(a)
+					if err != nil {
+						return nil, err
+					}
+					fmt.Fprintf(&b, " %s", text)
 				}
 				return nil, errors.New(b.String())
 			}},

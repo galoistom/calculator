@@ -31,12 +31,17 @@ func main() {
 			println("error:", err.Error())
 		}
 	}
-	calcEval = js.FuncOf(func(this js.Value, args []js.Value) interface{} {
+	calcEval = js.FuncOf(func(this js.Value, args []js.Value) any {
 		if len(args) < 1 {
 			return "error: expected a code string"
 		}
 		stdoutBuf.Reset()
 		res, err := process(args[0].String())
+		// Forcing list elements can itself produce output.
+		var result string
+		if err == nil && res != nil {
+			result, err = formatValue(res)
+		}
 		printed := strings.TrimRight(stdoutBuf.String(), "\n")
 		stdoutBuf.Reset()
 		if err != nil {
@@ -44,10 +49,6 @@ func main() {
 				return printed + "\nerror: " + err.Error()
 			}
 			return "error: " + err.Error()
-		}
-		var result string
-		if res != nil {
-			result = Print(res)
 		}
 		switch {
 		case printed != "" && result != "":
@@ -63,5 +64,5 @@ func main() {
 		onReady.Invoke()
 	}
 	js.Global().Set("calcEval", calcEval)
-	select{}
+	select {}
 }
