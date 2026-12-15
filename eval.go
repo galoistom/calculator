@@ -930,13 +930,13 @@ func splitVarVal(exp []Expr) ([]Expr, []Expr, error) {
 	return names, values, nil
 }
 
-func evalLetrec(args []Expr, env *Environment) (Expr, error) {
+func evalLetrec(args []Expr, env *Environment) evalStep {
 	if len(args) < 2 {
-		return nil, errors.New("letrec: expected bindings and a body")
+		return finish(nil, errors.New("letrec: expected bindings and a body"))
 	}
 	bindings, ok := args[0].(List)
 	if !ok {
-		return nil, errors.New("letrec: expected a list of bindings")
+		return finish(nil, errors.New("letrec: expected a list of bindings"))
 	}
 
 	// Every initializer captures the same scope. None runs until the body demands it.
@@ -944,75 +944,75 @@ func evalLetrec(args []Expr, env *Environment) (Expr, error) {
 	for _, binding := range bindings.args {
 		name, value, err := parseBinding(binding)
 		if err != nil {
-			return nil, fmt.Errorf("letrec: %w", err)
+			return finish(nil, fmt.Errorf("letrec: %w", err))
 		}
 		if local.hasLocal(name.content) {
-			return nil, fmt.Errorf("letrec: duplicate binding %s", name.content)
+			return finish(nil, fmt.Errorf("letrec: duplicate binding %s", name.content))
 		}
 		local.Define(name.content, delayIt(value, local))
 	}
-	return EvalSequence(args[1:], local)
+	return tailSequence(args[1:], local)
 }
 
-func evalLet(exp []Expr, env *Environment) (Expr, error) {
+func evalLet(exp []Expr, env *Environment) evalStep {
 	if len(exp) <= 1 {
-		return nil, errors.New("let: expected (let <bindings> <body>...)")
+		return finish(nil, errors.New("let: expected (let <bindings> <body>...)"))
 	}
 	switch x := exp[0].(type) {
 	case Symbol:
 		if len(exp) < 3 {
-			return nil, errors.New("let: missing body")
+			return finish(nil, errors.New("let: missing body"))
 		}
 		bindings, ok := exp[1].(List)
 		if !ok {
-			return nil, errors.New("let: expected a list of bindings")
+			return finish(nil, errors.New("let: expected a list of bindings"))
 		}
 		variables, values, err := splitVarVal(bindings.args)
 		if err != nil {
-			return nil, err
+			return finish(nil, err)
 		}
 
 		// The procedure can see its own name, but initial arguments capture the caller.
 		recursive := NewEnvironment(env)
 		proc, err := makeProcedure(List{variables}, exp[2:], recursive)
 		if err != nil {
-			return nil, err
+			return finish(nil, err)
 		}
 		recursive.Define(x.content, proc)
-		return applyExpressions(proc, values, env)
+		return tailCall(proc, values, env)
 	case List:
 		variables, values, err := splitVarVal(x.args)
 		if err != nil {
-			return nil, err
+			return finish(nil, err)
 		}
 		lambda := List{append(
 			[]Expr{List{append(
 				[]Expr{Symbol{"lambda"}, List{variables}},
 				exp[1:]...)}},
 			values...)}
-		return Eval(lambda, env)
+		return tailEval(lambda, env)
 	default:
-		return nil, errors.New("let: bindings must be a list")
+		return finish(nil, errors.New("let: bindings must be a list"))
 	}
 }
 
-func evalLetStar(exps []Expr, env *Environment) (Expr, error) {
+func evalLetStar(exps []Expr, env *Environment) evalStep {
 	if len(exps) < 2 {
-		return nil, errors.New("let*: expected bindings and a body")
+		return finish(nil, errors.New("let*: expected bindings and a body"))
 	}
 	bindings, ok := exps[0].(List)
 	if !ok {
-		return nil, errors.New("let*: expected a list of bindings")
+		return finish(nil, errors.New("let*: expected a list of bindings"))
 	}
 	body := sequenceToExp(exps[1:])
 	for i := len(bindings.args) - 1; i >= 0; i-- {
 		binding, ok := bindings.args[i].(List)
 		if !ok || len(binding.args) != 2 {
-			return nil, errors.New("let*: expected a (name value) binding")
+			return finish(nil, errors.New("let*: expected a (name value) binding"))
 		}
 		body = List{[]Expr{Symbol{"let"}, List{[]Expr{binding}}, body}}
 	}
-	return Eval(body, env)
+	return tailEval(body, env)
 }
 
 func evalTrue(exp Expr) (bool, error) {
@@ -1027,22 +1027,22 @@ func evalTrue(exp Expr) (bool, error) {
 	return false, fmt.Errorf("cannot use %s as a boolean", Print(exp))
 }
 
-func evalIf(exp []Expr, env *Environment) (Expr, error) {
+func evalIf(exp []Expr, env *Environment) evalStep {
 	if len(exp) != 3 {
-		return nil, fmt.Errorf("wrong number of arguments of if, need 3, get %d", len(exp))
+		return finish(nil, fmt.Errorf("wrong number of arguments of if, need 3, get %d", len(exp)))
 	}
 	condition, err := actualValue(exp[0], env)
 	if err != nil {
-		return nil, err
+		return finish(nil, err)
 	}
 	c, err := evalTrue(condition)
 	if err != nil {
-		return nil, err
+		return finish(nil, err)
 	}
 	if c {
-		return Eval(exp[1], env)
+		return tailEval(exp[1], env)
 	} else {
-		return Eval(exp[2], env)
+		return tailEval(exp[2], env)
 	}
 }
 
@@ -1096,66 +1096,66 @@ func makeProcedure(par Expr, body []Expr, env *Environment) (Expr, error) {
 	return nil, errors.New("makeProcedure: expected a list of parameters")
 }
 
-func EvalSequence(exprs []Expr, env *Environment) (Expr, error) {
+func tailSequence(exprs []Expr, env *Environment) evalStep {
 	if len(exprs) == 0 {
-		return nil, errors.New("begin body should not be empty")
+		return finish(nil, errors.New("begin body should not be empty"))
 	}
 	// Force discarded results for their effects, leaving the final value lazy.
 	last := len(exprs) - 1
 	for _, e := range exprs[:last] {
 		if _, err := actualValue(e, env); err != nil {
-			return nil, err
+			return finish(nil, err)
 		}
 	}
-	return Eval(exprs[last], env)
+	return tailEval(exprs[last], env)
 }
 
-func evalCond(clauses []Expr, env *Environment) (Expr, error) {
+func evalCond(clauses []Expr, env *Environment) evalStep {
 	// Check syntax before running any test, including clauses after a match.
 	for i, clause := range clauses {
 		list, ok := clause.(List)
 		if !ok || len(list.args) == 0 {
-			return nil, errors.New("cond: expected a non-empty clause")
+			return finish(nil, errors.New("cond: expected a non-empty clause"))
 		}
 		test, body := list.args[0], list.args[1:]
 		if test == (Symbol{"else"}) && (i != len(clauses)-1 || len(body) == 0) {
-			return nil, errors.New("cond: else must be last and have a body")
+			return finish(nil, errors.New("cond: else must be last and have a body"))
 		}
 		if len(body) > 0 && body[0] == (Symbol{"=>"}) && len(body) != 2 {
-			return nil, errors.New("cond: => requires one recipient")
+			return finish(nil, errors.New("cond: => requires one recipient"))
 		}
 	}
 	for _, clause := range clauses {
 		args := clause.(List).args
 		test, body := args[0], args[1:]
 		if test == (Symbol{"else"}) {
-			return EvalSequence(body, env)
+			return tailSequence(body, env)
 		}
 		// Evaluate the test once without introducing a binding in the caller's scope.
 		value, err := actualValue(test, env)
 		if err != nil {
-			return nil, err
+			return finish(nil, err)
 		}
 		match, err := evalTrue(value)
 		if err != nil {
-			return nil, err
+			return finish(nil, err)
 		}
 		if !match {
 			continue
 		}
 		if len(body) == 0 {
-			return value, nil
+			return finish(value, nil)
 		}
 		if body[0] == (Symbol{"=>"}) {
 			proc, err := actualValue(body[1], env)
 			if err != nil {
-				return nil, err
+				return finish(nil, err)
 			}
-			return applyValues(proc, []Expr{value}, env)
+			return tailValues(proc, []Expr{value}, env)
 		}
-		return EvalSequence(body, env)
+		return tailSequence(body, env)
 	}
-	return Symbol{"false"}, nil
+	return finish(Symbol{"false"}, nil)
 }
 
 func forceIt(obj *Thunk) (Expr, error) {
@@ -1279,24 +1279,24 @@ func evalDefMacro(args []Expr, env *Environment) (Expr, error) {
 	return macro, nil
 }
 
-func Eval(exp Expr, env *Environment) (Expr, error) {
+func evalExpression(exp Expr, env *Environment) evalStep {
 	if exp == nil {
-		return nil, nil
+		return finish(nil, nil)
 	}
 	switch x := exp.(type) {
 	case *Thunk, Number, String, Action, contextualAction, Procedure, Macro:
-		return x, nil
+		return finish(x, nil)
 	case Symbol:
 		if v, err := env.Lookup(x.content); err == nil {
-			return v, nil
+			return finish(v, nil)
 		}
 		if isKeyword(x) {
-			return x, nil
+			return finish(x, nil)
 		}
-		return nil, fmt.Errorf("unbound variable: %s", Print(x))
+		return finish(nil, fmt.Errorf("unbound variable: %s", Print(x)))
 	case List:
 		if len(x.args) == 0 {
-			return nil, errors.New("cannot evaluate an empty list")
+			return finish(nil, errors.New("cannot evaluate an empty list"))
 		}
 		// Only unshadowed syntax bypasses normal procedure application.
 		if head, ok := x.args[0].(Symbol); ok && isKeyword(head) {
@@ -1306,33 +1306,33 @@ func Eval(exp Expr, env *Environment) (Expr, error) {
 		}
 		return evalApply(x.args, env)
 	default:
-		return nil, fmt.Errorf("cannot evaluate %T", exp)
+		return finish(nil, fmt.Errorf("cannot evaluate %T", exp))
 	}
 }
 
-func evalSpecialForm(name string, args []Expr, env *Environment) (Expr, error) {
+func evalSpecialForm(name string, args []Expr, env *Environment) evalStep {
 	switch name {
 	case "quote":
 		if len(args) != 1 {
-			return nil, errors.New("quote expects one argument")
+			return finish(nil, errors.New("quote expects one argument"))
 		}
-		return args[0], nil
+		return finish(args[0], nil)
 	case "quasiquote":
 		if len(args) != 1 {
-			return nil, errors.New("quasiquote expects one argument")
+			return finish(nil, errors.New("quasiquote expects one argument"))
 		}
 		res, err := evalQuasi(args[0], 1, env)
 		if err != nil {
-			return nil, err
+			return finish(nil, err)
 		}
 		if _, ok := res.(*splice); ok {
-			return nil, errors.New("unquote-splicing is not allowed at top level of a quasiquote")
+			return finish(nil, errors.New("unquote-splicing is not allowed at top level of a quasiquote"))
 		}
-		return res, nil
+		return finish(res, nil)
 	case "set!":
-		return Symbol{"ok"}, evalAssignment(args, env)
+		return finish(Symbol{"ok"}, evalAssignment(args, env))
 	case "define":
-		return Symbol{"ok"}, evalDefinition(args, env)
+		return finish(Symbol{"ok"}, evalDefinition(args, env))
 	case "let":
 		return evalLet(args, env)
 	case "letrec":
@@ -1342,23 +1342,23 @@ func evalSpecialForm(name string, args []Expr, env *Environment) (Expr, error) {
 	case "if":
 		return evalIf(args, env)
 	case "and":
-		return evalAnd(args, env)
+		return finish(evalAnd(args, env))
 	case "or":
-		return evalOr(args, env)
+		return finish(evalOr(args, env))
 	case "lambda":
 		if len(args) < 2 {
-			return nil, errors.New("lambda: expected parameters and a body")
+			return finish(nil, errors.New("lambda: expected parameters and a body"))
 		}
-		return makeProcedure(args[0], args[1:], env)
+		return finish(makeProcedure(args[0], args[1:], env))
 	case "begin":
-		return EvalSequence(args, env)
+		return tailSequence(args, env)
 	case "defmacro":
-		return evalDefMacro(args, env)
+		return finish(evalDefMacro(args, env))
 	case "cond":
 		return evalCond(args, env)
 	case "unquote", "unquote-splicing":
-		return nil, fmt.Errorf("%s outside quasiquote", name)
+		return finish(nil, fmt.Errorf("%s outside quasiquote", name))
 	default:
-		return nil, fmt.Errorf("unknown special form: %s", name)
+		return finish(nil, fmt.Errorf("unknown special form: %s", name))
 	}
 }

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -794,4 +796,48 @@ func TestEvalComputedOperators(t *testing.T) {
 	mustEval(t, "(let ((if +)) (if 40 2))", "42")
 	mustEval(t, "(let ((apply +)) (apply 40 2))", "42")
 	mustError(t, "(define bad 42) (bad 1)", "invalid procedure")
+}
+
+// Compare stack depths at the same call site with different iteration counts.
+// A successful return alone would also pass with Go's growing goroutine stack.
+func TestTailCallStack(t *testing.T) {
+	tests := []struct{ name, program string }{
+		{"begin and cond", "(let loop ((n %d)) (begin 1 (cond ((= n 0) (depth)) (else 2 (loop (- n 1))))))"},
+		{"cond recipient", "(let loop ((n %d)) (cond ((= n 0) (depth)) (n => (lambda (x) (loop (- x 1))))))"},
+		{"local bindings", "(let loop ((n %d)) (let ((a n)) (let* ((b a)) (letrec ((c b)) (if (= c 0) (depth) (loop (- c 1)))))))"},
+		{"apply alias", "(define call apply) (let loop ((n %d)) (if (= n 0) (depth) (call loop (list (- n 1)))))"},
+		{"eval alias", "(define run eval) (let loop ((n %d)) (if (= n 0) (depth) (run '(loop (- n 1)))))"},
+		{"macro", "(defmacro again (x) (list 'loop x)) (let loop ((n %d)) (if (= n 0) (depth) (again (- n 1))))"},
+		{"computed operator", "(let loop ((n %d)) (if (= n 0) (depth) ((if true loop +) (- n 1))))"},
+		{"named let", "(let loop ((n %d)) (if (= n 0) (depth) (loop (- n 1))))"},
+		{"mutual", `(letrec ((a (lambda (n) (if (= n 0) (depth) (b (- n 1)))))
+                            (b (lambda (n) (if (= n 0) (depth) (a (- n 1))))))
+                    (a %d))`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			measure := func(n int) int {
+				t.Helper()
+				env, err := InitEnvironment()
+				if err != nil {
+					t.Fatal(err)
+				}
+				depth := 0
+				env.Define("depth", Action{name: "depth", f: func([]Expr) (Expr, error) {
+					depth = runtime.Callers(0, make([]uintptr, 4096))
+					return Number{Integer(42)}, nil
+				}})
+				result, err := EvalSequence(parseSequence(t, fmt.Sprintf(tt.program, n)), env)
+				if err != nil || Print(result) != "42" || depth == 0 {
+					t.Fatalf("depth %d: result %v, error %v", depth, result, err)
+				}
+				return depth
+			}
+			shallow, deep := measure(4), measure(256)
+			t.Logf("Go frames at 4 and 256 iterations: %d, %d", shallow, deep)
+			if deep > shallow+8 {
+				t.Errorf("tail calls grew the stack by %d frames", deep-shallow)
+			}
+		})
+	}
 }

@@ -1,0 +1,56 @@
+package main
+
+type stepKind uint8
+
+const (
+	finished stepKind = iota
+	evaluate
+	invoke
+)
+
+// An evalStep belongs to the interpreter, never to a Lisp binding or thunk.
+// value holds a result, an expression, or the callee of a pending invocation.
+type evalStep struct {
+	kind  stepKind
+	value Expr
+	env   *Environment
+	args  []Expr
+	err   error
+}
+
+func finish(value Expr, err error) evalStep {
+	return evalStep{value: value, err: err}
+}
+
+func tailEval(exp Expr, env *Environment) evalStep {
+	return evalStep{kind: evaluate, value: exp, env: env}
+}
+
+func tailCall(proc Expr, args []Expr, env *Environment) evalStep {
+	return evalStep{kind: invoke, value: proc, args: args, env: env}
+}
+
+// Only computations that still need the result of a subexpression start a
+// nested run. A tail position replaces the current step instead.
+func run(step evalStep) (Expr, error) {
+	for {
+		switch step.kind {
+		case evaluate:
+			step = evalExpression(step.value, step.env)
+		case invoke:
+			step = applyExpressions(step.value, step.args, step.env)
+		case finished:
+			return step.value, step.err
+		}
+	}
+}
+
+// Eval evaluates an expression without forcing a lazy result.
+func Eval(exp Expr, env *Environment) (Expr, error) {
+	return run(tailEval(exp, env))
+}
+
+// EvalSequence forces discarded expressions and preserves the final result.
+func EvalSequence(exprs []Expr, env *Environment) (Expr, error) {
+	return run(tailSequence(exprs, env))
+}

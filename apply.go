@@ -6,7 +6,7 @@ import "fmt"
 // when its arguments are evaluated. It is a value just like a strict Action.
 type contextualAction struct {
 	name string
-	call func([]Expr, *Environment) (Expr, error)
+	call func([]Expr, *Environment) evalStep
 }
 
 func (contextualAction) exprNode()       {}
@@ -14,80 +14,88 @@ func (a contextualAction) Print() string { return a.name }
 
 func registerContextualActions(env *Environment) {
 	for _, name := range []string{"map", "for-each"} {
-		env.Define(name, contextualAction{name, func(args []Expr, env *Environment) (Expr, error) {
-			return evalListCall(name, args, env)
+		env.Define(name, contextualAction{name, func(args []Expr, env *Environment) evalStep {
+			return finish(evalListCall(name, args, env))
 		}})
 	}
-	env.Define("filter", contextualAction{"filter", evalFilter})
-	env.Define("fold", contextualAction{"fold", evalFold})
+	env.Define("filter", contextualAction{"filter", func(args []Expr, env *Environment) evalStep {
+		return finish(evalFilter(args, env))
+	}})
+	env.Define("fold", contextualAction{"fold", func(args []Expr, env *Environment) evalStep {
+		return finish(evalFold(args, env))
+	}})
 	env.Define("apply", contextualAction{"apply", evalFuncApply})
 	env.Define("eval", contextualAction{"eval", evalCodeValue})
 }
 
 // applyValues protects data such as symbols and lists from being evaluated as code.
 func applyValues(proc Expr, values []Expr, env *Environment) (Expr, error) {
+	return run(tailValues(proc, values, env))
+}
+
+func tailValues(proc Expr, values []Expr, env *Environment) evalStep {
 	return applyMixed(proc, nil, values, env)
 }
 
-func applyMixed(proc Expr, prefix, values []Expr, env *Environment) (Expr, error) {
+func applyMixed(proc Expr, prefix, values []Expr, env *Environment) evalStep {
 	args := make([]Expr, 0, len(prefix)+len(values))
 	args = append(args, prefix...)
 	for _, value := range values {
 		args = append(args, asArg(value))
 	}
-	return applyExpressions(proc, args, env)
+	return tailCall(proc, args, env)
 }
 
 // applyExpressions lets the callee choose whether to force, delay or expand arguments.
-func applyExpressions(proc Expr, args []Expr, env *Environment) (Expr, error) {
+func applyExpressions(proc Expr, args []Expr, env *Environment) evalStep {
 	switch p := proc.(type) {
 	case contextualAction:
 		return p.call(args, env)
 	case Action:
 		a, err := listOfArgValues(args, env)
 		if err != nil {
-			return nil, err
+			return finish(nil, err)
 		}
-		return p.f(a)
+		return finish(p.f(a))
 	case Procedure:
 		a := listOfDelayedArgs(args, env)
 		vars, vals, err := bindParameters(p.parameters, a)
 		if err != nil {
-			return nil, err
+			return finish(nil, err)
 		}
 		newEnv, err := p.env.Extend(vars, vals)
 		if err != nil {
-			return nil, err
+			return finish(nil, err)
 		}
-		return EvalSequence(p.body, newEnv)
+		return tailSequence(p.body, newEnv)
 	case Macro:
 		vars, vals, err := bindParameters(p.para, args)
 		if err != nil {
-			return nil, err
+			return finish(nil, err)
 		}
 		newEnv, err := p.defEnv.Extend(vars, vals)
 		if err != nil {
-			return nil, err
+			return finish(nil, err)
 		}
 		expansion, err := EvalSequence(p.body, newEnv)
 		if err != nil {
-			return nil, fmt.Errorf("expanding %s: %w", p.name, err)
+			return finish(nil, fmt.Errorf("expanding %s: %w", p.name, err))
 		}
 		expansion, err = forceValue(expansion)
 		if err != nil {
-			return nil, fmt.Errorf("expanding %s: %w", p.name, err)
+			return finish(nil, fmt.Errorf("expanding %s: %w", p.name, err))
 		}
-		return Eval(expansion, env)
+		return tailEval(expansion, env)
 	}
-	return nil, fmt.Errorf("invalid procedure: %s", Print(proc))
+	return finish(nil, fmt.Errorf("invalid procedure: %s", Print(proc)))
 }
 
-func evalApply(exps []Expr, env *Environment) (Expr, error) {
+func evalApply(exps []Expr, env *Environment) evalStep {
 	procedure, err := actualValue(exps[0], env)
 	if err != nil {
-		return nil, err
+		return finish(nil, err)
 	}
-	return applyExpressions(procedure, exps[1:], env)
+	return tailCall(procedure, exps[1:], env)
 }
 
 func delayIt(exps Expr, env *Environment) *Thunk {
@@ -125,32 +133,32 @@ func asArg(e Expr) Expr {
 	return &Thunk{state: thunkEvaluated, value: e}
 }
 
-func evalFuncApply(args []Expr, env *Environment) (Expr, error) {
+func evalFuncApply(args []Expr, env *Environment) evalStep {
 	if len(args) < 2 {
-		return nil, fmt.Errorf("wrong number of arguments of apply, need at least 2, get %d", len(args))
+		return finish(nil, fmt.Errorf("wrong number of arguments of apply, need at least 2, get %d", len(args)))
 	}
 	proc, err := actualValue(args[0], env)
 	if err != nil {
-		return nil, err
+		return finish(nil, err)
 	}
 	argList, err := actualValue(args[len(args)-1], env)
 	if err != nil {
-		return nil, err
+		return finish(nil, err)
 	}
 	lst, ok := argList.(List)
 	if !ok {
-		return nil, fmt.Errorf("apply expects a list as its last argument, got %T", argList)
+		return finish(nil, fmt.Errorf("apply expects a list as its last argument, got %T", argList))
 	}
 	return applyMixed(proc, args[1:len(args)-1], lst.args, env)
 }
 
-func evalCodeValue(args []Expr, env *Environment) (Expr, error) {
+func evalCodeValue(args []Expr, env *Environment) evalStep {
 	if len(args) != 1 {
-		return nil, fmt.Errorf("eval expects one argument")
+		return finish(nil, fmt.Errorf("eval expects one argument"))
 	}
 	code, err := actualValue(args[0], env)
 	if err != nil {
-		return nil, err
+		return finish(nil, err)
 	}
-	return Eval(code, env)
+	return tailEval(code, env)
 }
