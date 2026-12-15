@@ -36,17 +36,20 @@ func (w *templateWalker) walk(v Expr, level int) evalStep {
 	})
 }
 
-func (w *templateWalker) vector(items, out []Expr, level int) evalStep {
+func (w *templateWalker) vector(items []Expr, out *collected, level int) evalStep {
 	if len(items) == 0 {
-		return returned(&Vector{out})
+		return returned(&Vector{out.slice()})
 	}
 	return then("template element", w.walk(items[0], level), func(value Expr) evalStep {
+		next := out
 		if s, ok := value.(*splice); ok {
-			return w.vector(items[1:], append(out[:len(out):len(out)], s.args...), level)
+			for _, v := range s.args {
+				next = next.add(v)
+			}
 		} else {
-			return w.vector(items[1:], append(out[:len(out):len(out)], value), level)
+			next = next.add(value)
 		}
-
+		return w.vector(items[1:], next, level)
 	})
 }
 

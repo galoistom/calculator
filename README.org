@@ -41,8 +41,73 @@ to other names. Quote a name such as ='map= to get the symbol itself.
 #+end_src
 
 One-argument =eval= uses the caller's scope. =apply= passes
-the final list's elements as values. Earlier arguments follow the target
+the final list or tuple's elements as values. Earlier arguments follow the target
 procedure's evaluation rules, so an unused lazy argument stays unevaluated.
+
+* Multiple results and tuples
+Use square brackets to bind results in order. Each pattern must match
+the exact result count. Within a pattern, each =_= discards one slot.
+Elsewhere =_= remains an ordinary name.
+
+#+begin_src scheme
+(define (divmod a b)
+  (values (quotient a b) (remainder a b)))
+(define [q r] (divmod 17 5))             ; q = 3, r = 2
+(set! [q r] (values r q))                ; q = 2, r = 3
+(define result (divmod 17 5))            ; (tuple 3 2)
+(let (([x _] result)) x)                 ; 3
+(define (add [x y]) (+ x y))
+(add result)                             ; 5
+(call-with-values (lambda () result) +)  ; 5
+(apply + result)                         ; 5
+#+end_src
+
+=values= returns its single argument unchanged. Zero or multiple
+arguments produce a tuple. The =tuple= constructor always creates a
+tuple, even for one slot. This dialect stores multiple results as
+ordinary objects. Both destructuring and =call-with-values= spread one
+level of any tuple, including one returned explicitly by the producer.
+A list stays a single value. Use =tuple?=, =tuple-length=, zero-based
+=tuple-ref=, =tuple->list= and =list->tuple= to inspect and convert
+tuples. Slots are immutable. Mutable elements remain shared.
+
+Patterns demand the outer result once, including when every slot is
+ignored. Ordinary parameters stay lazy. Brackets work in =define=,
+=set!=, plain and named =let=, and fixed procedure parameters. The
+long forms =(define-values (q r) result)= and
+=(let-values (((a b) result)) (+ a b))= also work.
+=set!= resolves all targets before evaluating the right side and
+checks the result count before writing any slot. Side effects inside
+the right side remain visible on failure.
+
+* Continuations and dynamic extent
+=call/cc= is short for =call-with-current-continuation=. It passes
+the pending computation to a procedure. Invoking that continuation
+abandons the current computation and supplies results using the same
+packing rules as =values=. Try each line separately in the REPL.
+
+#+begin_src scheme
+(define saved #f)
+(+ 10 (call/cc (lambda (k) (set! saved k) 1)))  ; 11
+(saved 100)                                    ; 110
+(saved 200)                                    ; 210
+#+end_src
+
+A capture includes later forms in the same input sequence. Replaying
+it can repeat those forms. Assignments and mutations persist.
+Interrupted forces become pending again. A completed promise retains
+its cached result even if a saved continuation returns through it.
+
+=(dynamic-wind before body after)= calls three zero-argument procedures
+and returns the body's results. Exiting runs =after= from inner to
+outer scope. Reentry runs =before= from outer to inner scope. Shared
+scopes stay active. Evaluation errors run =after=. Host cancellation
+only releases native resources and skips Scheme callbacks.
+
+Leaving a scoped file callback restores the previous ports and closes
+the file, including on a continuation jump. Jumping back into a closed
+file scope raises an error. Keep file access outside a replayable
+computation when it needs to run more than once.
 
 * Tail calls and lazy arguments
 The evaluator runs tail calls in a loop, including calls between mutually

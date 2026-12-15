@@ -14,12 +14,14 @@ func pack(values []Expr) Expr {
 	}
 	return &Tuple{values}
 }
+
 func spread(v Expr) []Expr {
 	if t, ok := v.(*Tuple); ok {
 		return t.elements
 	}
 	return []Expr{v}
 }
+
 func registerTuples(env *Environment) {
 	env.Define("values", Action{"values", func(a []Expr) (Expr, error) { return pack(a), nil }})
 	env.Define("tuple", Action{"tuple", func(a []Expr) (Expr, error) { return &Tuple{a}, nil }})

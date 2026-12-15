@@ -38,6 +38,7 @@ func (p *pattern) validate(seen map[string]bool) error {
 	}
 	return nil
 }
+
 func (p *pattern) match(v Expr) ([]Expr, error) {
 	xs := spread(v)
 	if len(xs) != len(p.names) {
@@ -45,6 +46,7 @@ func (p *pattern) match(v Expr) ([]Expr, error) {
 	}
 	return xs, nil
 }
+
 func (p *pattern) bind(env *Environment, xs []Expr) {
 	for i, v := range p.names {
 		name := v.(Symbol).content
@@ -142,6 +144,7 @@ func bindBody(env *Environment, names, vals, body []Expr) evalStep {
 	}
 	return advance(0, make([][]Expr, len(names)))
 }
+
 func isPattern(v Expr) bool { _, ok := v.(*pattern); return ok }
 
 // Normalize the long forms once, sharing validation and binding semantics.

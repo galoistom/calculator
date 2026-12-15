@@ -1623,6 +1623,10 @@ func TestEvalContinuations(t *testing.T) {
 	mustEval(t, "(call/cc (lambda (k) (for-each (lambda (x) (if (= x 2) (k x) #f)) '(1 2 3))))", "2")
 	mustEval(t, "(define p #f) (define n 0) (call/cc (lambda (exit) (set! p (delay (begin (set! n (+ n 1)) (if (= n 1) (exit 0) 42)))) (force p))) (force p)", "42")
 	for _, tc := range []struct{ code, first, second, third string }{
+		{"(format ((lambda xs xs) 7 (call/cc save) 8))", "(listof 7 1 8)", "(listof 7 1 8)", "(listof 7 1 8)"},
+		{"(equal? ((lambda xs xs) 7 (call/cc save) 8) '(7 1 8))", "#t", "#t", "#t"},
+		{"(defmacro m () (call/cc save)) (+ 1 (m))", "2", "3", "4"},
+		{"`#(0 ,(call/cc save) 9)", "#(0 1 9)", "#(0 2 9)", "#(0 3 9)"},
 		{"(+ 10 (call/cc save) 1)", "12", "13", "14"},
 		{"(map (lambda (x) (if (= x 2) (call/cc save) x)) '(7 2 8))", "(listof 7 1 8)", "(listof 7 2 8)", "(listof 7 3 8)"},
 		{"(define p (delay (call/cc save))) (force p)", "1", "1", "1"},
@@ -1706,5 +1710,71 @@ func TestParsePatterns(t *testing.T) {
 	}
 	if v, err := readDatum(r); err != nil || Print(v) != "42" {
 		t.Fatalf("next datum: %v %v", v, err)
+	}
+}
+
+func TestEvalDynamicWind(t *testing.T) {
+	const log = `(define n 0)
+ (define (mark x) (set! n (+ (* n 10) x))) `
+	mustEval(t, log+`(dynamic-wind (lambda () (mark 1))
+ (lambda () (call/cc (lambda (k) (k 4))))
+ (lambda () (mark 2))) n`, "12")
+	mustEval(t, log+`(call/cc (lambda (out)
+ (dynamic-wind (lambda () (mark 1))
+ (lambda () (dynamic-wind (lambda () (mark 2))
+ (lambda () (out 0)) (lambda () (mark 3))))
+ (lambda () (mark 4))))) n`, "1234")
+	mustEval(t, log+`(define k #f)
+ (dynamic-wind (lambda () (mark 1))
+ (lambda () (dynamic-wind (lambda () (mark 2))
+ (lambda () (call/cc (lambda (save) (set! k save) 0))) (lambda () (mark 3))))
+ (lambda () (mark 4)))
+ (if (< n 10000) (k 0) n)`, "12341234")
+	mustEval(t, `(call/cc (lambda (out) (dynamic-wind (lambda () 1) (lambda () (out 42)) (lambda () (out 43)))))`, "43")
+	mustEval(t, `(call-with-values (lambda () (dynamic-wind (lambda () 0) (lambda () (values 20 22)) (lambda () 1))) +)`, "42")
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EvalSequence(parseSequence(t, log+`(dynamic-wind (lambda () (mark 1)) (lambda () (/ 1 0)) (lambda () (mark 2)))`), env); err == nil {
+		t.Fatal("expected division error")
+	}
+	if v, err := env.Lookup("n"); err != nil || Print(v) != "12" {
+		t.Fatalf("error cleanup: %v %v", v, err)
+	}
+}
+
+func TestEvalContinuationFileScope(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(code string) (Expr, error) { return NewSequenceMachine(parseSequence(t, code), env).Run() }
+	path := fmt.Sprintf("%q", t.TempDir()+"/escape")
+	code := `(define old (current-output-port)) (define k #f)
+ (call/cc (lambda (exit) (with-output-to-file ` + path + `
+ (lambda () (write 42) (call/cc (lambda (save) (set! k save) (exit 0)))))))
+ (list (eq? old (current-output-port)) (call-with-input-file ` + path + ` read))`
+	if v, err := run(code); err != nil || Print(v) != "(listof #t 42)" {
+		t.Fatalf("escape: %v %v", v, err)
+	}
+	if _, err := run("(k 1)"); err == nil || !strings.Contains(err.Error(), "closed file scope") {
+		t.Fatalf("reentry: %v", err)
+	}
+}
+
+func TestEvalDeepContinuation(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := `(define saved #f)
+ (define (loop n) (if (= n 0) (call/cc (lambda (k) (set! saved k) 0)) (+ 1 (loop (- n 1)))))
+ (loop 10000)`
+	for i, src := range []string{code, "(saved 1)", "(saved 2)"} {
+		v, err := NewSequenceMachine(parseSequence(t, src), env).Run()
+		if err != nil || Print(v) != fmt.Sprint(10000+i) {
+			t.Fatalf("resume %d: %v %v", i, v, err)
+		}
 	}
 }

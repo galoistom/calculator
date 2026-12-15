@@ -93,11 +93,27 @@ func compareStep(a, b Expr) evalStep {
 		for len(pending) > 0 {
 			i := len(pending) - 1
 			c := pending[i]
-			if _, ok := c.left.(*Thunk); ok {
-				return await("equal? left", returned(c.left), func(v Expr) evalStep { return advance(append(pending[:i:i], comparison{v, c.right}), maps.Clone(seen)) })
-			}
-			if _, ok := c.right.(*Thunk); ok {
-				return await("equal? right", returned(c.right), func(v Expr) evalStep { return advance(append(pending[:i:i], comparison{c.left, v}), maps.Clone(seen)) })
+			_, left := c.left.(*Thunk)
+			_, right := c.right.(*Thunk)
+			if left || right {
+				name, operand := "equal? right", c.right
+				if left {
+					name, operand = "equal? left", c.left
+				}
+				resume := func(todo []comparison, visited map[comparison]bool, v Expr) evalStep {
+					if left {
+						todo[i].left = v
+					} else {
+						todo[i].right = v
+					}
+					return advance(todo, visited)
+				}
+				return push(returned(operand), frame{name: name, strict: true,
+					resume: func(v Expr) evalStep { return resume(pending, seen, v) },
+					freeze: func() continuation {
+						todo, visited := slices.Clone(pending), maps.Clone(seen)
+						return func(v Expr) evalStep { return resume(slices.Clone(todo), maps.Clone(visited), v) }
+					}})
 			}
 			pending = pending[:i]
 			l, r := c.left, c.right

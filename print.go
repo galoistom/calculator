@@ -54,6 +54,12 @@ func diagnosticValue(value Expr) string {
 	return p.buf.String()
 }
 
+func (p *valuePrinter) clone() *valuePrinter {
+	q := &valuePrinter{mode: p.mode, force: p.force, next: p.next, pending: slices.Clone(p.pending), active: maps.Clone(p.active)}
+	q.buf.WriteString(p.buf.String())
+	return q
+}
+
 func (p *valuePrinter) write(value Expr) evalStep {
 	p.pending = append(p.pending, printTask{value: value})
 	for len(p.pending) > 0 {
@@ -73,11 +79,10 @@ func (p *valuePrinter) write(value Expr) evalStep {
 		switch v.(type) {
 		case *Thunk:
 			if p.force {
-				return await("print value", returned(v), func(value Expr) evalStep {
-					q := &valuePrinter{mode: p.mode, force: true, next: p.next, pending: slices.Clone(p.pending), active: maps.Clone(p.active)}
-					q.buf.WriteString(p.buf.String())
-					return q.write(value)
-				})
+				return push(returned(v), frame{name: "print value", strict: true, resume: p.write, freeze: func() continuation {
+					saved := p.clone()
+					return func(v Expr) evalStep { return saved.clone().write(v) }
+				}})
 			}
 			p.buf.WriteString(Print(v))
 			continue
@@ -122,7 +127,7 @@ func (p *valuePrinter) write(value Expr) evalStep {
 		}
 	}
 	if p.next != nil {
-		return p.next(p.buf.String())
+		return then("render", returned(nil), func(Expr) evalStep { return p.next(p.buf.String()) })
 	}
 	return returned(nil)
 }
@@ -220,11 +225,19 @@ func registerOutput(env *Environment, state *ports) {
 		return renderStep(args[0], replMode, func(s string) evalStep { return returned(newString(s)) })
 	})
 	strictSteps(env, "error", func(args []Expr) evalStep {
-		var b strings.Builder
-		b.WriteString("error:")
-		return renderEach(args, replMode, func(s string) error { b.WriteByte(' '); b.WriteString(s); return nil }, func() evalStep { return finish(nil, errors.New(b.String())) })
+		return renderError(args, "error:")
 	})
 	registerHashAccess(env)
+}
+
+func renderError(args []Expr, prefix string) evalStep {
+	for len(args) > 0 && args[0] == nil {
+		args = args[1:]
+	}
+	if len(args) == 0 {
+		return finish(nil, errors.New(prefix))
+	}
+	return renderStep(args[0], replMode, func(s string) evalStep { return renderError(args[1:], prefix+" "+s) })
 }
 
 func renderEach(args []Expr, mode printMode, emit func(string) error, done func() evalStep) evalStep {

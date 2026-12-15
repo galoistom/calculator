@@ -33,6 +33,8 @@ type evalStep struct {
 type continuation func(Expr) evalStep
 
 type frame struct {
+	// Mutable traversal buffers need a private snapshot only when captured.
+	freeze func() continuation
 	guard  *extent
 	name   string
 	strict bool
@@ -50,6 +52,7 @@ func finish(value Expr, err error) evalStep { return evalStep{value: value, err:
 func tailEval(exp Expr, env *Environment) evalStep {
 	return evalStep{kind: evaluate, value: exp, env: env}
 }
+
 func tailCall(proc Expr, args []Expr, env *Environment) evalStep {
 	return evalStep{kind: invoke, value: proc, args: args, env: env}
 }
@@ -57,6 +60,7 @@ func tailCall(proc Expr, args []Expr, env *Environment) evalStep {
 func push(child evalStep, f frame) evalStep {
 	return evalStep{kind: enter, request: &request{child, f}}
 }
+
 func await(name string, child evalStep, next continuation) evalStep {
 	return push(child, frame{name: name, strict: true, resume: next})
 }
@@ -65,6 +69,7 @@ func await(name string, child evalStep, next continuation) evalStep {
 func then(name string, child evalStep, next continuation) evalStep {
 	return push(child, frame{name: name, resume: next})
 }
+
 func returned(v Expr) evalStep { return finish(v, nil) }
 
 // Machine owns a single evaluation. Pause by retaining it between calls to
@@ -124,6 +129,12 @@ func (m *Machine) Step() bool {
 	switch s.kind {
 	case capture:
 		k := &Continuation{slices.Clone(m.stack), m.trace}
+		for i, f := range k.stack {
+			if f.freeze != nil {
+				k.stack[i].resume = f.freeze()
+				k.stack[i].freeze = nil
+			}
+		}
 		m.current = tailValues(s.value, []Expr{k}, s.env)
 	case transfer:
 		m.transfer(s)
@@ -227,6 +238,7 @@ func EvalSequence(exprs []Expr, env *Environment) (Expr, error) { return run(tai
 func interrupted(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
+
 func forceStep(t *Thunk) evalStep {
 	switch t.state {
 	case thunkEvaluating:
