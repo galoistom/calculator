@@ -715,3 +715,12 @@ func TestEnvironmentBindings(t *testing.T) {
 		t.Fatal("accepted non-symbol name")
 	}
 }
+
+func TestEvalNamedLetScope(t *testing.T) {
+	mustEval(t, "(let ((x 42)) (let x ((y x)) y))", "42")
+	mustEval(t, "(define loop 3) (let loop ((n (+ loop 1))) (if (= n 0) 42 (loop (- n 1))))", "42")
+	mustEval(t, "(let loop ((unused (/ 1 0))) 7)", "7")
+	mustEval(t, "(define loop 1) (let loop ((n (begin (set! loop (+ loop 1)) loop))) (+ n n)) loop", "2")
+	mustError(t, "(let loop ((x loop)) x)", "unbound variable")
+	mustError(t, "(let loop () 1) loop", "unbound variable")
+}

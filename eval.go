@@ -934,20 +934,23 @@ func evalLet(exp []Expr, env *Environment) (Expr, error) {
 		if len(exp) < 3 {
 			return nil, errors.New("let: missing body")
 		}
-		ass := exp[1]
-		switch assignments := ass.(type) {
-		case List:
-			variables, values, err := splitVarVal(assignments.args)
-			if err != nil {
-				return nil, err
-			}
-			function := List{append([]Expr{Symbol{"define"},
-				List{append([]Expr{x}, variables...)}}, exp[2:]...)}
-			procedure := sequenceToExp([]Expr{function, List{append([]Expr{x}, values...)}})
-			newEnv := NewEnvironment(env)
-			return Eval(procedure, newEnv)
+		bindings, ok := exp[1].(List)
+		if !ok {
+			return nil, errors.New("let: expected a list of bindings")
 		}
-		return nil, errors.New("let: expected a list of bindings")
+		variables, values, err := splitVarVal(bindings.args)
+		if err != nil {
+			return nil, err
+		}
+
+		// The procedure can see its own name, but initial arguments capture the caller.
+		recursive := NewEnvironment(env)
+		proc, err := makeProcedure(List{variables}, exp[2:], recursive)
+		if err != nil {
+			return nil, err
+		}
+		recursive.Define(x.content, proc)
+		return apply(proc, values, env)
 	case List:
 		variables, values, err := splitVarVal(x.args)
 		if err != nil {
