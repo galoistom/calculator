@@ -8,7 +8,10 @@ type Nil struct{}
 func (Nil) exprNode()     {}
 func (Nil) Print() string { return "(listof)" }
 
-type Pair struct{ car, cdr Expr }
+type Pair struct {
+	car, cdr Expr
+	origin   *Origin
+}
 
 func (*Pair) exprNode()       {}
 func (p *Pair) Print() string { return diagnosticValue(p) }
@@ -17,7 +20,7 @@ func makeList(items ...Expr) Expr { return prepend(items, Nil{}) }
 
 func prepend(items []Expr, tail Expr) Expr {
 	for i := len(items) - 1; i >= 0; i-- {
-		tail = &Pair{items[i], tail}
+		tail = &Pair{car: items[i], cdr: tail}
 	}
 	return tail
 }
@@ -91,7 +94,7 @@ func pairOp(name string, args []Expr) (Expr, error) {
 	case "list":
 		return makeList(args...), nil
 	case "cons":
-		return &Pair{args[0], args[1]}, nil
+		return &Pair{car: args[0], cdr: args[1]}, nil
 	case "null?":
 		return truth(args[0] == (Nil{})), nil
 	case "pair?":

@@ -34,7 +34,7 @@ func loadLibrary(builtins *Environment) (*Environment, error) {
 }
 
 func loadForms(env *Environment, path, source string) error {
-	lexer := Lexer{input: source}
+	lexer := Lexer{input: source, file: path}
 	parser := Parser{tokens: lexer.GetToken()}
 	for i := 1; parser.position < len(parser.tokens); i++ {
 		form, err := parser.Parse()

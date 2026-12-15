@@ -1847,3 +1847,17 @@ func TestEvalSyntaxRepetition(t *testing.T) {
 		mustError(t, code, msg)
 	}
 }
+
+func TestParseSourceSpan(t *testing.T) {
+	l := Lexer{file: "span.scm", input: "; skip\n (list \"茶\" (f 3))"}
+	p := Parser{tokens: l.GetToken()}
+	expr, err := p.Parse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	xs, _ := unpack(expr)
+	span := xs[2].(*Pair).origin.Span
+	if span.File != "span.scm" || span.Line != 2 || span.Column != 12 || l.input[span.Offset:span.Offset+span.Length] != "(f 3)" {
+		t.Fatalf("%+v", span)
+	}
+}

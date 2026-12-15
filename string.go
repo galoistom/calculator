@@ -130,7 +130,7 @@ func (s *String) operation(name string, args []Expr) (Expr, error) {
 	case "string->list":
 		var tail Expr = Nil{}
 		for i := len(chars) - 1; i >= 0; i-- {
-			tail = &Pair{Character(chars[i]), tail}
+			tail = &Pair{car: Character(chars[i]), cdr: tail}
 		}
 		return tail, nil
 	case "string-fill!":

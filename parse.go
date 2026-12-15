@@ -211,14 +211,41 @@ func (l *Lexer) nextToken() Token {
 
 func (l *Lexer) GetToken() []Token {
 	l.position = 0
-	res := []Token{l.nextToken()}
-	for res[len(res)-1].Type != EOF && res[len(res)-1].Type != INVALID {
-		res = append(res, l.nextToken())
+	var tokens []Token
+	line, col, offset := 1, 1, 0
+	for {
+		l.skipWhitespace()
+		for _, r := range l.input[offset:l.position] {
+			if r == '\n' {
+				line++
+				col = 1
+			} else {
+				col++
+			}
+		}
+		offset = l.position
+		token := l.nextToken()
+		token.Span = SourceSpan{File: l.file, Line: line, Column: col, Offset: offset, Length: l.position - offset}
+		tokens = append(tokens, token)
+		if token.Type == EOF || token.Type == INVALID {
+			return tokens
+		}
 	}
-	return res
 }
 
 func (p *Parser) Parse() (Expr, error) {
+	start := p.position
+	v, err := p.parseDatum()
+	if pair, ok := v.(*Pair); ok && err == nil {
+		span := p.tokens[start].Span
+		end := p.tokens[p.position-1].Span
+		span.Length = end.Offset + end.Length - span.Offset
+		pair.origin = &Origin{Span: span}
+	}
+	return v, err
+}
+
+func (p *Parser) parseDatum() (Expr, error) {
 	if p.position >= len(p.tokens) {
 		return nil, fmt.Errorf("no tokens to parse")
 	}

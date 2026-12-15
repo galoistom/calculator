@@ -19,7 +19,11 @@ func main() {
 	if input == "" {
 		return
 	}
-	_, err = Process(input)
+	if os.Args[1] == "-f" || os.Args[1] == "--file" {
+		_, err = processFile(os.Args[2], input)
+	} else {
+		_, err = Process(input)
+	}
 	if err != nil {
 		fmt.Println(err)
 		return

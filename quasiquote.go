@@ -103,7 +103,7 @@ func (w *templateWalker) pair(p *Pair, level int) evalStep {
 			if s, ok := head.(*splice); ok {
 				return returned(prepend(s.args, tail))
 			}
-			return returned(&Pair{head, tail})
+			return returned(&Pair{car: head, cdr: tail})
 		})
 	})
 }

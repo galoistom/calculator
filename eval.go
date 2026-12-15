@@ -266,7 +266,7 @@ func definitionVariable(exp []Expr) (Symbol, error) {
 
 func definitionValue(exp []Expr) Expr {
 	if x, ok := exp[0].(*Pair); ok {
-		return &Pair{Symbol{content: "lambda"}, &Pair{x.cdr, makeList(exp[1:]...)}}
+		return &Pair{car: Symbol{content: "lambda"}, cdr: &Pair{car: x.cdr, cdr: makeList(exp[1:]...)}}
 	}
 	return exp[1]
 }

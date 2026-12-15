@@ -141,11 +141,13 @@ const (
 )
 
 type Token struct {
+	Span  SourceSpan
 	Type  TokenType
 	Value string
 }
 
 type Lexer struct {
+	file     string
 	input    string
 	position int
 }

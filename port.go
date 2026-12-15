@@ -228,7 +228,7 @@ func (s *ports) registerSource(env, interaction *Environment) {
 			if err = errors.Join(err, p.close()); err != nil {
 				return finish(nil, err)
 			}
-			return push(sourceStep(string(data), interaction), frame{name: "load", strict: true, resume: returned,
+			return push(fileStep(file, string(data), interaction), frame{name: "load", strict: true, resume: returned,
 				unwind: func(err error) error { return fmt.Errorf("%s: %w", file, err) }})
 		})
 	}})
