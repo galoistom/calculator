@@ -28,7 +28,7 @@ func (c *schemeCompiler) typedStep(code Expr, caller *Environment, expected Expr
 				return finish(nil, err)
 			}
 			scope := NewEnvironment(prev.scope)
-			r := typeResolver{typedSyntax: ctx.typed, standard: c.host.parent, next: prev.next}
+			r := typeResolver{typedSyntax: ctx.typed, standard: c.host.parent, derived: c.derived, next: prev.next}
 			tree, err := r.resolve(core, scope)
 			if err != nil {
 				return finish(nil, err)
@@ -70,14 +70,32 @@ func annotate(expr Expr, a annotation) Expr {
 
 type typeResolver struct {
 	*typedSyntax
-	standard *Environment
-	next     int
-	written  []Expr
+	standard, derived *Environment
+	next              int
+	written           []Expr
 }
 
 type typeBinding struct{ Number }
 
 func (r *typeResolver) declare(env *Environment, v Expr) (Expr, error) {
+	// Each slot gets an ID, including discarded values. Only named
+	// slots enter the lexical environment or escape into a REPL session.
+	if p, ok := v.(*pattern); ok {
+		ids := make([]Expr, len(p.names))
+		for i, name := range p.names {
+			if named(name, "_") {
+				r.next++
+				ids[i] = integer(r.next)
+				continue
+			}
+			id, err := r.declare(env, name)
+			if err != nil {
+				return nil, err
+			}
+			ids[i] = id
+		}
+		return makeList(ids...), nil
+	}
 	s, ok := v.(Symbol)
 	if !ok || named(v, "&rest") {
 		return nil, fmt.Errorf("type inference requires fixed symbol bindings")
@@ -94,7 +112,7 @@ func (r *typeResolver) reference(env *Environment, s Symbol) (Expr, error) {
 		if id, ok := scope.bindings[key].(typeBinding); ok {
 			return id.Number, nil
 		}
-		if scope == r.standard || scope == r.standard.parent {
+		if scope == r.standard || scope == r.standard.parent || scope == r.derived || (scope == r.standard.parent.parent && s.content == "null") {
 			return Symbol{content: s.content}, nil
 		}
 	}
@@ -102,8 +120,44 @@ func (r *typeResolver) reference(env *Environment, s Symbol) (Expr, error) {
 }
 
 func literalType(v Expr) (Expr, error) {
+	return datumType(v, 0)
+}
+
+func datumType(v Expr, depth int) (Expr, error) {
+	if depth >= 512 {
+		return nil, fmt.Errorf("literal nesting too deep")
+	}
+
 	name := ""
 	switch x := v.(type) {
+	case *Pair, *Vector:
+		var items []Expr
+		tag := "Vector"
+		if vec, ok := v.(*Vector); ok {
+			items = vec.elements
+		} else {
+			tag = "List"
+			n, tail, err := spine(v)
+			if err != nil {
+				return nil, err
+			}
+			if tail != (Nil{}) {
+				tag = "Pairof"
+				p := v.(*Pair)
+				items = []Expr{p.car, p.cdr}
+			} else {
+				items = snapshot(v, n)
+			}
+		}
+		types := make([]Expr, len(items))
+		for i, item := range items {
+			t, err := datumType(item, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			types[i] = t
+		}
+		return &Pair{car: Symbol{content: tag}, cdr: makeList(types...)}, nil
 	case Boolean:
 		if x {
 			name = "True"
@@ -144,6 +198,9 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 	p, ok := v.(*Pair)
 	if !ok {
 		t, err := literalType(v)
+		if n, ok := v.(Number); ok && named(t, "Integer") {
+			return makeList(Symbol{content: "literal"}, t, n), nil
+		}
 		return makeList(Symbol{content: "literal"}, t), err
 	}
 	xs, _ := unpack(p) // AnalyzeCore has validated all shapes.
@@ -166,6 +223,9 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 		if err != nil {
 			return nil, p.origin.wrap(err)
 		}
+		if n, ok := args[0].(Number); ok && named(t, "Integer") {
+			return form("literal", t, n)
+		}
 		return form("literal", t)
 	case "lambda":
 		local := NewEnvironment(env)
@@ -187,18 +247,32 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 		}
 		return node, nil
 	case "set!":
-		s, ok := args[0].(Symbol)
-		if !ok {
-			return nil, fmt.Errorf("unsupported assignment pattern")
+		names := []Expr{args[0]}
+		pattern, destructure := args[0].(*pattern)
+		if destructure {
+			names = pattern.names
 		}
-		id, err := r.reference(env, s)
-		if err != nil {
-			return nil, p.origin.wrap(err)
+		ids := make([]Expr, len(names))
+		for i, name := range names {
+			if destructure && named(name, "_") {
+				ids[i] = name
+				continue
+			}
+			s := name.(Symbol)
+			id, err := r.reference(env, s)
+			if err != nil {
+				return nil, p.origin.wrap(err)
+			}
+			if _, ok := id.(Number); !ok {
+				return nil, p.origin.wrap(fmt.Errorf("cannot assign primitive %s", s.content))
+			}
+			r.written = append(r.written, id)
+			ids[i] = id
 		}
-		if _, ok := id.(Number); !ok {
-			return nil, p.origin.wrap(fmt.Errorf("cannot assign primitive %s", s.content))
+		id := makeList(ids...)
+		if !destructure {
+			id = ids[0]
 		}
-		r.written = append(r.written, id)
 		rhs, err := r.resolve(args[1], env)
 		if err != nil {
 			return nil, err
@@ -278,14 +352,23 @@ func (r *typeResolver) group(bindings, body []Expr, env *Environment) (Expr, err
 		if err != nil {
 			return nil, err
 		}
-		key := row[0].(Symbol)
-		if key.mark != nil && key.mark.local {
-			key.mark = key.mark.previous
+		names := row[:1]
+		if pat, ok := row[0].(*pattern); ok {
+			names = pat.names
 		}
-		if seen[key.key()] {
-			return nil, fmt.Errorf("duplicate type binding %s", key.content)
+		for _, name := range names {
+			if named(name, "_") && isPattern(row[0]) {
+				continue
+			}
+			key := name.(Symbol)
+			if key.mark != nil && key.mark.local {
+				key.mark = key.mark.previous
+			}
+			if seen[key.key()] {
+				return nil, fmt.Errorf("duplicate type binding %s", key.content)
+			}
+			seen[key.key()] = true
 		}
-		seen[key.key()] = true
 		ids[i], values[i] = id, row[1]
 	}
 	for i, v := range values {
@@ -311,12 +394,19 @@ func (r *typeResolver) group(bindings, body []Expr, env *Environment) (Expr, err
 	return makeList(Symbol{content: "group"}, typeComponents(ids, values), result), nil
 }
 
-// Tarjan's algorithm emits dependencies before their users. All numbers
-// in the normalized tree are unique binding IDs (literals carry only types).
+// Tarjan's algorithm emits dependencies before their users. Each slot
+// of a destructured definition depends on the same initializer.
 func typeComponents(ids, values []Expr) Expr {
 	index := map[Expr]int{}
 	for i, id := range ids {
-		index[id] = i
+		if _, ok := id.(Number); ok {
+			index[id] = i
+			continue
+		}
+		slots, _ := unpack(id)
+		for _, slot := range slots {
+			index[slot] = i
+		}
 	}
 	order, low, active := make([]int, len(ids)), make([]int, len(ids)), make([]bool, len(ids))
 	var stack []int
@@ -330,6 +420,9 @@ func typeComponents(ids, values []Expr) Expr {
 		var scan func(Expr)
 		scan = func(v Expr) {
 			if p, ok := v.(*Pair); ok {
+				if named(p.car, "literal") {
+					return
+				}
 				if named(p.car, "ann") {
 					scan(p.cdr.(*Pair).car)
 					return

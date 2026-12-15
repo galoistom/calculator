@@ -303,7 +303,35 @@ Pass one quoted source expression to =type-infer=. Use =begin= to keep definitio
 
 Pass source directly so inference can distinguish =let= from a lambda call. Macro expansion can run transformers. Inference never executes the quoted program body or installs its definitions in the caller.
 
-The current subset supports fixed-arity functions, scalar literals, quoted symbols and the empty list. Conditions require Boolean tests. Branches can have different types. Container inference is planned. Ordinary evaluation remains dynamic.
+User-defined functions currently require fixed arity. Conditions require Boolean tests. Branches can have different types. Ordinary evaluation remains dynamic.
+
+* Collections, promises and multiple results
+
+#+begin_src scheme
+(write (type-of '(map (lambda (x) (* x 2)) '(1 2 3))))
+;; (Listof Integer)
+(write (type-of '(fold + 0 '(1 2 3))))
+;; Integer
+(write (type-of '(apply + (values 1 2))))
+;; Integer
+(write (type-of '(force (delay 42))))
+;; Integer
+(write (type-of
+  '(begin
+     (define (divmod [a : Integer] [b : Integer])
+       (values (quotient a b) (remainder a b)))
+     (define [q _] (divmod 17 5))
+     q)))
+;; Integer
+#+end_src
+
+=cons= produces =(Pairof A B)=. List and vector literals retain their slot types, such as =(List Integer String)= and =(Vector Integer String)=. =Listof= and =Vectorof= describe homogeneous sequences. A constant index selects a slot and fails checking when it exceeds a known bound. A dynamic read returns the union of possible slot types. A dynamic write must be valid for every possible slot.
+
+Writable pairs, lists and vectors require invariant element types. For example, a function accepting =(Listof Number)= could store a fraction, so it cannot take an alias of an integer list. Immutable tuple slots allow covariance. Mutable objects inside a tuple retain their own restrictions.
+
+=values= packs zero arguments as =(Tuple)=, leaves one argument unchanged and packs multiple arguments in order. Bracket targets check the exact count, including discarded slots. A bracket parameter without a known argument shape infers a tuple. =delay= checks the body and produces =(Promise T)=. Only runtime =force= evaluates the delayed expression.
+
+See [[file:stdlib/types/collections.scm][collection signatures and direct call rules]]. Direct =map= supports multiple inputs. Direct =apply= supports fixed lists and tuples, including prefix arguments. Unknown argument counts are restricted to supported variadic operations. First-class aliases use fixed signatures. Bounds that remain unknown are checked at runtime.
 
 * Numeric inference, subtypes and unions
 

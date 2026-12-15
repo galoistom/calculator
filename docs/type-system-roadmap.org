@@ -4,7 +4,7 @@
 
 * 目标与范围
 
-状态：阶段 15–18 已完成，阶段 19–23 待实现。后续阶段的语法、命令和输出均为验收目标。现有动态 Scheme 和 =core-expand= 继续可用。
+状态：阶段 15–19 已完成，M2 已达成，阶段 20–23 待实现。后续阶段的语法、命令和输出均为验收目标。现有动态 Scheme 和 =core-expand= 继续可用。
 
 首要目标是让程序员写普通 Scheme 就能获得有用的静态类型。Lambda 默认推断参数和返回值，递归函数和高阶函数也应尽量免标注。用户可以只约束一个参数，或在对外接口上写完整签名。遇到歧义时，诊断应指出最小的补充标注位置。
 
@@ -84,7 +84,7 @@ Reader → 卫生宏展开与类型语法识别 → Typed Core Scheme
 
 实现见 [[file:../stdlib/types/infer.scm][Scheme 推断器]] 和 [[file:../type_scope.go][绑定解析与 SCC 分组]]。用 =(type-infer '(lambda (x) x))= 查询源表达式。展开时记录标准 =let= 的泛化位置，按依赖顺序处理连续定义和 =letrec=。运行 =go test -run '^TestEvalTypeInference' -count=1 -v .= 可复验。
 
-边界：每次查询独立，支持固定参数、标量和少量单态原语。阶段 16 要求条件为 Boolean、分支类型相同，阶段 18 已支持合并不同分支。调用结果和被写入的绑定不泛化。容器、解构和变长参数暂不参与推断。宏展开可执行转换器，推断不运行程序主体。
+边界：每次查询独立，支持固定参数、标量和少量单态原语。阶段 16 要求条件为 Boolean、分支类型相同，阶段 18 已支持合并不同分支。调用结果和被写入的绑定不泛化。容器和解构在阶段 19 接入，用户定义的变长参数暂不参与推断。宏展开可执行转换器，推断不运行程序主体。
 
 ** DONE 17　双向检查与部分标注
 
@@ -105,7 +105,7 @@ Reader → 卫生宏展开与类型语法识别 → Typed Core Scheme
 
 实现见 [[file:../stdlib/types/infer.scm][双向检查器]]、[[file:../typed_syntax.go][标注识别与擦除]] 和 [[file:../typed_cli.go][命令行入口]]。=type-of= 接收引用的源表达式，=type-check= 可选传入预期类型，成功返回 =#t=。用 =go test -run 'TestEvalTypeChecking|TestEvalTyped|TestTypedCLI' -count=1 -v .= 复验。
 
-边界：独立签名须在同一块中先于定义出现。REPL 按提交保存成功检查的类型绑定，不允许用 =set!= 改写此前已泛化的绑定。检查失败不会执行程序主体，宏展开期间转换器产生的外部副作用不回滚。显式 =All= 和容器推断留待后续阶段。
+边界：独立签名须在同一块中先于定义出现。REPL 按提交保存成功检查的类型绑定，不允许用 =set!= 改写此前已泛化的绑定。检查失败不会执行程序主体，宏展开期间转换器产生的外部副作用不回滚。容器推断在阶段 19 接入，显式 =All= 留到阶段 21。
 
 ** DONE 18　数值约束、子类型与联合类型
 
@@ -119,11 +119,11 @@ Reader → 卫生宏展开与类型语法识别 → Typed Core Scheme
 
 边界：=True= 和 =False= 是布尔单例。精确整数和分数分别推为 =Integer= 和 =Rational=，非精确实数推为 =Real=，非实复数统一为 =Complex=。整数相除保守推为 =Rational=。数值重载作用于直接原语调用，作为值传递时使用已有的固定签名。=+= 的数字与字符串重载无法区分时须局部标注。谓词收窄留到阶段 20。
 
-** TODO 19　集合、Tuple、Promise 和标准库
+** DONE 19　集合、Tuple、Promise 和标准库
 
-- [ ] 支持 =Pairof=、=Listof=、固定长度 =List=、=Vectorof=、=Tuple= 和 =Promise=。为 =map=、=fold=、=apply=、=force= 等建立可实例化签名。
-- [ ] 可写 Pair 和 Vector 采用不变性。不可变 Tuple 的槽位允许协变。对底层使用可变 Pair 的列表，区分只读使用和写入能力，未区分前保守处理。
-- [ ] 对齐现有 =values= 打包规则：零值为空 Tuple，单值原样返回，多值构成 Tuple。解构检查数量，忽略槽仍参与计数。隐式 Thunk 对用户透明。
+- [X] 支持 =Pairof=、=Listof=、固定长度 =List=、=Vectorof=、=Tuple= 和 =Promise=。为 =map=、=fold=、=apply=、=force= 等建立可实例化签名。
+- [X] 可写 Pair 和 Vector 采用不变性。不可变 Tuple 的槽位允许协变。对底层使用可变 Pair 的列表，区分只读使用和写入能力，未区分前保守处理。
+- [X] 对齐现有 =values= 打包规则：零值为空 Tuple，单值原样返回，多值构成 Tuple。解构检查数量，忽略槽仍参与计数。隐式 Thunk 对用户透明。
 
 #+begin_src scheme
 (define (divmod [a : Integer] [b : Integer])
@@ -133,6 +133,10 @@ Reader → 卫生宏展开与类型语法识别 → Typed Core Scheme
 #+end_src
 
 验收：推断开篇的 =map= 示例以及 =(force (delay 42))=。拒绝错误的解构数量、越界的静态索引和经由容器别名写入不兼容值。验证延迟表达式在检查时没有执行。
+
+实现见 [[file:../stdlib/types/collections.scm][容器与标准库签名]]、[[file:../stdlib/types/infer.scm][解构与静态索引检查]] 和 [[file:../type_scope.go][绑定与字面量解析]]。=map= 示例推为 =(Listof Integer)=，=force= 示例和解构后的 =q= 均为 =Integer=。运行 =go test -run 'TestEvalTypeCollections|TestEvalTypedDelayAndValues' -count=1 -v .= 复验。
+
+边界：可写 Pair、Vector 和列表采用不变性，Tuple 槽位协变。动态索引读取合并所有可能的元素类型，写入须满足所有可能的槽位。=list-tail= 保留共享尾部的原类型，无法确定异构尾部形状时保守拒绝。长度未知时仍需运行时检查。缺少实参形状的解构形参按 Tuple 推断。直接调用 =apply= 支持固定列表、Tuple 和部分变长原语，作为值传递时使用固定签名。
 
 ** TODO 20　Occurrence Typing 与条件收窄
 

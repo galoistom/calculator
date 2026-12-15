@@ -37,7 +37,19 @@ func newTypeLibrary(standard *Environment) (*Environment, error) {
 			})
 		})
 	}
-	if err := loadSources(env, "stdlib/types/base.scm", "stdlib/types/subtype.scm", "stdlib/types/unify.scm", "stdlib/types/numeric.scm", "stdlib/types/infer.scm"); err != nil {
+	// Reuse call inference for higher-order procedures. Synthetic arguments
+	// carry types only and retain the source of the outer application.
+	primitive(env, "callback-call", 3, func(a []Expr) (Expr, error) {
+		args, err := unpack(a[2])
+		if err != nil {
+			return nil, err
+		}
+		for i, t := range args {
+			args[i] = makeList(Symbol{content: "literal"}, t)
+		}
+		return &Pair{car: Symbol{content: "call"}, cdr: prepend([]Expr{a[1]}, makeList(args...)), origin: a[0].(*Pair).origin}, nil
+	})
+	if err := loadSources(env, "stdlib/types/base.scm", "stdlib/types/subtype.scm", "stdlib/types/unify.scm", "stdlib/types/numeric.scm", "stdlib/types/collections.scm", "stdlib/types/infer.scm"); err != nil {
 		return nil, err
 	}
 	parse, err := env.Lookup("parse-annotation")

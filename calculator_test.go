@@ -2289,7 +2289,7 @@ func TestEvalTypeInference(t *testing.T) {
 		        (id 1) (id "s"))`: "type mismatch",
 		`(let ((id (lambda (x) x))) (id 1) (set! id (lambda (x) x)) (id "s"))`: "type mismatch",
 		"(/)": "arity mismatch", "undefined": "unbound type",
-		"(lambda xs xs)": "fixed symbol", "(vector 1)": "missing primitive type",
+		"(lambda xs xs)": "fixed symbol", "(make-hash)": "missing primitive type",
 	} {
 		_, err := NewMachine(parseExpr(t, "(type-infer '"+src+")"), env).Run()
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -2500,4 +2500,114 @@ func TestEvalTypeSubtyping(t *testing.T) {
 	  (eq? (type-normalize '(U Integer Any)) 'Any))`, "#t")
 	mustError(t, `(type-unify 'Integer 'Number)`, "cannot unify")
 	mustError(t, `(type-subtype? '_ 'String)`, "closed monotypes")
+}
+
+func TestEvalTypeCollections(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for src, want := range map[string]string{
+		"(map (lambda (x) (* x 2)) '(1 2 3))":                "(Listof Integer)",
+		"(map + '(1 2) '(3 4))":                              "(Listof Integer)",
+		"(vector-map (lambda (x) (/ x 2)) #(1 2))":           "(Vectorof Rational)",
+		"(map force (list (delay 1) (delay 2)))":             "(Listof Integer)",
+		"(filter even? '(1 2 3))":                            "(Listof Integer)",
+		"(fold + 0 '(1 2 3))":                                "Integer",
+		"(fold (lambda (acc x) (+ acc x)) 0 '(1 2 3))":       "Integer",
+		"(apply + 1 '(2 3))":                                 "Integer",
+		"(apply + (values 1 2))":                             "Integer",
+		"(apply + (map identity '(1 2)))":                    "Integer",
+		"(call-with-values (lambda () (values 1 2)) +)":      "Integer",
+		"(lambda (f xs) (map f xs))":                         "(All (A B) (-> (-> A B) (Listof A) (Listof B)))",
+		"(lambda (p) (force p))":                             "(All (A) (-> (Promise A) A))",
+		"(force (delay 42))":                                 "Integer",
+		"(delay 42)":                                         "(Promise Integer)",
+		"(define m map) (m identity '(1)) (m identity '(a))": "(Listof Symbol)",
+		"(define f force) (f (delay 1)) (f (delay #f))":      "False",
+		"(cons 1 null)":                                      "(Pairof Integer Null)",
+		"'(1 . a)":                                           "(Pairof Integer Symbol)",
+		"(define (head xs) (car xs)) (head '(1 2))":          "Integer",
+		"(cdr '(1 a))":                                       "(List Symbol)",
+		"(list 1 #f)":                                        "(List Integer False)",
+		"(ann '(1 2) (Listof Integer))":                      "(Listof Integer)",
+		"(ann (vector 1 2) (Vectorof Integer))":              "(Vectorof Integer)",
+		"(vector-ref #(1 a) 1)":                              "Symbol",
+		"(lambda (i) (list-ref '(1 a) i))":                   "(-> Integer (U Integer Symbol))",
+		"(list-tail '(1 2) 2)":                               "(List)",
+		"(let ((i 1)) (tuple-ref (tuple 42 #t) i))":          "True",
+		"(values)": "(Tuple)", "(values 1)": "Integer", "(tuple 1)": "(Tuple Integer)",
+		"(values 1 #f)": "(Tuple Integer False)",
+		"(define (divmod [a : Integer] [b : Integer]) (values (quotient a b) (remainder a b))) (define [q _] (divmod 17 5)) q": "Integer",
+		"(define [] (values)) 1":                                   "Integer",
+		"(define [x] (values 2)) x":                                "Integer",
+		"(define-values (x _) (values 42 #f)) x":                   "Integer",
+		"(let-values (((x y) (values 2 3))) (+ x y))":              "Integer",
+		"(define [x y] (values 2 3)) (set! [x _] (values y #f)) x": "Integer",
+		"((lambda ([a _]) a) (values 2 #f))":                       "Integer",
+		"(lambda ([x y]) y)":                                       "(All (A B) (-> (Tuple A B) B))",
+		"(let (([_ _] (values 1 #t))) 3)":                          "Integer",
+		"(let ((map (lambda (n) n))) (map 1))":                     "Integer",
+	} {
+		v, err := NewMachine(parseExpr(t, "(type-of '(begin "+src+"))"), env).Run()
+		if err != nil {
+			t.Errorf("%s: %v", src, err)
+			continue
+		}
+		got, err := render(v, writeMode)
+		if err != nil || got != want {
+			t.Errorf("%s: got %s, want %s (%v)", src, got, want, err)
+		}
+	}
+	for src, want := range map[string]string{
+		"(define [a _] (values 1))":                               "destructuring arity",
+		"(let (([a] (tuple 1 2))) a)":                             "destructuring arity",
+		"(define x 1) (set! [x _] 2)":                             "destructuring arity",
+		"(define [x _] (values 1 2)) _":                           "unbound type",
+		"(tuple-ref (tuple 1) 1)":                                 "index out of bounds",
+		"(vector-ref #(1 2) 2)":                                   "index out of bounds",
+		"(list-ref '(a b) -1)":                                    "index out of bounds",
+		"(list-ref (map identity '(1 2)) 2)":                      "index out of bounds",
+		"(define v (make-vector 100000 0)) (vector-ref v 100000)": "index out of bounds",
+		`(define xs (ann (list "x") (Listof String)))
+		 (define p (cons 1 xs)) (define tail (list-tail p 1)) (set-car! tail 1)`: "type mismatch",
+		"(define p (cons 1 2)) (define alias p) (set-car! alias #f)":      "type mismatch",
+		"(define v (vector 1)) (define alias v) (vector-set! alias 0 #f)": "type mismatch",
+		"(define xs (list 1 2)) (define alias xs) (list-set! alias 0 #f)": "type mismatch",
+		"(lambda (i) (vector-set! (vector 1 #f) i 2))":                    "type mismatch",
+		"(ann (cons 1 2) (Pairof Number Number))":                         "type mismatch",
+		"(ann (list 1) (Listof Number))":                                  "type mismatch",
+		"(ann (make-vector 2 1) (Vectorof Number))":                       "type mismatch",
+		"(map + '(1 2) '(2))":                                             "sequence length mismatch",
+		"(map (lambda (x) (* x 2)) '(a b))":                               "type mismatch",
+		"(force 42)":                                                      "type mismatch", "(delay (+ 1 #t))": "type mismatch",
+	} {
+		_, err := NewMachine(parseExpr(t, "(type-check '(begin "+src+"))"), env).Run()
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: expected %s, got %v", src, want, err)
+		}
+	}
+	mustEval(t, `(and (type-subtype? '(Tuple Integer True) '(Tuple Number Boolean))
+		(not (type-subtype? '(Pairof Integer Integer) '(Pairof Number Number)))
+		(not (type-subtype? '(Vectorof Integer) '(Vectorof Number)))
+		(not (type-subtype? '(Listof Integer) '(Listof Number))))`, "#t")
+}
+
+func TestEvalTypedDelayAndValues(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := new(typeSession)
+	for _, step := range []struct{ code, want string }{
+		{`(begin (define hits 0) (define p (delay (begin (set! hits (+ hits 1)) 42))) hits)`, "0"},
+		{`(begin (define [a _] (values (force p) (force p))) (+ hits a))`, "43"},
+		{`(begin (define (first x y) x) (first 42 (set! hits 9)) hits)`, "1"},
+	} {
+		v, err := run(env.parent.compiler.typedStep(parseExpr(t, step.code), env, nil, session, true))
+		if err != nil || Print(v) != step.want {
+			t.Fatalf("%s: got %v %v", step.code, v, err)
+		}
+	}
+	mustEval(t, `(type-check '(force (delay (/ 1 0))))`, "#t")
 }
