@@ -1,3 +1,6 @@
+(defmacro define-data (spec . variants)
+  (data-declarations spec variants))
+
 ; A matcher returns #f on failure or a list of captures on success.
 ; Save suffixes while scanning. Try the longest prefix first, then
 ; backtrack without repeating successful element predicates.
@@ -27,9 +30,9 @@
 (define-syntax match
   (syntax-rules ()
     ((_ value clause ...)
-     (match-compile if lambda begin quote and or match-repeat value clause ...))))
+     (match-compile #f if lambda begin quote and or match-repeat value clause ...))))
 
-(defmacro match-compile (branch fn seq literal both either repeat value . clauses)
+(defmacro match-compile (report branch fn seq literal both either repeat value . clauses)
   (define subject (gensym))
   (define (count-marker x)
     (cond ((or (eq? x '...) (eq? x '___)) 0)
@@ -171,6 +174,10 @@
              (let ((result (save (list (cadr p) path))))
                (check (list seq result #t))
                (walk (if (null? (cdddr p)) (caddr p) (cons 'tuple (cddr p))) result)))
+            ((symbol? (car p))
+             (define fields (save (list data-fields (car p) path)))
+             (check fields)
+             (sequence-pattern (cdr p) fields #f))
             (else (error "match: invalid pattern" p))))
     (walk pat input)
     (define ordered (reverse captures))
@@ -214,10 +221,12 @@
                       ((,fn (,(cadr retry)) ,(options (cddr clause)))
                        (,fn () (,escape ,fail)))))))))
             (else (error "match: invalid (=> id)"))))
+    (define handler (list fn (car plan) (success)))
+    (if report (report clause handler) #f)
     `((,fn (,fail)
         ((,fn (,result)
            (,branch ,result
-                    (,apply (,fn ,(car plan) ,(success)) ,result)
+                    (,apply ,handler ,result)
                     (,fail)))
          ,(cdr plan)))
       (,fn () ,fallback)))

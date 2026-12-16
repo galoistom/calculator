@@ -20,6 +20,8 @@ type compileContext struct {
 	typed       *typedSyntax
 	annotation  annotation
 	derivedForm string
+	plan        *matchPlan
+	handler     *matchClause
 }
 
 func (*compileContext) exprNode()     {}
@@ -172,6 +174,14 @@ func (c *schemeCompiler) expand(ctx *compileContext, v Expr, trace expansionTrac
 				// A local transformer with the same spelling is unrelated.
 				if ctx.typed != nil && len(args) > 0 {
 					switch macro.name {
+					case "match-compile":
+						std, _ := c.host.parent.Lookup(macro.name)
+						if sameObject(macro, std) {
+							// The first macro parameter is a private reporting
+							// hook. Dynamic expansion leaves it disabled.
+							next.plan = &matchPlan{}
+							args[0] = Action{"report-match", next.reportMatch}
+						}
 					case "let", "and", "or":
 						derived, _ := c.derived.Lookup(macro.name)
 						_, namedLet := args[0].(Symbol)
@@ -223,6 +233,10 @@ func (c *schemeCompiler) bridge() {
 		child.depth++
 		child.derivedForm = ""
 		child.annotation = annotation{}
+		child.plan, child.handler = nil, nil
+		if p, ok := a[0].(*Pair); ok && child.typed != nil {
+			child.handler = child.typed.handlers[p]
+		}
 		if p, ok := a[0].(*Pair); ok && p.origin != nil {
 			child.origin = p.origin
 		}
@@ -232,6 +246,12 @@ func (c *schemeCompiler) bridge() {
 	bind("attach-origin", 1, func(ctx *compileContext, a []Expr) evalStep {
 		if p, ok := a[0].(*Pair); ok && p.origin == nil {
 			a[0] = &Pair{car: p.car, cdr: p.cdr, origin: ctx.origin}
+		}
+		if ctx.handler != nil {
+			ctx.handler.handler = a[0].(*Pair)
+		}
+		if ctx.plan != nil {
+			ctx.typed.matches[a[0].(*Pair)] = ctx.plan
 		}
 		if ctx.annotation.datum != nil {
 			node := a[0].(*Pair)

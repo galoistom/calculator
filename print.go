@@ -86,7 +86,7 @@ func (p *valuePrinter) write(value Expr) evalStep {
 			}
 			p.buf.WriteString(Print(v))
 			continue
-		case *Pair, *Tuple, *Vector, *Hash:
+		case *dataValue, *Pair, *Tuple, *Vector, *Hash:
 			if p.active[v] {
 				return finish(nil, errors.New("cannot print cyclic value"))
 			}
@@ -111,6 +111,9 @@ func (p *valuePrinter) write(value Expr) evalStep {
 				p.pending = append(p.pending, printTask{prefix: " . ", value: end})
 			}
 			p.elements(snapshot(x, n), prefix)
+		case *dataValue:
+			p.buf.WriteString("(" + x.tag.name)
+			p.elements(x.fields, true)
 		case *Tuple:
 			p.buf.WriteString("(tuple")
 			p.elements(x.elements, true)

@@ -2784,3 +2784,119 @@ func TestEvalExplicitTypeSession(t *testing.T) {
 		t.Fatalf("got %v, %v", got, err)
 	}
 }
+
+const treeData = `(define-data (Tree A) [Leaf A] [Node (Tree A) (Tree A)])`
+const treeSum = `(define (tree-sum tree)
+  (match tree
+    [(Leaf x) (+ x 0)]
+    [(Node left right) (+ (tree-sum left) (tree-sum right))]))`
+
+func TestEvalDataAndMatch(t *testing.T) {
+	for src, want := range map[string]string{
+		treeData + " " + treeSum + " (tree-sum (Node (Leaf 19) (Leaf 23)))":                             "42",
+		treeData + " (Node (Leaf 1) (Leaf 2))":                                                          "(Node (Leaf 1) (Leaf 2))",
+		treeData + ` (define v (Leaf 3)) (tuple (Tree? v) (Leaf? v) (Node? v) (Tree? (tuple 'Leaf 3)))`: "(tuple #t #t #f #f)",
+		`(define-data Color [Red] [Blue]) (match (Blue) [(Red) 0] [(Blue) 1])`:                          "1",
+		treeData + ` (match (Node (Leaf 1) (Leaf 2)) [(Node (Leaf a) (Leaf b)) (+ a b)] [_ 0])`:         "3",
+		treeData + ` (define n 0)
+		 (match (begin (set! n (+ n 1)) (Leaf 3))
+		   [(Leaf x) #:when (begin (set! n (+ n 1)) #f) 0]
+		   [(Leaf x) (+ n x)] [_ 0])`: "5",
+		`(match (tuple 'add 19 23) [(tuple 'add x y) (+ x y)])`: "42",
+		`(match #t [#t (match #f [#f 42])] [#f 0])`:             "42",
+	} {
+		mustEval(t, src, want)
+		env, err := InitEnvironment()
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := run(env.parent.compiler.typedStep(parseExpr(t, "(begin "+src+")"), env, nil, nil, true))
+		if err != nil || Print(v) != want {
+			t.Errorf("%s: want %s, got %v %v", src, want, v, err)
+		}
+	}
+	mustEval(t, treeData+` (equal? (Leaf 1) (Leaf 1))`, "#t")
+	mustEval(t, treeData+` (define old (Leaf 1)) `+treeData+` (tuple (Tree? old) (equal? old (Leaf 1)))`, "(tuple #f #f)")
+	mustError(t, treeData+` (set-car! (Leaf 1) 2)`, "pair")
+}
+
+func TestEvalTypedMatch(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for src, want := range map[string]string{
+		"(define-data Color [ann] [Blue]) (define (test c) (match c [(ann) 1] [(Blue) 2]))": "(-> Color Integer)",
+		treeData + " " + treeSum:                                            "(-> (Tree Number) Number)",
+		treeData + " Leaf":                                                  "(All (A) (-> A (Tree A)))",
+		treeData + " (inst Node String)":                                    "(-> (Tree String) (Tree String) (Tree String))",
+		treeData + " (Node (Leaf 1) (Leaf 2))":                              "(Tree Integer)",
+		treeData + " (lambda (x) (match x [(Leaf v) v] [_ #f]))":            "(All (A) (-> (Tree A) (U A False)))",
+		"(lambda (x) (match x [#t 1] [#f \"no\"]))":                         "(-> Boolean (U Integer String))",
+		"(lambda (x) (match x ['red 1] ['blue 0]))":                         "(-> (U 'red 'blue) Integer)",
+		"(lambda (x) (match x [(tuple 'add n) (+ n 1)] [(tuple 'zero) 0]))": "(-> (U (Tuple 'add Number) (Tuple 'zero)) Number)",
+		"(define-data (Option A) [Some A] [None]) (lambda (o) (match o [(Some #t) 1] [(Some #f) 0] [(None) 2]))": "(-> (Option Boolean) Integer)",
+		"(lambda ([x : Any]) (match x [(? number? n) (+ n 1)] [_ 0]))":                                           "(-> Any Number)",
+		"(let ((match (lambda (x) x))) (match 42))":                                                              "Integer",
+	} {
+		v, err := NewMachine(parseExpr(t, "(equal? (type-of '(begin "+src+")) '"+want+")"), env).Run()
+		if err != nil || v != Boolean(true) {
+			t.Errorf("%s: want %s, got %v %v", src, want, v, err)
+		}
+	}
+	for src, want := range map[string]string{
+		"(define-data (Option A) [Some A] [None]) (lambda (o) (match o [(Some #t) 1] [(None) 2]))": "Some",
+		"(lambda () (define-data Color [Red]))":                                                    "top-level",
+
+		treeData + " (lambda (t) (match t [(Leaf x) x]))":                                                               "Node",
+		treeData + " (lambda (t) (match t [(Leaf x) #:when #t x] [(Node l r) 0]))":                                      "Leaf",
+		treeData + " (lambda (t) (match t [(Leaf x) x] [(Node x x) 0]))":                                                "Node",
+		treeData + " (match (Leaf 1) [(Leaf x y) x] [_ 0])":                                                             "arity mismatch",
+		treeData + " " + treeSum + " (tree-sum (Leaf \"bad\"))":                                                         "type mismatch",
+		treeData + " (set! Leaf identity)":                                                                              "cannot assign data",
+		treeData + " (define-data Other [Choice Integer]) (ann (Choice 1) (Tree Integer))":                              "type mismatch",
+		"(define-data Bad [Bad Unknown])":                                                                               "invalid type expression",
+		"(define-data Bad [One] [One])":                                                                                 "duplicate data binding",
+		"(lambda (b) (match b [#t 1]))":                                                                                 "False",
+		"(lambda ([x : (U 'red 'blue)]) (match x ['red 1]))":                                                            "blue",
+		"(lambda ([x : Boolean]) (match x [(? boolean? b) 1]))":                                                         "non-exhaustive",
+		"(lambda ([x : Boolean]) (match x [_ #:when #t 1]))":                                                            "non-exhaustive",
+		"(define-data (Option A) [Some A] [None]) (lambda ([o : (Option Boolean)]) (match o [(Some #t) 1] [(None) 2]))": "Some",
+		"(match #t [#t #:when (string-length 1) 0] [_ 2])":                                                              "type mismatch",
+	} {
+		_, err := NewMachine(parseExpr(t, "(type-check '(begin "+src+"))"), env).Run()
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: expected %s, got %v", src, want, err)
+		}
+	}
+}
+
+func TestEvalDataSession(t *testing.T) {
+	for _, execute := range []bool{false, true} {
+		env, err := InitEnvironment()
+		if err != nil {
+			t.Fatal(err)
+		}
+		session := new(typeSession)
+		submit := func(src string) (Expr, error) {
+			return run(env.parent.compiler.typedStep(parseExpr(t, src), env, nil, session, execute))
+		}
+		if _, err := submit(treeData); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := submit("(define-data Tree [Twig])"); err == nil {
+			t.Fatal("accepted duplicate type")
+		}
+		if _, err := submit(treeSum); err != nil {
+			t.Fatal(err)
+		}
+		v, err := submit("(tree-sum (Leaf 42))")
+		want := "'Number"
+		if execute {
+			want = "42"
+		}
+		if err != nil || Print(v) != want {
+			t.Errorf("execute=%v: want %s, got %v %v", execute, want, v, err)
+		}
+	}
+}

@@ -14,10 +14,16 @@ type typedSyntax struct {
 	annotations map[*Pair]annotation
 	signatures  map[*Pair]annotation
 	aliases     []Expr
+	handlers    map[*Pair]*matchClause
+	matches     map[*Pair]*matchPlan
 }
 
 func newTypedSyntax() *typedSyntax {
-	return &typedSyntax{derived: make(map[*Pair]string), annotations: make(map[*Pair]annotation), signatures: make(map[*Pair]annotation)}
+	return &typedSyntax{
+		handlers: make(map[*Pair]*matchClause), matches: make(map[*Pair]*matchPlan),
+		derived: make(map[*Pair]string), annotations: make(map[*Pair]annotation),
+		signatures: make(map[*Pair]annotation),
+	}
 }
 
 func typedKeyword(name string) Symbol {

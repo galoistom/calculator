@@ -266,6 +266,57 @@ pass. It expands the matcher once with =core-expand= before traversing
 the input, rewrites a function definition and a local binding, then
 evaluates the generated program. The final result is 42.
 
+* Algebraic data types
+
+Use =define-data= at the top level to declare a closed set of constructors.
+Each declaration creates a distinct type. Its values have immutable fields.
+The declaration below creates the predicates =Tree?=, =Leaf?= and =Node?=.
+Call a zero-field constructor with parentheses, as in =(None)=.
+
+#+begin_src scheme
+(define-data (Tree A)
+  [Leaf A]
+  [Node (Tree A) (Tree A)])
+
+(define (tree-sum tree)
+  (match tree
+    [(Leaf x) (+ x 0)]
+    [(Node left right) (+ (tree-sum left) (tree-sum right))]))
+
+(tree-sum (Node (Leaf 19) (Leaf 23))) ; 42
+#+end_src
+
+Run =go run . --typed -f examples/tree.scm= to try it. The checker
+infers =(-> (Tree Number) Number)= for =tree-sum=. Removing the second
+clause reports a missing =Node= even if every call currently passes a leaf.
+Dynamic evaluation also supports constructors and patterns. Field types
+are checked in =--check= and =--typed=.
+
+** Typed patterns and coverage
+
+The checker infers input types from constructor patterns and tuple tags.
+A quoted symbol denotes a singleton type, so each tuple tag can carry
+different fields.
+
+#+begin_src scheme
+(define (amount message)
+  (match message
+    [(tuple 'add n) (+ n 1)]
+    [(tuple 'zero) 0]))
+
+(amount (tuple 'add 41)) ; 42
+#+end_src
+
+Coverage checking considers booleans, finite singleton unions, tuples
+and nested constructors. A =#:when= guard, a predicate test or a repeated
+capture can fail, so these clauses cannot establish full coverage. Add
+an unguarded =_= fallback when coverage depends on a runtime test.
+
+Typed patterns support bindings, literals, constructors, =tuple=, =cons=,
+=and= and named predicates. Coverage for =and= is conservative.
+Advanced patterns such as repetition, =app=, =or=, =#:do= and retry
+remain available in dynamic mode.
+
 * Type expressions and unification
 
 Pass quoted type expressions to =type-normalize= and =type-unify=. Use =write= to display the result as Scheme data.

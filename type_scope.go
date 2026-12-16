@@ -32,7 +32,7 @@ func (c *schemeCompiler) typedStep(code Expr, caller *Environment, expected Expr
 			scope := NewEnvironment(prev.scope)
 			r := typeResolver{
 				typedSyntax: ctx.typed, standard: c.host.parent, primitives: c.derived,
-				next: prev.next,
+				next: prev.next, top: scope,
 			}
 			tree, err := r.resolve(core, scope)
 			if err != nil {
@@ -85,13 +85,16 @@ func annotate(expr Expr, a annotation) Expr {
 
 type typeResolver struct {
 	*typedSyntax
-	standard, primitives *Environment
-	next                 int
-	written              []Expr
-	mayRetain            bool
+	top, standard, primitives *Environment
+	next                      int
+	written                   []Expr
+	mayRetain                 bool
 }
 
-type typeBinding struct{ Number }
+type typeBinding struct {
+	Number
+	data *dataProc
+}
 
 func (r *typeResolver) declare(env *Environment, v Expr) (Expr, error) {
 	// Each slot gets an ID, including discarded values. Only named
@@ -118,7 +121,7 @@ func (r *typeResolver) declare(env *Environment, v Expr) (Expr, error) {
 	}
 	r.next++
 	id := integer(r.next)
-	env.defineSymbol(s, typeBinding{id})
+	env.defineSymbol(s, typeBinding{Number: id})
 	return id, nil
 }
 
@@ -212,6 +215,12 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 	if s, ok := v.(Symbol); ok {
 		return r.reference(env, s)
 	}
+	if f, ok := v.(*dataProc); ok {
+		if !f.constructor {
+			return makeList(Symbol{content: "literal"}, makeList(Symbol{content: "->"}, Symbol{content: "Any"}, Symbol{content: "Boolean"})), nil
+		}
+		return makeList(Symbol{content: "data-proc"}, f.family.name, Symbol{content: f.name}), nil
+	}
 	p, ok := v.(*Pair)
 	if !ok {
 		t, err := literalType(v)
@@ -219,6 +228,10 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 			return makeList(Symbol{content: "literal"}, t, n), nil
 		}
 		return makeList(Symbol{content: "literal"}, t), err
+	}
+	if plan := r.matches[p]; plan != nil {
+		node, err := r.resolveMatch(p, plan, env)
+		return node, p.origin.wrap(err)
 	}
 	xs, _ := unpack(p) // AnalyzeCore has validated all shapes.
 	args := xs[1:]
@@ -239,6 +252,9 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 		t, err := literalType(args[0])
 		if err != nil {
 			return nil, p.origin.wrap(err)
+		}
+		if sym, ok := args[0].(Symbol); ok {
+			return form("literal", t, makeList(Symbol{content: "quote"}, sym))
 		}
 		if n, ok := args[0].(Number); ok && named(t, "Integer") {
 			return form("literal", t, n)
@@ -285,6 +301,11 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 			}
 			if _, ok := id.(Number); !ok {
 				return nil, p.origin.wrap(fmt.Errorf("cannot assign primitive %s", s.content))
+			}
+			if val, _ := env.lookupSymbol(s); val != nil {
+				if b, ok := val.(typeBinding); ok && b.data != nil {
+					return nil, p.origin.wrap(fmt.Errorf("cannot assign data binding %s", s.content))
+				}
 			}
 			r.written = append(r.written, id)
 			ids[i] = id
@@ -412,6 +433,21 @@ func (r *typeResolver) group(bindings, body []Expr, env *Environment) (Expr, err
 			}
 			seen[key.key()] = true
 		}
+		if f, ok := row[1].(*dataProc); ok {
+			if env != r.top {
+				return nil, fmt.Errorf("define-data requires a top-level block")
+			}
+			name, ok := row[0].(Symbol)
+			if !ok || name.content != f.name {
+				return nil, fmt.Errorf("invalid data binding")
+			}
+			env.defineSymbol(name, typeBinding{Number: id.(Number), data: f})
+			if f.name == f.family.name.content+"?" {
+				decl := *f.family.declaration
+				decl.origin = b.(*Pair).origin
+				r.aliases = append(r.aliases, &decl)
+			}
+		}
 		ids[i], values[i] = id, row[1]
 	}
 	for i, v := range values {
@@ -463,11 +499,24 @@ func typeComponents(ids, values []Expr) Expr {
 		var scan func(Expr)
 		scan = func(v Expr) {
 			if p, ok := v.(*Pair); ok {
-				if named(p.car, "literal") {
+				if named(p.car, "literal") || named(p.car, "quote") || named(p.car, "data-proc") {
+					return
+				}
+				// Constructor names are metadata, even when a user calls
+				// a nullary variant ann or inst. Only scan child patterns.
+				if named(p.car, "ctor") {
+					fields, _ := unpack(p.cdr)
+					if len(fields) >= 2 {
+						for _, sub := range fields[2:] {
+							scan(sub)
+						}
+					}
 					return
 				}
 				if named(p.car, "ann") || named(p.car, "inst") {
-					scan(p.cdr.(*Pair).car)
+					if args, ok := p.cdr.(*Pair); ok {
+						scan(args.car)
+					}
 					return
 				}
 				scan(p.car)

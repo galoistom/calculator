@@ -18,7 +18,7 @@
       (error "invalid type alias" spec))
   (define name (car parts))
   (if (or (assq name headers) (assq name fixed-arities) (memq name atomic-types)
-          (memq name '(_ TVar Bound Hole All U -> Vector List Tuple)))
+          (memq name '(_ TVar Bound Hole All quote U -> Vector List Tuple)))
       (error "duplicate or reserved type alias" name) #t)
   (define (param acc x)
     (if (and (type-variable-name? x) (not (assq x acc)))
@@ -28,6 +28,12 @@
 
 (define (alias-entry t aliases)
   (assq (if (symbol? t) t (car t)) aliases))
+; Data entries have no alias body. Their fifth field holds the closed
+; set of constructors, with field types scoped over the family parameters.
+(define (data-entry? entry) (and entry (not (caddr entry))))
+(define (alias-ref? t aliases)
+  (define entry (alias-entry t aliases))
+  (and entry (not (data-entry? entry))))
 (define (type-args t) (if (symbol? t) null (cdr t)))
 
 ; Follow only paths without a data constructor. For an exposed parameter,
@@ -35,7 +41,8 @@
 (define (check-guard entry aliases)
   (define (walk t path)
     (define ref (alias-entry t aliases))
-    (cond ((type-tag? t 'Bound) (list t))
+    (cond ((data-entry? ref) null)
+          ((type-tag? t 'Bound) (list t))
           ((type-tag? t 'U) (fold-right append null (map (lambda (x) (walk x path)) (cdr t))))
           (ref
            (define name (car ref))
@@ -51,9 +58,9 @@
   (define (walk t seen)
     (define ref (alias-entry t aliases))
     (or (and ref (eq? (car ref) (car entry)))
-        (and ref (not (memq (car ref) seen))
+        (and ref (not (data-entry? ref)) (not (memq (car ref) seen))
              (walk (caddr ref) (cons (car ref) seen)))
-        (and (pair? t) (not (type-tag? t 'Bound))
+        (and (pair? t) (not (memq (car t) '(Bound quote)))
              (some-type? (lambda (x) (walk x seen)) (cdr t)))))
   (walk (caddr entry) null))
 
@@ -66,14 +73,23 @@
     h)
   (define fresh (map header forms))
   (define (compile h)
-    (define t ((scoped-type-reader headers (cadr h) #t) (caddr (caddr h))))
-    (if (pair? (type-free (monotype t))) (error "unbound type in alias" (car h)) #t)
-    (list (car h) (map cdr (cadr h)) t))
+    (define read (scoped-type-reader headers (cadr h) #t))
+    (define (field datum)
+      (define t (read datum))
+      (if (pair? (type-free (monotype t))) (error "unbound type in alias or data" (car h)) t))
+    (define keys (map cdr (cadr h)))
+    (define body (caddr (caddr h)))
+    (if (eq? (car (caddr h)) 'define-data)
+        (list (car h) keys #f #t
+              (map (lambda (row) (cons (car row) (map field (cdr row)))) body))
+        (list (car h) keys (field body))))
   (define entries (map (lambda (h) (at-type-source (caddr h) compile h)) fresh))
   (define aliases (append entries previous))
   (define (finish entry h)
-    (at-type-source (caddr h) check-guard entry aliases)
-    (append entry (list (recursive-alias? entry aliases))))
+    (if (data-entry? entry) entry
+        (begin
+          (at-type-source (caddr h) check-guard entry aliases)
+          (append entry (list (recursive-alias? entry aliases))))))
   (append (map finish entries fresh) previous))
 
 ; Preserve recursive names below constructors. Only expose the outer
@@ -82,10 +98,10 @@
   (define (expand x) (expand-type x aliases #f))
   (define ref (alias-entry t aliases))
   (cond ((null? aliases) t)
-        ((and ref (or expose (not (cadddr ref))))
+        ((and ref (not (data-entry? ref)) (or expose (not (cadddr ref))))
          (expand-type (replace-bound (caddr ref) (cadr ref) (map expand (type-args t)))
                       aliases expose))
-        ((or (symbol? t) (memq (car t) '(Bound Hole TVar))) t)
+        ((or (symbol? t) (memq (car t) '(Bound Hole TVar quote))) t)
         ((type-tag? t 'All) (list 'All (cadr t) (expand (caddr t))))
         ((type-tag? t 'U)
          (union-type (map (lambda (x) (expand-type x aliases expose)) (cdr t))))

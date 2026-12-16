@@ -40,7 +40,7 @@ func registerControl(env *Environment) {
 				}
 				for _, proc := range a {
 					switch proc.(type) {
-					case Action, Procedure, contextualAction, *Continuation:
+					case Action, *dataProc, Procedure, contextualAction, *Continuation:
 					default:
 						return finish(nil, errors.New("dynamic-wind expects three procedures"))
 					}

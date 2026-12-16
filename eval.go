@@ -553,7 +553,7 @@ func evalExpression(exp Expr, env *Environment) evalStep {
 		return finish(nil, nil)
 	}
 	switch x := exp.(type) {
-	case *Tuple, *Continuation, *Port, eofObject, *Environment, Boolean, Character, *Promise, *Thunk, Number, *String, Action, contextualAction, Procedure, Macro:
+	case *dataProc, *dataValue, *Tuple, *Continuation, *Port, eofObject, *Environment, Boolean, Character, *Promise, *Thunk, Number, *String, Action, contextualAction, Procedure, Macro:
 		return finish(x, nil)
 	case *Vector:
 		return returned(syntaxDatum(x))

@@ -46,6 +46,8 @@ func applyExpressions(proc Expr, args []Expr, env *Environment) evalStep {
 		return arguments("continuation", args, env, func(v []Expr) evalStep { return evalStep{kind: transfer, target: p, value: pack(v)} })
 	case contextualAction:
 		return p.call(args, env)
+	case *dataProc:
+		return applyExpressions(p.Action, args, env)
 	case Action:
 		return arguments(p.name, args, env, func(a []Expr) evalStep { return finish(p.f(a)) })
 	case Procedure:

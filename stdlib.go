@@ -80,6 +80,7 @@ func primitive(env *Environment, name string, n int, f func([]Expr) (Expr, error
 }
 
 func registerBase(env *Environment) {
+	registerData(env)
 	primitive(env, "bracket?", 1, func(a []Expr) (Expr, error) { return truth(isPattern(a[0])), nil })
 	primitive(env, "bracket->list", 1, func(a []Expr) (Expr, error) {
 		p, ok := a[0].(*pattern)
@@ -90,7 +91,7 @@ func registerBase(env *Environment) {
 	})
 	primitive(env, "procedure?", 1, func(a []Expr) (Expr, error) {
 		switch a[0].(type) {
-		case *Continuation, Procedure, Action, contextualAction:
+		case *Continuation, Procedure, Action, *dataProc, contextualAction:
 			return truth(true), nil
 		}
 		return truth(false), nil
@@ -167,7 +168,12 @@ func compareStep(a, b Expr) evalStep {
 				}
 				seen[key] = true
 				pending = append(pending, comparison{x.cdr, y.cdr}, comparison{x.car, y.car})
-			case *Vector, *Tuple:
+			case *Vector, *Tuple, *dataValue:
+				if v, ok := l.(*dataValue); ok {
+					if w, ok := r.(*dataValue); !ok || w.tag != v.tag {
+						return returned(Boolean(false))
+					}
+				}
 				xs := sequenceElements(x)
 				ys := sequenceElements(r)
 				if reflect.TypeOf(l) != reflect.TypeOf(r) || len(xs) != len(ys) {
@@ -193,6 +199,8 @@ func sequenceElements(v Expr) []Expr {
 	switch x := v.(type) {
 	case *Vector:
 		return x.elements
+	case *dataValue:
+		return x.fields
 	case *Tuple:
 		return x.elements
 	}

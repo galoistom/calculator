@@ -48,6 +48,7 @@
           ((type-variable-name? t) (variable t bound))
           ((not (and (pair? t) (list? t) (symbol? (car t))))
            (error "invalid type expression" t))
+          ((and (eq? (car t) 'quote) (= (length t) 2) (symbol? (cadr t))) t)
           ((eq? (car t) 'U)
            ; Validate cycles before a wider union arm can hide them.
            (define members (map (lambda (arg) (parse arg bound #f)) (cdr t)))

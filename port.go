@@ -177,7 +177,7 @@ func (s *ports) withFile(name string, args []Expr, env *Environment) evalStep {
 			return finish(nil, fmt.Errorf("%s expects a filename", name))
 		}
 		switch values[1].(type) {
-		case *Continuation, Procedure, Action, contextualAction:
+		case *Continuation, Procedure, Action, *dataProc, contextualAction:
 		default:
 			return finish(nil, fmt.Errorf("%s expects a procedure", name))
 		}
