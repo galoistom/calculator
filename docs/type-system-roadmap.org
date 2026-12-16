@@ -4,7 +4,7 @@
 
 * 目标与范围
 
-状态：阶段 15–19 已完成，M2 已达成，阶段 20–23 待实现。后续阶段的语法、命令和输出均为验收目标。现有动态 Scheme 和 =core-expand= 继续可用。
+状态：阶段 15–20 已完成，M2 已达成，阶段 21–23 待实现。后续阶段的语法、命令和输出均为验收目标。现有动态 Scheme 和 =core-expand= 继续可用。
 
 首要目标是让程序员写普通 Scheme 就能获得有用的静态类型。Lambda 默认推断参数和返回值，递归函数和高阶函数也应尽量免标注。用户可以只约束一个参数，或在对外接口上写完整签名。遇到歧义时，诊断应指出最小的补充标注位置。
 
@@ -84,7 +84,7 @@ Reader → 卫生宏展开与类型语法识别 → Typed Core Scheme
 
 实现见 [[file:../stdlib/types/infer.scm][Scheme 推断器]] 和 [[file:../type_scope.go][绑定解析与 SCC 分组]]。用 =(type-infer '(lambda (x) x))= 查询源表达式。展开时记录标准 =let= 的泛化位置，按依赖顺序处理连续定义和 =letrec=。运行 =go test -run '^TestEvalTypeInference' -count=1 -v .= 可复验。
 
-边界：每次查询独立，支持固定参数、标量和少量单态原语。阶段 16 要求条件为 Boolean、分支类型相同，阶段 18 已支持合并不同分支。调用结果和被写入的绑定不泛化。容器和解构在阶段 19 接入，用户定义的变长参数暂不参与推断。宏展开可执行转换器，推断不运行程序主体。
+边界：每次查询独立，支持固定参数、标量和少量单态原语。阶段 16 要求条件为 Boolean、分支类型相同，阶段 18 已支持合并不同分支，阶段 20 已采用 Scheme 真值规则。调用结果和被写入的绑定不泛化。容器和解构在阶段 19 接入，用户定义的变长参数暂不参与推断。宏展开可执行转换器，推断不运行程序主体。
 
 ** DONE 17　双向检查与部分标注
 
@@ -117,7 +117,7 @@ Reader → 卫生宏展开与类型语法识别 → Typed Core Scheme
 
 实现见 [[file:../stdlib/types/numeric.scm][数值约束求解]]、[[file:../stdlib/types/subtype.scm][子类型与联合化简]] 和 [[file:../stdlib/types/infer.scm][推断器]]。数值输入采用所有用途允许的最宽上界，计算结果从最小可行类型向上求解。闭包捕获的变量保留到外层求解。运行 =go test -run 'TestEvalTypePromotion|TestEvalTypeSubtyping' -count=1 -v .= 复验。
 
-边界：=True= 和 =False= 是布尔单例。精确整数和分数分别推为 =Integer= 和 =Rational=，非精确实数推为 =Real=，非实复数统一为 =Complex=。整数相除保守推为 =Rational=。数值重载作用于直接原语调用，作为值传递时使用已有的固定签名。=+= 的数字与字符串重载无法区分时须局部标注。谓词收窄留到阶段 20。
+边界：=True= 和 =False= 是布尔单例。精确整数和分数分别推为 =Integer= 和 =Rational=，非精确实数推为 =Real=，非实复数统一为 =Complex=。整数相除保守推为 =Rational=。数值重载作用于直接原语调用，作为值传递时使用已有的固定签名。=+= 的数字与字符串重载无法区分时须局部标注。谓词收窄见阶段 20。
 
 ** DONE 19　集合、Tuple、Promise 和标准库
 
@@ -138,12 +138,16 @@ Reader → 卫生宏展开与类型语法识别 → Typed Core Scheme
 
 边界：可写 Pair、Vector 和列表采用不变性，Tuple 槽位协变。动态索引读取合并所有可能的元素类型，写入须满足所有可能的槽位。=list-tail= 保留共享尾部的原类型，无法确定异构尾部形状时保守拒绝。长度未知时仍需运行时检查。缺少实参形状的解构形参按 Tuple 推断。直接调用 =apply= 支持固定列表、Tuple 和部分变长原语，作为值传递时使用固定签名。
 
-** TODO 20　Occurrence Typing 与条件收窄
+** DONE 20　Occurrence Typing 与条件收窄
 
-- [ ] 为 =number?=、=string?=、=pair?= 等谓词建立真假分支命题，按绑定身份细化 =if=、=and=、=or= 的局部环境。
-- [ ] 遵循只有 =#f= 为假的规则。对可能经 =set!=、可变别名、延迟计算或续延恢复而失效的事实，保守地撤销收窄。
+- [X] 为 =number?=、=string?=、=pair?= 等谓词建立真假分支命题，按绑定身份细化 =if=、=and=、=or= 的局部环境。
+- [X] 遵循只有 =#f= 为假的规则。对可能经 =set!=、可变别名、延迟计算或续延恢复而失效的事实，保守地撤销收窄。
 
 验收：输入类型为 =(U String (Listof Integer))= 时，两个分支可分别使用 =string-length= 与 =length=。局部重定义的 =string?= 不获得内置谓词的收窄能力。
+
+实现见 [[file:../stdlib/types/occurrence.scm][条件分析]] 和 [[file:../type_scope.go][绑定解析]]。标准 =and= 与 =or= 保留短路路径，=not= 交换真假命题。只有 =#f= 为假。=(or 0 "missing")= 的结果为整数 0。运行 =go test -run 'TestEvalOccurrenceTyping|TestEvalTypedShortCircuit|TestEvalTypedREPLFacts' -count=1 -v .= 复验。
+
+边界：只对直接调用的已知谓词和稳定变量收窄。写入扫描覆盖闭包和延迟表达式，容器槽位不跨读取保留事实。=pair?= 对 =Any= 提供只读 =Pair= 视图。REPL 记录前次提交可能写入的绑定，可能保存闭包或惰性参数时不收窄顶层变量。类型检查器尚无续延签名，包含未支持的续延操作时拒绝检查。
 
 ** TODO 21　显式泛型与递归类型
 

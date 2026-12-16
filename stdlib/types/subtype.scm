@@ -24,6 +24,8 @@
         ((or (and (type-tag? a 'List) (type-tag? b 'Listof))
              (and (type-tag? a 'Vector) (type-tag? b 'Vectorof)))
          (all-types? (lambda (x) (equal? x (cadr b))) (cdr a)))
+        ((eq? b 'Pair)
+         (or (type-tag? a 'Pairof) (and (type-tag? a 'List) (pair? (cdr a)))))
         ((numeric-type? a) (if (memq b (memq a numeric-tower)) #t #f))
         ((memq a '(True False)) (eq? b 'Boolean))
         ((and (type-tag? a '->) (type-tag? b '->)) (arrow-subtype? a b))

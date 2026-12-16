@@ -8,11 +8,12 @@ type typeSession struct {
 	scope   *Environment
 	entries Expr
 	next    int
+	written Expr
 }
 
 func (c *schemeCompiler) typedStep(code Expr, caller *Environment, expected Expr, session *typeSession, execute bool) evalStep {
 	return c.ready(func() evalStep {
-		prev := typeSession{scope: caller, entries: Nil{}}
+		prev := typeSession{scope: caller, entries: Nil{}, written: Nil{}}
 		if session != nil && session.scope != nil {
 			prev = *session
 		}
@@ -28,7 +29,10 @@ func (c *schemeCompiler) typedStep(code Expr, caller *Environment, expected Expr
 				return finish(nil, err)
 			}
 			scope := NewEnvironment(prev.scope)
-			r := typeResolver{typedSyntax: ctx.typed, standard: c.host.parent, derived: c.derived, next: prev.next}
+			r := typeResolver{
+				typedSyntax: ctx.typed, standard: c.host.parent, primitives: c.derived,
+				next: prev.next,
+			}
 			tree, err := r.resolve(core, scope)
 			if err != nil {
 				return finish(nil, err)
@@ -46,12 +50,18 @@ func (c *schemeCompiler) typedStep(code Expr, caller *Environment, expected Expr
 					exports = append(exports, b.Number)
 				}
 			}
-			inputs := []Expr{tree, makeList(r.written...), prev.entries, makeList(exports...)}
+			// A previously submitted closure can still assign its captured
+			// binding. Keep those writes across submissions, even in check mode.
+			written := prepend(r.written, prev.written)
+			// REPL definitions and assignments can retain closures or promises
+			// across future mutations that the current write scan cannot see.
+			escapes := session != nil && (r.mayRetain || len(exports) != 0 || len(r.written) != 0)
+			inputs := []Expr{tree, written, prev.entries, makeList(exports...), Boolean(escapes)}
 			return await("check program", tailValues(c.infer, inputs, caller), func(v Expr) evalStep {
 				values := v.(*Tuple).elements
 				commit := func(result Expr) evalStep {
 					if session != nil {
-						*session = typeSession{scope, values[1], r.next}
+						*session = typeSession{scope: scope, entries: values[1], next: r.next, written: values[2]}
 					}
 					return returned(result)
 				}
@@ -70,9 +80,10 @@ func annotate(expr Expr, a annotation) Expr {
 
 type typeResolver struct {
 	*typedSyntax
-	standard, derived *Environment
-	next              int
-	written           []Expr
+	standard, primitives *Environment
+	next                 int
+	written              []Expr
+	mayRetain            bool
 }
 
 type typeBinding struct{ Number }
@@ -112,7 +123,8 @@ func (r *typeResolver) reference(env *Environment, s Symbol) (Expr, error) {
 		if id, ok := scope.bindings[key].(typeBinding); ok {
 			return id.Number, nil
 		}
-		if scope == r.standard || scope == r.standard.parent || scope == r.derived || (scope == r.standard.parent.parent && s.content == "null") {
+		constant := scope == r.standard.parent.parent && (s.content == "null" || s.content == "true" || s.content == "false")
+		if scope == r.standard || scope == r.standard.parent || scope == r.primitives || constant {
 			return Symbol{content: s.content}, nil
 		}
 	}
@@ -228,6 +240,9 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 		}
 		return form("literal", t)
 	case "lambda":
+		// Includes the closure produced by delay. A mutable container
+		// may retain it even without a new top-level definition.
+		r.mayRetain = true
 		local := NewEnvironment(env)
 		params, _ := parameters(args[0])
 		for i, param := range params {
@@ -286,12 +301,28 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 	case "begin":
 		return r.sequence(args, env)
 	case "if":
-	default:
-		tag = "call"
-		if r.lets[p] {
-			tag = "let"
+		if r.derived[p] == "and" {
+			// (if first rest #f)
+			tag, args = "and", args[:2]
 		}
-		args = xs
+	default:
+		switch r.derived[p] {
+		case "or":
+			// syntax.scm saves the first value and delays the rest in
+			// a zero-argument closure. Check each source operand once.
+			if len(args) != 2 {
+				return nil, p.origin.wrap(fmt.Errorf("invalid or expansion"))
+			}
+			fallback, err := unpack(args[1])
+			if err != nil || len(fallback) != 3 || !named(fallback[0], "lambda") {
+				return nil, p.origin.wrap(fmt.Errorf("invalid or fallback"))
+			}
+			tag, args = "or", []Expr{args[0], fallback[2]}
+		case "let":
+			tag, args = "let", xs
+		default:
+			tag, args = "call", xs
+		}
 	}
 	for i, arg := range args {
 		node, err := r.resolve(arg, NewEnvironment(env))
@@ -299,6 +330,13 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 			return nil, p.origin.wrap(err)
 		}
 		args[i] = node
+	}
+	if tag == "call" {
+		// A user procedure can store a lazy argument without forcing it.
+		fn, direct := args[0].(Symbol)
+		if !direct || fn.content == "apply" {
+			r.mayRetain = true
+		}
 	}
 	if tag == "let" && named(args[0].(*Pair).car, "ann") {
 		// An annotated let is lowered through a synthetic lambda. Keep

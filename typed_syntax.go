@@ -9,13 +9,13 @@ type annotation struct {
 	origin *Origin
 }
 type typedSyntax struct {
-	lets        map[*Pair]bool
+	derived     map[*Pair]string
 	annotations map[*Pair]annotation
 	signatures  map[*Pair]annotation
 }
 
 func newTypedSyntax() *typedSyntax {
-	return &typedSyntax{make(map[*Pair]bool), make(map[*Pair]annotation), make(map[*Pair]annotation)}
+	return &typedSyntax{make(map[*Pair]string), make(map[*Pair]annotation), make(map[*Pair]annotation)}
 }
 
 func typedKeyword(name string) Symbol {

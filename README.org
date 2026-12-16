@@ -303,7 +303,27 @@ Pass one quoted source expression to =type-infer=. Use =begin= to keep definitio
 
 Pass source directly so inference can distinguish =let= from a lambda call. Macro expansion can run transformers. Inference never executes the quoted program body or installs its definitions in the caller.
 
-User-defined functions currently require fixed arity. Conditions require Boolean tests. Branches can have different types. Ordinary evaluation remains dynamic.
+User-defined functions currently require fixed arity. Only =#f= is false in conditions. Branches can have different types. Ordinary evaluation remains dynamic.
+
+* Occurrence typing
+
+A direct predicate call can narrow a stable variable in both branches. The checker uses the binding of the predicate, so a local function named =string?= has no special privileges.
+
+#+begin_src scheme
+(define (size [x : (U String (Listof Integer))])
+  (if (string? x) (string-length x) (length x)))
+(size "abc")    ; 3
+(size '(1 2))   ; 2
+
+(define (width [s : (U False String)])
+  (and s (string-length s)))  ; (U False Integer)
+#+end_src
+
+=and= checks each later operand under the preceding true outcomes. =or= uses the false outcomes. Both preserve operand values. For example, =(or 0 "missing")= returns =0=. =not= reverses the facts from its argument.
+
+Predicates include =number?=, =string?=, =pair?=, =null?=, =list?=, =vector?= and =boolean?=. Testing an =Any= value with =pair?= gives a read-only =Pair= view. Its =car= and =cdr= have type =Any=. Writing requires known slot types.
+
+The checker tracks identifiers, skips bindings assigned with =set!= and makes no assumptions about repeated container reads. Bind a read to a fresh local variable to test and reuse the same value. The typed REPL also avoids narrowing top-level bindings in submissions that can retain a closure, promise or delayed argument. Function parameters can still narrow locally.
 
 * Collections, promises and multiple results
 

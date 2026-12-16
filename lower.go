@@ -14,12 +14,12 @@ type schemeCompiler struct {
 }
 
 type compileContext struct {
-	env        *Environment
-	origin     *Origin
-	depth      int
-	typed      *typedSyntax
-	annotation annotation
-	letForm    bool
+	env         *Environment
+	origin      *Origin
+	depth       int
+	typed       *typedSyntax
+	annotation  annotation
+	derivedForm string
 }
 
 func (*compileContext) exprNode()     {}
@@ -168,10 +168,18 @@ func (c *schemeCompiler) expand(ctx *compileContext, v Expr, trace expansionTrac
 				origin.Macros = append(slices.Clip(origin.Macros), macro.name)
 				next := *ctx
 				next.origin = origin
-				if ctx.typed != nil && macro.name == "let" && len(args) > 0 {
-					derived, _ := c.derived.Lookup("let")
-					_, namedLet := args[0].(Symbol)
-					next.letForm = !namedLet && macro.rules == derived.(Macro).rules
+				// Only the compiler's own macros have these lowering rules.
+				// A local transformer with the same spelling is unrelated.
+				if ctx.typed != nil && len(args) > 0 {
+					switch macro.name {
+					case "let", "and", "or":
+						derived, _ := c.derived.Lookup(macro.name)
+						_, namedLet := args[0].(Symbol)
+						if macro.rules == derived.(Macro).rules &&
+							((macro.name == "let" && !namedLet) || (macro.name != "let" && len(args) > 1)) {
+							next.derivedForm = macro.name
+						}
+					}
 				}
 				return push(trace.expand(macro, args, ctx.env, returned), frame{name: "core rewrite", unwind: origin.wrap, resume: func(code Expr) evalStep { return c.expand(&next, code, trace) }})
 			}
@@ -213,7 +221,7 @@ func (c *schemeCompiler) bridge() {
 		}
 		child := *ctx
 		child.depth++
-		child.letForm = false
+		child.derivedForm = ""
 		child.annotation = annotation{}
 		if p, ok := a[0].(*Pair); ok && p.origin != nil {
 			child.origin = p.origin
@@ -232,8 +240,8 @@ func (c *schemeCompiler) bridge() {
 			}
 			ctx.typed.annotations[node] = ctx.annotation
 		}
-		if ctx.letForm {
-			ctx.typed.lets[a[0].(*Pair)] = true
+		if ctx.derivedForm != "" {
+			ctx.typed.derived[a[0].(*Pair)] = ctx.derivedForm
 		}
 		return returned(a[0])
 	})

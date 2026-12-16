@@ -2265,7 +2265,7 @@ func TestEvalTypeInference(t *testing.T) {
 		`(letrec ((use (lambda (x) (id 1) (id x))) (id (lambda (y) y))) use)`: "(All (X) (-> X X))",
 		`(begin (define (even n) (if (= n 0) #t (odd (- n 1))))
 		        (define (odd n) (if (zero? n) #f (even (- n 1)))) even)`: "(-> Number Boolean)",
-		`(letrec ((f (lambda (x) (g x))) (g (lambda (x) (if x (f #f) 1)))) g)`: "(-> Boolean Integer)",
+		`(letrec ((f (lambda (x) (g x))) (g (lambda (x) (if x (f #f) 1)))) g)`: "(-> False Integer)",
 		`(let loop ((i 3)) (if (zero? i) #t (loop (- i 1))))`:                  "True",
 		`(let ((id ((lambda (f) f) (lambda (x) x)))) id)`:                      "(-> X X)",
 		`(begin (define-syntax with-id (syntax-rules () ((_ x) (let ((id 1)) x))))
@@ -2279,8 +2279,8 @@ func TestEvalTypeInference(t *testing.T) {
 	}
 	for src, want := range map[string]string{
 		"(lambda (x) (x x))":                                           "occurs check",
-		"(lambda (x) (if 1 x #t))":                                     "type mismatch",
-		"(lambda (x) (set! x 1) (not x))":                              "type mismatch",
+		"(lambda (x) (if 1 (string-length #t) x))":                     "type mismatch",
+		"(lambda (x) (set! x 1) (string-length x))":                    "type mismatch",
 		"(begin (define (f x) (f (lambda () x))) f)":                   "occurs check",
 		`((lambda (id) (id 1) (id "s")) (lambda (x) x))`:               "type mismatch",
 		`(let ((id ((lambda (f) f) (lambda (x) x)))) (id 1) (id "s"))`: "type mismatch",
@@ -2437,8 +2437,8 @@ func TestEvalTypePromotion(t *testing.T) {
 		"(lambda (x) (+ x x) (string-length x))":                                      "(-> String Integer)",
 		"(lambda ([x : String]) (+ x x))":                                             "(-> String String)",
 		"(lambda ([x : Nothing]) x)":                                                  "(-> Nothing Nothing)",
-		"(lambda (x) (if x 1 #t))":                                                    "(-> Boolean (U Integer True))",
-		"(lambda (x) (if x #t #f))":                                                   "(-> Boolean Boolean)",
+		"(lambda (x) (if x 1 #t))":                                                    "(All (A) (-> A (U Integer True)))",
+		"(lambda (x) (if x #t #f))":                                                   "(All (A) (-> A Boolean))",
 		`(if #t 1 "x")`:                                                               "(U Integer String)",
 		`(if #f (if #t 1 "x") 1/2)`:                                                   "(U String Rational)",
 		"(if #t 1 1.0)":                                                               "Real",
@@ -2610,4 +2610,110 @@ func TestEvalTypedDelayAndValues(t *testing.T) {
 		}
 	}
 	mustEval(t, `(type-check '(force (delay (/ 1 0))))`, "#t")
+}
+
+func TestEvalOccurrenceTyping(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for src, want := range map[string]string{
+		"(lambda ([x : (U String (Listof Integer))]) (if (string? x) (string-length x) (length x)))":              "(-> (U String (Listof Integer)) Integer)",
+		"(lambda ([x : (U String Integer)]) (if (number? x) (* x x) (string-length x)))":                          "(-> (U String Integer) Integer)",
+		"(lambda ([x : (U String Integer)]) (if (not (string? x)) (+ x 1) (string-length x)))":                    "(-> (U String Integer) Integer)",
+		"(lambda ([x : (U (Pairof Integer String) String)]) (if (pair? x) (cdr x) x))":                            "(-> (U (Pairof Integer String) String) String)",
+		"(lambda ([x : (U String (Listof Integer))]) (if (or (pair? x) (null? x)) (length x) (string-length x)))": "(-> (U String (Listof Integer)) Integer)",
+		"(lambda ([x : (U String Integer)]) (and (string? x) (string-length x)))":                                 "(-> (U String Integer) (U False Integer))",
+		"(lambda ([x : (U String Integer)]) (or (string? x) (+ x 1)))":                                            "(-> (U String Integer) (U True Integer))",
+		"(lambda ([x : (U String Integer False)]) (if (and x (not (string? x))) (+ x 1) 0))":                      "(-> (U String Integer False) Integer)",
+		"(lambda ([x : (U String Integer False)]) (if (or (not x) (string? x)) 0 (+ x 1)))":                       "(-> (U String Integer False) Integer)",
+		"(lambda ([x : (U String Integer)]) (if (and (string? x) (> (string-length x) 0)) (string-length x) 0))":  "(-> (U String Integer) Integer)",
+		"(lambda ([x : (U String False)]) (if x (string-length x) 0))":                                            "(-> (U String False) Integer)",
+		`(lambda ([x : (U String False)]) (or x "empty"))`:                                                        "(-> (U String False) String)",
+		"(lambda ([x : Any]) (if (pair? x) (car x) 0))":                                                           "(-> Any Any)",
+		"(lambda ([x : Any]) (if (string? x) (string-length x) 0))":                                               "(-> Any Integer)",
+		"(lambda ([x : (U Integer String)]) (if (string? x) (let ((x 1)) (set! x 2)) 0))":                         "(-> (U Integer String) (U Symbol Integer))",
+		`(let ((or (lambda (a b) b))) (or 1 "s"))`:                                                                "String",
+		"(and)": "True", "(or)": "False", "(and #f 2)": "False", "(or #f 0 #f)": "Integer", "(if 1 2 3)": "Integer", "(not 1)": "Boolean",
+	} {
+		got, err := NewMachine(parseExpr(t, "(type-of '"+src+")"), env).Run()
+		if err != nil {
+			t.Errorf("%s: %v", src, err)
+			continue
+		}
+		actual, err := render(got, writeMode)
+		if err != nil || actual != want {
+			t.Errorf("%s: got %s, want %s (%v)", src, actual, want, err)
+		}
+	}
+	for _, src := range []string{
+		"(let ((string? (lambda (y) #t))) (if (string? x) (string-length x) 0))",
+		"(let ((p string?)) (if (p x) (string-length x) 0))",
+		"(if (string? x) (let ((x 42)) (string-length x)) 0)",
+		"(if (string? x) (begin (set! x 42) (string-length x)) 0)",
+		"(begin (define (mutate) (set! x 42)) (if (string? x) (begin (mutate) (string-length x)) 0))",
+		"(let ((p (delay (set! x 42)))) (if (string? x) (begin (force p) (string-length x)) 0))",
+		"(let ((p (vector x))) (if (string? (vector-ref p 0)) (begin (vector-set! p 0 42) (string-length (vector-ref p 0))) 0))",
+		"(if (or (string? x) (number? x)) (string-length x) 0)",
+		"(if (and (string? x) #f) 0 (+ x 1))",
+		"(begin (if (string? x) 1 2) (string-length x))",
+	} {
+		code := "(type-check '(lambda ([x : (U String Integer)]) " + src + "))"
+		_, err := NewMachine(parseExpr(t, code), env).Run()
+		if err == nil || !strings.Contains(err.Error(), "type mismatch") {
+			t.Errorf("%s: expected mismatch, got %v", src, err)
+		}
+	}
+	mustError(t, `(type-check '(lambda ([x : Any]) (if (pair? x) (set-car! x 42) 0)))`, "unknown writable pair")
+}
+
+func TestEvalTypedShortCircuit(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for src, want := range map[string]string{
+		`(begin (define (size [x : (U String (Listof Integer))]) (if (string? x) (string-length x) (length x))) (+ (size "abc") (size '(1 2))))`: "5",
+		`(begin (define n 0) (or (begin (set! n (+ n 1)) 0) (set! n 10)) n)`:                                                                     "1",
+		`(begin (define n 0) (and #f (set! n 10)) n)`:                                                                                            "0",
+		`(if '() 42 0)`: "42", `(or #f "" 3)`: "", `(and 0 #t 3)`: "3",
+	} {
+		got, err := run(env.parent.compiler.typedStep(parseExpr(t, src), NewEnvironment(env), nil, nil, true))
+		if err != nil || Print(got) != want {
+			t.Errorf("%s: got %v, want %s (%v)", src, got, want, err)
+		}
+	}
+}
+
+func TestEvalTypedREPLFacts(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := new(typeSession)
+	submit := func(code string) error {
+		_, err := run(env.parent.compiler.typedStep(parseExpr(t, code), env, nil, session, true))
+		return err
+	}
+	if err := submit(`(define x : (U String Integer) "a")`); err != nil {
+		t.Fatal(err)
+	}
+	if err := submit(`(define thunk (if (string? x) (delay (string-length x)) (delay 0)))`); err == nil {
+		t.Fatal("retained a refinement across a future REPL write")
+	}
+	if err := submit(`(if (string? x) (string-length x) 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := submit(`(define v (vector (delay 0)))`); err != nil {
+		t.Fatal(err)
+	}
+	if err := submit(`(vector-set! v 0 (if (string? x) (delay (string-length x)) (delay 0)))`); err == nil || !strings.Contains(err.Error(), "type mismatch") {
+		t.Fatalf("retained a refinement in a vector: %v", err)
+	}
+	if err := submit(`(define (mutate) (set! x 42))`); err != nil {
+		t.Fatal(err)
+	}
+	if err := submit(`(if (string? x) (begin (mutate) (string-length x)) 0)`); err == nil || !strings.Contains(err.Error(), "type mismatch") {
+		t.Fatalf("forgot captured write: %v", err)
+	}
 }

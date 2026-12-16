@@ -122,7 +122,9 @@
     (arity (if write? 2 1))
     (define t (type (car args)))
     (define slot
-      (cond ((type-tag? t 'Pairof) (if first? (cadr t) (caddr t)))
+      (cond ((eq? t 'Pair)
+             (if write? (fail "unknown writable pair slots" 'Pairof t) 'Any))
+            ((type-tag? t 'Pairof) (if first? (cadr t) (caddr t)))
             ((type-var? t)
              (define pair (list 'Pairof (fresh-type) (fresh-type)))
              (unify pair t expr)
