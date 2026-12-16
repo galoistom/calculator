@@ -3022,3 +3022,128 @@ func TestEvalDynamicSession(t *testing.T) {
 		t.Fatalf("got %v %v", got, err)
 	}
 }
+
+func TestCompilerBootstrapTyped(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := env.parent.compiler
+	seed := c.infer
+	var log strings.Builder
+	if err := bootstrapTyped(env, &log); err != nil {
+		t.Fatalf("%s%v", log.String(), err)
+	}
+	t.Log(log.String())
+	if strings.Count(log.String(), "checked, loaded and verified") != 2 || sameObject(seed, c.infer) {
+		t.Fatal("did not install a fresh second-generation checker")
+	}
+	for _, name := range typeExports {
+		proc := env.parent.bindings[name].(Procedure)
+		if proc.env != c.infer.(Procedure).env {
+			t.Errorf("%s still belongs to the seed", name)
+		}
+	}
+	for src, want := range map[string]string{
+		"(type-check '(lambda (x) x) '(-> Integer Integer))": "#t",
+		"(type-subtype? 'Integer 'Number)":                   "#t",
+		"(type-unify '(-> A A) '(-> String String))":         "(listof '-> 'String 'String)",
+		"(type-of '(lambda (x) x))":                          "(listof 'All (listof 'A) (listof '-> 'A 'A))",
+		"(eval (core-expand '(letrec ((f (lambda (x) (cond ((zero? x) 42) (else (f (- x 1))))))) (f 10))))": "42",
+	} {
+		got, err := NewMachine(parseExpr(t, src), env).Run()
+		if err != nil || Print(got) != want {
+			t.Errorf("%s: got %v %v", src, got, err)
+		}
+	}
+	for _, src := range []string{
+		"(begin " + treeData + " " + treeSum + " (tree-sum (Node (Leaf 19) (Leaf 23))))",
+		"(begin (define-type Count Integer) ((inst identity Count) 42))",
+		"(+ (eval '41) 1)",
+		"(begin (define [x y] (values 19 23)) (+ x y))",
+	} {
+		got, err := run(c.typedStep(parseExpr(t, src), NewEnvironment(env), nil, nil, true))
+		if err != nil || Print(got) != "42" {
+			t.Errorf("%s: got %v %v", src, got, err)
+		}
+	}
+	for src, want := range map[string]string{
+		"(+ (eval '\"bad\") 1)":         "dynamic boundary",
+		"(lambda ([v : Any]) (+ v 1))":  "type mismatch",
+		"(lambda (b) (match b [#t 1]))": "missing",
+		"(lambda (x) (x x))":            "occurs check",
+	} {
+		_, err := run(c.typedStep(parseExpr(t, src), NewEnvironment(env), nil, nil, true))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: want %s, got %v", src, want, err)
+		}
+	}
+
+	// The checked checker must reject a bad implementation of itself.
+	source, err := moduleSource(typeSources...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaceProcedure(t, source, "fresh-type", "(define (fresh-type) 42)")
+	if _, err = c.checkedModule("checker", source, typeHost(env.parent)); err == nil || !strings.Contains(err.Error(), "expected Pair, got Integer") {
+		t.Fatalf("broken checker: %v", err)
+	}
+}
+
+func replaceProcedure(t *testing.T, source Expr, name, definition string) {
+	t.Helper()
+	for cells := source.(*Pair).cdr; cells != (Nil{}); cells = cells.(*Pair).cdr {
+		p := cells.(*Pair)
+		row, _ := unpack(p.car)
+		if fn, ok := row[1].(*Pair); ok && named(fn.car, name) {
+			p.car = parseExpr(t, definition)
+			return
+		}
+	}
+	t.Fatalf("no definition for %s", name)
+}
+
+func TestCompilerBootstrapRejectsBrokenModules(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := env.parent.compiler
+	if _, err = run(c.ready(func() evalStep { return returned(Boolean(true)) })); err != nil {
+		t.Fatal(err)
+	}
+	for src, want := range map[string]string{
+		"(define (quoted datum) 42)":                               "type mismatch",
+		"(define (quoted x y) (list x y))":                         "arity mismatch",
+		"(define (quoted x) (core-id 42))":                         "type mismatch",
+		"(define (quoted x) (map string-length '(1 2)) (list x))":  "callback input mismatch",
+		"(define (quoted x) (map (lambda (a b) a) '(1)) (list x))": "expected procedure of arity",
+	} {
+		source, err := compilerSource()
+		if err != nil {
+			t.Fatal(err)
+		}
+		replaceProcedure(t, source, "quoted", src)
+		if _, err = c.checkedModule("compiler", source, c.host); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: wanted %s, got %v", src, want, err)
+		}
+	}
+}
+
+func TestEvalTypedListPatterns(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for src, want := range map[string]string{
+		"(match '(19 23) [(list a b) (+ a b)] [_ 0])":                                         "42",
+		"(match '(19 23) [(list* a xs) (+ a (car xs))] [_ 0])":                                "42",
+		"(match '(19 23) [(list xs ..1) (length xs)] [_ 0])":                                  "2",
+		"(match '((x 1) (y 2)) [(list (list (? symbol? name) rhs) ...) (length name)] [_ 0])": "2",
+	} {
+		v, err := run(env.parent.compiler.typedStep(parseExpr(t, src), env, nil, nil, true))
+		if err != nil || Print(v) != want {
+			t.Errorf("%s: got %v %v", src, v, err)
+		}
+	}
+}

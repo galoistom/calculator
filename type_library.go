@@ -4,7 +4,7 @@ import "fmt"
 
 // The solver has a private scope and ID supply per interpreter. Only
 // operations on external type syntax are part of the Scheme library.
-func newTypeLibrary(standard *Environment) (*Environment, error) {
+func typeHost(standard *Environment) *Environment {
 	env := NewEnvironment(standard)
 	primitive(env, "cyclic-type?", 1, func(a []Expr) (Expr, error) { return truth(cyclicCode(a[0])), nil })
 	for _, name := range []string{"type-conflict", "check-conflict"} {
@@ -49,9 +49,7 @@ func newTypeLibrary(standard *Environment) (*Environment, error) {
 		}
 		return &Pair{car: Symbol{content: "call"}, cdr: prepend([]Expr{a[1]}, makeList(args...)), origin: a[0].(*Pair).origin}, nil
 	})
-	if err := loadSources(env, "stdlib/types/base.scm", "stdlib/types/subtype.scm", "stdlib/types/unify.scm", "stdlib/types/numeric.scm", "stdlib/types/collections.scm", "stdlib/types/occurrence.scm", "stdlib/types/aliases.scm", "stdlib/types/match.scm", "stdlib/types/infer.scm"); err != nil {
-		return nil, err
-	}
+
 	// Retain the declaration site when a Scheme type operation fails.
 	strictSteps(env, "at-type-source", func(a []Expr) evalStep {
 		var origin *Origin
@@ -60,5 +58,16 @@ func newTypeLibrary(standard *Environment) (*Environment, error) {
 		}
 		return push(tailValues(a[1], a[2:], env), frame{name: "type syntax", unwind: origin.wrap, resume: returned})
 	})
-	return env, nil
+	return env
+}
+
+var typeSources = []string{
+	"stdlib/types/base.scm", "stdlib/types/subtype.scm", "stdlib/types/unify.scm",
+	"stdlib/types/numeric.scm", "stdlib/types/collections.scm", "stdlib/types/occurrence.scm",
+	"stdlib/types/aliases.scm", "stdlib/types/match.scm", "stdlib/types/infer.scm",
+}
+
+func newTypeLibrary(standard *Environment) (*Environment, error) {
+	env := typeHost(standard)
+	return env, loadSources(env, typeSources...)
 }

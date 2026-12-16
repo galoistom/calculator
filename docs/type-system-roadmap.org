@@ -4,7 +4,7 @@
 
 * 目标与范围
 
-状态：阶段 15–23 已完成，M4 已达成。阶段 23 交付使用点检查，高阶契约与可变容器代理仍待实现。现有动态 Scheme 和 =core-expand= 继续可用。
+状态：阶段 15–23 已完成，M4 已达成。编译器和类型检查器已通过两代渐进类型自举。阶段 23 交付使用点检查，高阶契约与可变容器代理仍待实现。现有动态 Scheme 和 =core-expand= 继续可用。
 
 首要目标是让程序员写普通 Scheme 就能获得有用的静态类型。Lambda 默认推断参数和返回值，递归函数和高阶函数也应尽量免标注。用户可以只约束一个参数，或在对外接口上写完整签名。遇到歧义时，诊断应指出最小的补充标注位置。
 
@@ -192,7 +192,7 @@ Reader → 卫生宏展开与类型语法识别 → Typed Core Scheme
 
 实现：=define-data= 在顶层注册独立类型、构造器、类型谓词和构造器谓词。=match= 展开时保留原始模式和分支闭包，检查器复用同一份展开结果。[[file:../stdlib/types/match.scm][模式检查器]] 逐列分析构造器和字段，检查布尔值、有限单例联合、带标签的 Tuple 及嵌套 ADT。
 
-边界：带守卫、动态谓词、重复绑定或 =and= 的分支不提供无条件覆盖。无法证明穷尽时报错，可以补充无守卫的通配分支。静态模式支持变量、字面量、构造器、=tuple=、=cons=、=and= 与具名谓词。重复模式、=or=、=app=、=#:do= 和重试仍限动态模式。包含可变容器或函数字段的泛型数据类型按不变性检查。
+边界：带守卫、动态谓词、重复绑定或 =and= 的分支不提供无条件覆盖。无法证明穷尽时报错，可以补充无守卫的通配分支。静态模式支持变量、字面量、构造器、=tuple=、=cons=、=and= 与具名谓词。自举阶段增加了 =list=、=list*= 和列表末尾的 =...=、=..1=。其余重复模式、=or=、=app=、=#:do= 和重试仍限动态模式。包含可变容器或函数字段的泛型数据类型按不变性检查。
 
 ** DONE 23　渐进类型与动态边界
 
@@ -217,28 +217,33 @@ Reader → 卫生宏展开与类型语法识别 → Typed Core Scheme
 - 函数需要按调用方向保护实参与返回值，Promise 需要在强制时检查，续延重入还需重复建立保护。这一版拒绝这些契约、直接带类型的 =call/cc= 和无法定位到具体实参的动态回调边界。
 - 已知类型的槽位写入时检查动态值。可变列表、向量和 Pair 的其他别名可能在检查后改写内容，因此拒绝从动态值直接转换为可写容器。仅支持只读 =Pair= 外形。递归别名和用户 ADT 暂无动态转换契约。
 
-*** 编译器和类型检查器自检
+** DONE 编译器与类型检查器联合自举
 
-用公共 =--check= 入口检查原始编译器和按 [[file:../type_library.go][加载顺序]] 合并的类型库，避免把跨文件调用误列为动态依赖。
+- [X] 为宿主接口、标准库操作、顶层定义及递归辅助函数提供 [[file:../stdlib/interfaces.scm][独立模块签名]]。动态种子和两代检查器都直接读取同一份源码。
+- [X] 支持 =lower-cond= 和 =lower-rec= 所需的列表、尾部重复、嵌套模式和具名谓词。
+- [X] 编译器和检查器一起更新。用第一代重新检查和加载完整源码，生成第二代。每一代都要执行合法程序并拒绝类型错误。
 
 #+begin_src bash
-go run . --check -f stdlib/compiler.scm
-cat stdlib/types/{base,subtype,unify,numeric,collections,occurrence,aliases,match,infer}.scm > /tmp/checker.scm
-go run . --check -f /tmp/checker.scm
+go run . --bootstrap
+go run . --bootstrap --typed -f examples/tree.scm
+go test -run '^TestCompilerBootstrap' -count=1 -v .
 #+end_src
 
-两个检查都尚未通过。编译器在 =compiler.scm= 的 =body= 首次使用 =core-id= 时停止，类型库在 =base.scm= 的 =scoped-type-reader= 使用 =cyclic-type?= 时停止。为继续定位，在临时副本前为下表的私有接口添加同名 =identity= 占位定义，仅用于探测后续阻塞点。编译器接着停在 =lower-cond= 的 =list= 重复模式，检查器接着报告缺少 =eq?= 的签名。占位定义没有加入运行库，也不能证明接口类型正确。
+[[file:../bootstrap.go][自举入口]] 先启动原有的动态种子，再用当前代的 =lower= 展开 [[file:../stdlib/compiler.scm][编译器]] 和 [[file:../type_library.go][按依赖顺序加载的类型库]]。=AnalyzeCore= 验证展开结果，绑定解析器关联真实的宿主绑定与签名。上一代的 =infer-program= 检查模块定义，包括检查模块自身的代码。宿主把检查计划插入 Core，在新的私有环境里加载。两代验证都成功后才切换公开入口。
 
-| 位置 | 尚需建模的接口或数据 |
-|------+----------------------|
-| [[file:../lower.go][编译器桥接]] | =core-id=、=expand-head=、=syntax-tag=、=attach-origin= 传递带卫生标记和源位置的语法对象 |
-| =lower-binding=、=lower-block=、=lower-form= | =child-scope=、=resolve-name=、=bind-target=、=bind-formals=、=mask-definition=、=syntax-scope=、=install-syntax= 操作私有作用域 |
-| =lower-cond=、=lower-rec= | 列表、变长重复模式及嵌套的语法数据 |
-| [[file:../type_library.go][检查器桥接]] | =cyclic-type?= 检测循环对象，=type-conflict=、=check-conflict= 携带源位置并终止求值 |
-| =collections.scm=、=match.scm= | =callback-call= 合成调用节点，需要区分合成参数和真实使用点 |
-| =aliases.scm=、=infer.scm= | =at-type-source= 转发变长参数和多种返回类型，保留诊断位置 |
+模块使用闭合签名。递归组先登记签名，再逐个检查函数体。固定调用检查参数和结果，=map=、=fold= 等根据输入序列检查回调元数和已知元素类型。局部非递归函数可推断返回值。普通用户程序继续使用自动泛化。测试会故意破坏构造语法的函数、回调和检查器自身的 =fresh-type=，确认错误不会被放行。
 
-两代编译器仍通过动态路径自举。回归命令为 =go test -run '^(TestEvalDynamic|TestCompilerBootstrap)' -count=1 -v .=。
+*** 仍然依赖的动态边界
+
+| 位置 | 处理方式 |
+|------+----------|
+| =core-id=、=expand-head=、=syntax-tag=、=attach-origin= | 宿主提供真实操作和可信签名。语法对象与编译上下文仍用 =Dynamic= 表示 |
+| =child-scope=、=resolve-name=、=bind-target=、=bind-formals=、=mask-definition=、=syntax-scope=、=install-syntax= | 环境与卫生标记由 Go 管理，编译器源码不直接访问其内部字段 |
+| =cyclic-type?=、=callback-call=、=check-conflict=、=type-conflict= | 按私有签名检查。诊断过程返回 =Nothing= |
+| =at-type-source= | 检查被调用过程和转发参数，原始位置用于失败诊断 |
+| 异构列表、关联表、未标注局部参数 | 允许 =Dynamic=，进入具体类型时按阶段 23 的规则插入检查。尚未把内部类型表示迁移到 ADT |
+
+公共 =--check -f= 只提供用户作用域，单独传入编译器源码仍缺少私有绑定。完整验证使用 =--bootstrap=。开关仅作用于当前进程，不写入编译产物。Go 读入器、宏机制和求值机仍是自举所需的宿主。
 
 * 每阶段交付与回归
 

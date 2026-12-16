@@ -117,7 +117,7 @@ func (r *typeResolver) resolvePattern(v Expr, names map[string]Expr, env *Enviro
 	args := xs[1:]
 	head := []Expr{op}
 	switch op.content {
-	case "tuple", "cons", "and":
+	case "tuple", "cons", "and", "list", "list*":
 	case "quote":
 		if len(args) != 1 {
 			return nil, fmt.Errorf("invalid quoted pattern")
@@ -149,7 +149,14 @@ func (r *typeResolver) resolvePattern(v Expr, names map[string]Expr, env *Enviro
 		}
 		head = []Expr{Symbol{content: "ctor"}, b.data.family.name, op}
 	}
-	for _, arg := range args {
+	for i, arg := range args {
+		if op.content == "list" && (named(arg, "...") || named(arg, "..1")) {
+			if i == 0 || i != len(args)-1 {
+				return nil, fmt.Errorf("typed repetition requires a final element pattern")
+			}
+			head[i] = makeList(Symbol{content: "repeat"}, head[i])
+			continue
+		}
 		sub, err := r.resolvePattern(arg, names, env)
 		if err != nil {
 			return nil, err

@@ -13,6 +13,7 @@ where option can be:
 - "-r/--repl" to start a simple repl
 - "-h/--help" to get help
 - Prefix =-e=, =-f= or =-r= with =--check= to report types or =--typed= to check and execute.
+- Put =--bootstrap= first to rebuild and verify the compiler and checker twice before running a command.
 
 * Local bindings
 =let= and named =let= evaluate initializers in the outer scope. In =let*=,
@@ -313,9 +314,10 @@ capture can fail, so these clauses cannot establish full coverage. Add
 an unguarded =_= fallback when coverage depends on a runtime test.
 
 Typed patterns support bindings, literals, constructors, =tuple=, =cons=,
-=and= and named predicates. Coverage for =and= is conservative.
-Advanced patterns such as repetition, =app=, =or=, =#:do= and retry
-remain available in dynamic mode.
+=and=, named predicates, =list= and =list*=. A final =...= or =..1=
+inside a =list= pattern collects each repeated binding into a list.
+Include a fallback for open lists and predicate tests. Other repetition
+forms, =app=, =or=, =#:do= and retry remain available in dynamic mode.
 
 * Type expressions and unification
 
@@ -623,6 +625,44 @@ The test uses stage one to compile the same source again. It compares
 the generated syntax and binding IDs after normalizing fresh names,
 then runs programs compiled by both generations. A separate test
 interrupts startup and checks retry, reuse and scope isolation.
+
+** Bootstrapping the compiler and type checker together
+
+Use =--bootstrap= to build two checked generations in memory. Place it
+first. The command on its own runs the build and verification. Add a
+normal CLI command to use the second generation in the same process.
+
+#+begin_src bash
+go run . --bootstrap
+go run . --bootstrap --typed -f examples/tree.scm
+go run . --bootstrap --check -e '(lambda (x) x)'
+#+end_src
+
+The tree example prints =42=. Progress goes to standard error. The
+default startup path stays fast and uses the original dynamic seed.
+
+1. The seed compiler expands =stdlib/compiler.scm= and all nine files
+   in =stdlib/types/=, preserving source locations. Its Scheme checker
+   checks the definitions against [[file:stdlib/interfaces.scm][the private module signatures]].
+2. The host installs runtime checks and loads each checked module in a
+   fresh scope. The resulting compiler and checker repeat the build
+   from the original sources, including the module checking code itself.
+3. Each generation must execute a polymorphic example and reject a bad
+   call. Only then does the second generation take over the CLI and
+   Scheme entry points such as =type-of= and =core-expand=.
+
+The module path uses closed signatures for top-level and recursive
+procedures. It checks bodies, call arities, arguments, callbacks and
+results. Unannotated local parameters and heterogeneous syntax data
+can still be =Dynamic=. Go supplies trusted host operations and the
+evaluation machine. Public =--check= runs in the user environment,
+which does not export the compiler's private bindings. Use
+=--bootstrap= to check these modules together.
+
+When adding a module definition, update its signature and keep the seed
+source executable without annotations. Use =owner/local= for recursive
+helpers. Run =go test -run '^TestCompilerBootstrap' -count=1 -v .= to
+exercise both bootstraps and rejection of deliberately broken modules.
 
 * Hygienic macros
 Use =define-syntax= with =syntax-rules= for pattern-based macros.

@@ -94,6 +94,8 @@ func (r *typeResolver) annotate(expr Expr, a annotation, slot *Pair) Expr {
 
 type typeResolver struct {
 	*typedSyntax
+	module                    *moduleInterface
+	owner                     string
 	sites                     boundarySites
 	evals                     []*Pair
 	top, standard, primitives *Environment
@@ -141,6 +143,14 @@ func (r *typeResolver) reference(env *Environment, s Symbol) (Expr, error) {
 	if scope != nil {
 		if id, ok := scope.bindings[key].(typeBinding); ok {
 			return id.Number, nil
+		}
+		if r.module != nil {
+			if named(s, "at-type-source") && scope == r.top.parent {
+				return s, nil
+			}
+			if t, ok := r.module.imports[s.content]; ok {
+				return makeList(Symbol{content: "literal"}, t), nil
+			}
 		}
 		constant := scope == r.standard.parent.parent && (s.content == "null" || s.content == "true" || s.content == "false")
 		if scope == r.standard || scope == r.standard.parent || scope == r.primitives || constant {
@@ -497,12 +507,43 @@ func (r *typeResolver) group(bindings, body []Expr, env *Environment) (Expr, err
 		ids[i], values[i] = id, row[1]
 	}
 	for i, v := range values {
+		owner := r.owner
+		var sig Expr
+		if r.module != nil {
+			target := bindings[i].(*Pair).car
+			if name, ok := target.(Symbol); ok {
+				if env == r.top {
+					r.owner = name.content
+					sig = r.module.globals[r.owner]
+					if sig == nil {
+						return nil, fmt.Errorf("missing module signature for %s", r.owner)
+					}
+				} else if head, ok := v.(*Pair); ok && named(head.car, "lambda") {
+					sig = r.module.locals[owner+"/"+name.content]
+				}
+			}
+		}
 		node, err := r.resolve(v, NewEnvironment(env))
+		r.owner = owner
 		if err != nil {
 			return nil, err
 		}
 		if a, ok := r.annotations[bindings[i].(*Pair)]; ok {
 			node = r.annotate(node, a, bindings[i].(*Pair).cdr.(*Pair))
+		}
+		if r.module != nil {
+			if pat, ok := bindings[i].(*Pair).car.(*pattern); ok {
+				slots := []Expr{Symbol{content: "Tuple"}}
+				for range pat.names {
+					slots = append(slots, Symbol{content: "Dynamic"})
+				}
+				sig = makeList(slots...)
+			}
+		}
+		if sig != nil {
+			wrapped := &Pair{car: Symbol{content: "signed"}, cdr: makeList(node, sig), origin: bindings[i].(*Pair).origin}
+			r.sites[wrapped] = bindings[i].(*Pair).cdr.(*Pair)
+			node = wrapped
 		}
 		values[i] = node
 	}
@@ -559,7 +600,7 @@ func typeComponents(ids, values []Expr) Expr {
 					}
 					return
 				}
-				if named(p.car, "ann") || named(p.car, "inst") || named(p.car, "cast") || named(p.car, "assert") {
+				if named(p.car, "signed") || named(p.car, "ann") || named(p.car, "inst") || named(p.car, "cast") || named(p.car, "assert") {
 					if args, ok := p.cdr.(*Pair); ok {
 						scan(args.car)
 					}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"runtime"
 	"slices"
 )
 
@@ -193,7 +194,11 @@ func (m *Machine) RunSteps(n int) bool {
 }
 
 func (m *Machine) Run() (Expr, error) {
-	for !m.Step() {
+	for steps := 1; !m.Step(); steps++ {
+		// WebAssembly has no asynchronous preemption during long evaluations.
+		if runtime.GOARCH == "wasm" && steps%4096 == 0 {
+			runtime.Gosched()
+		}
 	}
 	return m.current.value, m.current.err
 }

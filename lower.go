@@ -112,18 +112,7 @@ func (c *schemeCompiler) load(code Expr) evalStep {
 }
 
 func compilerSource() (Expr, error) {
-	const path = "stdlib/compiler.scm"
-	data, err := library.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	l := Lexer{file: path, input: string(data)}
-	p := Parser{tokens: l.GetToken()}
-	forms, err := p.ParseSequence()
-	if err != nil {
-		return nil, err
-	}
-	return &Pair{car: Symbol{content: "begin"}, cdr: makeList(forms...)}, nil
+	return moduleSource("stdlib/compiler.scm")
 }
 
 // Stage zero is the ordinary interpreter running compiler.scm. Publish

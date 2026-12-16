@@ -11,6 +11,8 @@ import (
 //go:embed stdlib/*.scm stdlib/types/*.scm
 var library embed.FS
 
+var typeExports = []string{"type-normalize", "type-unify", "type-subtype?"}
+
 func loadLibrary(builtins *Environment) (*Environment, error) {
 	env := NewEnvironment(builtins)
 	// Keep the dependency order explicit. Control macros use list searches.
@@ -29,7 +31,7 @@ func loadLibrary(builtins *Environment) (*Environment, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range []string{"type-normalize", "type-unify", "type-subtype?"} {
+	for _, name := range typeExports {
 		value, err := types.Lookup(name)
 		if err != nil {
 			return nil, err
