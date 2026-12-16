@@ -37,7 +37,8 @@
            (bind right left))
           ((type-var? left) (bind left right))
           ((type-var? right) (bind right left))
-          ((or (symbol? left) (symbol? right) (not (eq? (car left) (car right))))
+          ((or (type-tag? left 'Bound) (type-tag? right 'Bound)
+               (symbol? left) (symbol? right) (not (eq? (car left) (car right))))
            (fail "type mismatch"))
           ((not (= (length left) (length right))) (fail "arity mismatch"))
           (else

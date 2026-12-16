@@ -2717,3 +2717,70 @@ func TestEvalTypedREPLFacts(t *testing.T) {
 		t.Fatalf("forgot captured write: %v", err)
 	}
 }
+
+func TestEvalExplicitTypes(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const tree = "(define-type (Tree A) (U A (Tuple (Tree A) (Tree A)))) "
+	for src, want := range map[string]string{
+		"(inst identity Integer)":                                                                     "(-> Integer Integer)",
+		"(begin (define (id x) x) ((inst id String) \"hello\"))":                                      "String",
+		"(begin (: f (All (A) (-> A A))) (define (f x) (if #t x (f x))) f)":                           "(All (A) (-> A A))",
+		"(ann (lambda ([x : A]) x) (All (A) (-> A A)))":                                               "(All (A) (-> A A))",
+		"(let ((f (ann (lambda (x y) y) (All (A B) (-> B A A))))) (inst f Integer String))":           "(-> String Integer Integer)",
+		"(begin (define-type Size Integer) (define-type (Maybe A) (U False A)) (ann 1 (Maybe Size)))": "(U False Integer)",
+		"(begin " + tree + "(ann (tuple 1 (tuple 2 3)) (Tree Integer)))":                              "(Tree Integer)",
+		"(begin (define-type Tree (U Integer (Pairof Tree Tree))) (ann (cons 1 (cons 2 3)) Tree))":    "Tree",
+		"(begin (define-type Left (Tuple Right)) (define-type Right (U Integer Left)) (ann 1 Right))": "Right",
+		"(begin (define-type (Id A) A) (ann 1 (Id (Id Integer))))":                                    "Integer",
+	} {
+		v, err := NewMachine(parseExpr(t, "(equal? (type-of '"+src+") '"+want+")"), env).Run()
+		if err != nil || v != Boolean(true) {
+			t.Errorf("%s: want %s, got %v %v", src, want, v, err)
+		}
+	}
+	for src, want := range map[string]string{
+		"(begin (: f (All (A) (-> A A))) (define (f x) 1))":              "type mismatch",
+		"(ann (lambda (x) x) (All (A B) (-> A B)))":                      "type mismatch",
+		"(lambda (x) (ann (lambda (y) x) (All (A) (-> A A))))":           "escaping rigid",
+		"(ann identity (-> (All (A) A) String))":                         "top-level",
+		"(inst identity Integer String)":                                 "inst arity",
+		"(inst 1 Integer)":                                               "polymorphic",
+		"(begin " + tree + "(ann (tuple 1 #f) (Tree Integer)))":          "type mismatch",
+		"(begin " + tree + "(ann 1 Tree))":                               "alias arity",
+		"(define-type Loop Loop)":                                        "unguarded",
+		"(define-type Loop (U Loop Any))":                                "unguarded",
+		"(begin (define-type One Two) (define-type Two (U One String)))": "unguarded",
+		"(begin (define-type (Id A) A) (define-type Loop (Id Loop)))":    "unguarded",
+		"(define-type (Bad A) B)":                                        "unbound",
+		"(define-type Integer String)":                                   "reserved",
+	} {
+		_, err := NewMachine(parseExpr(t, "(type-check '"+src+")"), env).Run()
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: expected %s, got %v", src, want, err)
+		}
+	}
+}
+
+func TestEvalExplicitTypeSession(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := new(typeSession)
+	submit := func(src string) (Expr, error) {
+		return run(env.parent.compiler.typedStep(parseExpr(t, src), env, nil, session, true))
+	}
+	if _, err := submit("(begin (define-type Size Integer) (: id (All (A) (-> A A))) (define (id x) x))"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := submit("(begin (define-type Failed String) (ann 1 Failed))"); err == nil {
+		t.Fatal("accepted invalid alias use")
+	}
+	got, err := submit("(begin (define-type Failed Size) ((inst id Failed) 42))")
+	if err != nil || Print(got) != "42" {
+		t.Fatalf("got %v, %v", got, err)
+	}
+}

@@ -26,7 +26,8 @@
 
 ; One reader per inference problem. Names are shared across equations,
 ; while every explicit placeholder gets a distinct identity.
-(define (make-type-reader)
+(define (make-type-reader) (scoped-type-reader null null #f))
+(define (scoped-type-reader aliases initial template)
   (define free null)
   (define (variable name bound)
     (define found (or (assq name bound) (assq name free)))
@@ -41,14 +42,20 @@
   (define (parse t bound top)
     (cond ((eq? t '_) (fresh-node 'Hole))
           ((memq t atomic-types) t)
+          ((and (symbol? t) (assq t bound)) (cdr (assq t bound)))
+          ((and (symbol? t) (assq t aliases))
+           (if (null? (cadr (assq t aliases))) t (error "type alias arity mismatch" t)))
           ((type-variable-name? t) (variable t bound))
           ((not (and (pair? t) (list? t) (symbol? (car t))))
            (error "invalid type expression" t))
-          ((eq? (car t) 'U) (union-type (map (lambda (arg) (parse arg bound #f)) (cdr t))))
+          ((eq? (car t) 'U)
+           ; Validate cycles before a wider union arm can hide them.
+           (define members (map (lambda (arg) (parse arg bound #f)) (cdr t)))
+           (if template (cons 'U members) (union-type members)))
           ((eq? (car t) 'All)
            (if (and top (= (length t) 3) (list? (cadr t)) (pair? (cadr t)))
                (let ((vars (reverse (fold quantify null (cadr t)))))
-                 (list 'All (map cdr vars) (parse (caddr t) vars #f)))
+                 (list 'All (map cdr vars) (parse (caddr t) (append vars bound) #f)))
                (error "expected a top-level (All (variables ...) type)")))
           (else
            (define name (car t))
@@ -57,10 +64,13 @@
                             (error "type constructor arity mismatch" name)))
                  ((eq? name '->) (if (null? (cdr t)) (error "missing result type") #t))
                  ((memq name '(Tuple Vector List)) #t)
+                 ((assq name aliases)
+                  (if (= (length (cdr t)) (length (cadr (assq name aliases)))) #t
+                      (error "type alias arity mismatch" name)))
                  (else (error "unknown type constructor" name)))
            (cons name (map (lambda (arg) (parse arg bound #f)) (cdr t))))))
   (lambda (datum)
-    (if (cyclic-type? datum) (error "cyclic type expression") (parse datum null #t))))
+    (if (cyclic-type? datum) (error "cyclic type expression") (parse datum initial #t))))
 
 ; Traverse leaves without treating constructor names or binder lists as
 ; variables. Bound IDs are rigid even when their printed names coincide.

@@ -9,11 +9,12 @@ type typeSession struct {
 	entries Expr
 	next    int
 	written Expr
+	aliases Expr
 }
 
 func (c *schemeCompiler) typedStep(code Expr, caller *Environment, expected Expr, session *typeSession, execute bool) evalStep {
 	return c.ready(func() evalStep {
-		prev := typeSession{scope: caller, entries: Nil{}, written: Nil{}}
+		prev := typeSession{scope: caller, entries: Nil{}, written: Nil{}, aliases: Nil{}}
 		if session != nil && session.scope != nil {
 			prev = *session
 		}
@@ -42,7 +43,7 @@ func (c *schemeCompiler) typedStep(code Expr, caller *Environment, expected Expr
 				if p, ok := core.(*Pair); ok {
 					origin = p.origin
 				}
-				tree = annotate(tree, annotation{expected, origin})
+				tree = annotate(tree, annotation{datum: expected, origin: origin})
 			}
 			var exports []Expr
 			for _, binding := range scope.bindings {
@@ -56,12 +57,12 @@ func (c *schemeCompiler) typedStep(code Expr, caller *Environment, expected Expr
 			// REPL definitions and assignments can retain closures or promises
 			// across future mutations that the current write scan cannot see.
 			escapes := session != nil && (r.mayRetain || len(exports) != 0 || len(r.written) != 0)
-			inputs := []Expr{tree, written, prev.entries, makeList(exports...), Boolean(escapes)}
+			inputs := []Expr{tree, written, prev.entries, makeList(exports...), Boolean(escapes), prev.aliases, makeList(ctx.typed.aliases...)}
 			return await("check program", tailValues(c.infer, inputs, caller), func(v Expr) evalStep {
 				values := v.(*Tuple).elements
 				commit := func(result Expr) evalStep {
 					if session != nil {
-						*session = typeSession{scope: scope, entries: values[1], next: r.next, written: values[2]}
+						*session = typeSession{scope: scope, entries: values[1], next: r.next, written: values[2], aliases: values[3]}
 					}
 					return returned(result)
 				}
@@ -75,7 +76,11 @@ func (c *schemeCompiler) typedStep(code Expr, caller *Environment, expected Expr
 }
 
 func annotate(expr Expr, a annotation) Expr {
-	return &Pair{car: Symbol{content: "ann"}, cdr: makeList(expr, a.datum), origin: a.origin}
+	tag := "ann"
+	if a.inst {
+		tag = "inst"
+	}
+	return &Pair{car: Symbol{content: tag}, cdr: makeList(expr, a.datum), origin: a.origin}
 }
 
 type typeResolver struct {
@@ -346,7 +351,7 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 		args[0] = wrapped[1]
 		for i := 1; i < len(args); i++ {
 			if !named(types[i], "_") {
-				args[i] = annotate(args[i], annotation{types[i], p.origin})
+				args[i] = annotate(args[i], annotation{datum: types[i], origin: p.origin})
 			}
 		}
 	}
@@ -461,7 +466,7 @@ func typeComponents(ids, values []Expr) Expr {
 				if named(p.car, "literal") {
 					return
 				}
-				if named(p.car, "ann") {
+				if named(p.car, "ann") || named(p.car, "inst") {
 					scan(p.cdr.(*Pair).car)
 					return
 				}

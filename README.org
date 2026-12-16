@@ -305,6 +305,31 @@ Pass source directly so inference can distinguish =let= from a lambda call. Macr
 
 User-defined functions currently require fixed arity. Only =#f= is false in conditions. Branches can have different types. Ordinary evaluation remains dynamic.
 
+* Explicit polymorphism and type aliases
+
+In =--check= and =--typed=, write =All= at the outermost level of a value signature. The body must work for every choice of the declared parameters. For example, replacing =x= with =1= below fails the check. Use =inst= to supply all type arguments in declaration order, or leave them to inference.
+
+#+begin_src scheme
+(define-type Size Integer)
+(define-type (Tree A) (U A (Tuple (Tree A) (Tree A))))
+(: id (All (A) (-> A A)))
+(define (id x) x)
+((inst id (Tree Size)) (tuple 1 (tuple 2 3)))
+;; --check prints (Tree Integer)
+;; --typed returns the nested tuple
+#+end_src
+
+Top-level aliases can refer to each other. Each recursive path must cross a constructor such as =Tuple= or =Pairof=. A union alone provides no guard, so =(define-type Loop (U Integer Loop))= fails even when unused. When building recursive mutable pairs, annotate the fresh =cons= so the checker knows the slot types. An existing pair keeps its original invariant slot types.
+
+#+begin_src scheme
+(define-type IntTree (U Integer (Pairof IntTree IntTree)))
+(define (sum [x : IntTree]) : Integer
+  (if (pair? x) (+ (sum (car x)) (sum (cdr x))) x))
+(sum (ann (cons 1 (cons 2 3)) IntTree)) ; 6
+#+end_src
+
+The typed REPL keeps aliases across successful submissions. Type declarations and explicit instantiations are erased before evaluation.
+
 * Occurrence typing
 
 A direct predicate call can narrow a stable variable in both branches. The checker uses the binding of the predicate, so a local function named =string?= has no special privileges.

@@ -49,16 +49,16 @@ func newTypeLibrary(standard *Environment) (*Environment, error) {
 		}
 		return &Pair{car: Symbol{content: "call"}, cdr: prepend([]Expr{a[1]}, makeList(args...)), origin: a[0].(*Pair).origin}, nil
 	})
-	if err := loadSources(env, "stdlib/types/base.scm", "stdlib/types/subtype.scm", "stdlib/types/unify.scm", "stdlib/types/numeric.scm", "stdlib/types/collections.scm", "stdlib/types/occurrence.scm", "stdlib/types/infer.scm"); err != nil {
+	if err := loadSources(env, "stdlib/types/base.scm", "stdlib/types/subtype.scm", "stdlib/types/unify.scm", "stdlib/types/numeric.scm", "stdlib/types/collections.scm", "stdlib/types/occurrence.scm", "stdlib/types/aliases.scm", "stdlib/types/infer.scm"); err != nil {
 		return nil, err
 	}
-	parse, err := env.Lookup("parse-annotation")
-	if err != nil {
-		return nil, err
-	}
-	strictSteps(env, "read-annotation", func(a []Expr) evalStep {
-		source := a[0].(*Pair)
-		return push(tailValues(parse, a[1:], env), frame{name: "annotation", unwind: source.origin.wrap, resume: returned})
+	// Retain the declaration site when a Scheme type operation fails.
+	strictSteps(env, "at-type-source", func(a []Expr) evalStep {
+		var origin *Origin
+		if p, ok := a[0].(*Pair); ok {
+			origin = p.origin
+		}
+		return push(tailValues(a[1], a[2:], env), frame{name: "type syntax", unwind: origin.wrap, resume: returned})
 	})
 	return env, nil
 }

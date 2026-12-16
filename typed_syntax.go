@@ -7,15 +7,17 @@ import "fmt"
 type annotation struct {
 	datum  Expr
 	origin *Origin
+	inst   bool
 }
 type typedSyntax struct {
 	derived     map[*Pair]string
 	annotations map[*Pair]annotation
 	signatures  map[*Pair]annotation
+	aliases     []Expr
 }
 
 func newTypedSyntax() *typedSyntax {
-	return &typedSyntax{make(map[*Pair]string), make(map[*Pair]annotation), make(map[*Pair]annotation)}
+	return &typedSyntax{derived: make(map[*Pair]string), annotations: make(map[*Pair]annotation), signatures: make(map[*Pair]annotation)}
 }
 
 func typedKeyword(name string) Symbol {
@@ -31,11 +33,23 @@ func (ctx *compileContext) prepare(p *Pair, args []Expr) (Expr, error) {
 		return p, nil
 	}
 	switch id.content {
+	case "define-type":
+		if ctx.depth != 1 {
+			return nil, fmt.Errorf("define-type requires a top-level block")
+		}
+		ctx.typed.aliases = append(ctx.typed.aliases, p)
+		return makeList(typedKeyword("quote"), Symbol{content: "ok"}), nil
+	case "inst":
+		if len(args) < 2 {
+			return nil, fmt.Errorf("inst expects an expression and type arguments")
+		}
+		ctx.annotation = annotation{datum: makeList(args[1:]...), origin: ctx.origin, inst: true}
+		return makeList(typedKeyword("begin"), args[0]), nil
 	case "ann":
 		if len(args) != 2 {
 			return nil, fmt.Errorf("ann expects an expression and a type")
 		}
-		ctx.annotation = annotation{args[1], ctx.origin}
+		ctx.annotation = annotation{datum: args[1], origin: ctx.origin}
 		// Protect the generated begin against local shadowing.
 		return makeList(typedKeyword("begin"), args[0]), nil
 	case "lambda":
@@ -74,7 +88,7 @@ func (ctx *compileContext) prepare(p *Pair, args []Expr) (Expr, error) {
 		if !annotated {
 			return p, nil
 		}
-		ctx.annotation = annotation{makeList(append(types, result)...), ctx.origin}
+		ctx.annotation = annotation{datum: makeList(append(types, result)...), origin: ctx.origin}
 		return prepend([]Expr{id, makeList(params...)}, makeList(body...)), nil
 	case "begin":
 		return ctx.signBlock(p, args)
@@ -96,7 +110,7 @@ func (ctx *compileContext) prepare(p *Pair, args []Expr) (Expr, error) {
 			if ctx.annotation.datum != nil {
 				return nil, fmt.Errorf("duplicate definition annotation")
 			}
-			ctx.annotation = annotation{args[2], ctx.origin}
+			ctx.annotation = annotation{datum: args[2], origin: ctx.origin}
 			return makeList(id, args[0], args[3]), nil
 		}
 	case ":":
@@ -112,6 +126,12 @@ func (ctx *compileContext) signBlock(p *Pair, forms []Expr) (Expr, error) {
 	var out []Expr
 	for _, form := range forms {
 		q, ok := form.(*Pair)
+		if ok && named(q.car, "define-type") && ctx.depth == 1 {
+			if _, err := ctx.env.lookupSymbol(q.car.(Symbol)); err != nil {
+				ctx.typed.aliases = append(ctx.typed.aliases, q)
+				continue
+			}
+		}
 		if ok && named(q.car, ":") {
 			if _, err := ctx.env.lookupSymbol(q.car.(Symbol)); err != nil {
 				row, err := unpack(q.cdr)
@@ -125,7 +145,7 @@ func (ctx *compileContext) signBlock(p *Pair, forms []Expr) (Expr, error) {
 				if _, exists := pending[s.key()]; exists {
 					return nil, q.origin.wrap(fmt.Errorf("duplicate signature for %s", s.content))
 				}
-				pending[s.key()] = annotation{row[1], q.origin}
+				pending[s.key()] = annotation{datum: row[1], origin: q.origin}
 				continue
 			}
 		}
@@ -147,6 +167,9 @@ func (ctx *compileContext) signBlock(p *Pair, forms []Expr) (Expr, error) {
 	}
 	for name, a := range pending {
 		return nil, a.origin.wrap(fmt.Errorf("missing definition for signature %s", name))
+	}
+	if len(out) == 0 && len(forms) > 0 {
+		return makeList(typedKeyword("quote"), Symbol{content: "ok"}), nil
 	}
 	if len(out) == len(forms) {
 		return p, nil
