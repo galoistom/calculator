@@ -7,7 +7,7 @@ import "fmt"
 type annotation struct {
 	datum  Expr
 	origin *Origin
-	inst   bool
+	tag    string
 }
 type typedSyntax struct {
 	derived     map[*Pair]string
@@ -49,7 +49,17 @@ func (ctx *compileContext) prepare(p *Pair, args []Expr) (Expr, error) {
 		if len(args) < 2 {
 			return nil, fmt.Errorf("inst expects an expression and type arguments")
 		}
-		ctx.annotation = annotation{datum: makeList(args[1:]...), origin: ctx.origin, inst: true}
+		ctx.annotation = annotation{datum: makeList(args[1:]...), origin: ctx.origin, tag: "inst"}
+		return makeList(typedKeyword("begin"), args[0]), nil
+	case "cast", "assert":
+		if id.content == "assert" && len(args) == 1 {
+			ctx.annotation = annotation{datum: Boolean(false), origin: ctx.origin, tag: "assert"}
+			return makeList(typedKeyword("begin"), args[0]), nil
+		}
+		if len(args) != 2 || args[1] == Boolean(false) {
+			return nil, fmt.Errorf("%s expects a value and a type or predicate", id.content)
+		}
+		ctx.annotation = annotation{datum: args[1], origin: ctx.origin, tag: id.content}
 		return makeList(typedKeyword("begin"), args[0]), nil
 	case "ann":
 		if len(args) != 2 {

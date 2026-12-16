@@ -32,18 +32,19 @@ func (c *schemeCompiler) typedStep(code Expr, caller *Environment, expected Expr
 			scope := NewEnvironment(prev.scope)
 			r := typeResolver{
 				typedSyntax: ctx.typed, standard: c.host.parent, primitives: c.derived,
-				next: prev.next, top: scope,
+				next: prev.next, top: scope, sites: make(boundarySites),
 			}
 			tree, err := r.resolve(core, scope)
 			if err != nil {
 				return finish(nil, err)
 			}
+			root := &Pair{car: core, cdr: Nil{}}
 			if expected != nil {
 				var origin *Origin
 				if p, ok := core.(*Pair); ok {
 					origin = p.origin
 				}
-				tree = annotate(tree, annotation{datum: expected, origin: origin})
+				tree = r.annotate(tree, annotation{datum: expected, origin: origin}, root)
 			}
 			var exports []Expr
 			for _, binding := range scope.bindings {
@@ -60,6 +61,9 @@ func (c *schemeCompiler) typedStep(code Expr, caller *Environment, expected Expr
 			inputs := []Expr{tree, written, prev.entries, makeList(exports...), Boolean(escapes), prev.aliases, makeList(ctx.typed.aliases...)}
 			return await("check program", tailValues(c.infer, inputs, caller), func(v Expr) evalStep {
 				values := v.(*Tuple).elements
+				if err := r.sites.install(values[4], execute); err != nil {
+					return finish(nil, err)
+				}
 				commit := func(result Expr) evalStep {
 					if session != nil {
 						*session = typeSession{scope: scope, entries: values[1], next: r.next, written: values[2], aliases: values[3]}
@@ -67,7 +71,10 @@ func (c *schemeCompiler) typedStep(code Expr, caller *Environment, expected Expr
 					return returned(result)
 				}
 				if execute {
-					return await("typed execution", tailEval(core, caller), commit)
+					for _, call := range r.evals {
+						call.car = contextualAction{"typed eval", typedEval}
+					}
+					return await("typed execution", tailEval(root.car, caller), commit)
 				}
 				return commit(values[0])
 			})
@@ -75,16 +82,20 @@ func (c *schemeCompiler) typedStep(code Expr, caller *Environment, expected Expr
 	})
 }
 
-func annotate(expr Expr, a annotation) Expr {
-	tag := "ann"
-	if a.inst {
-		tag = "inst"
+func (r *typeResolver) annotate(expr Expr, a annotation, slot *Pair) Expr {
+	tag := a.tag
+	if tag == "" {
+		tag = "ann"
 	}
-	return &Pair{car: Symbol{content: tag}, cdr: makeList(expr, a.datum), origin: a.origin}
+	node := &Pair{car: Symbol{content: tag}, cdr: makeList(expr, a.datum), origin: a.origin}
+	r.sites[node] = slot
+	return node
 }
 
 type typeResolver struct {
 	*typedSyntax
+	sites                     boundarySites
+	evals                     []*Pair
 	top, standard, primitives *Environment
 	next                      int
 	written                   []Expr
@@ -213,7 +224,11 @@ func datumType(v Expr, depth int) (Expr, error) {
 // and explicit call nodes so a shadowed keyword is an ordinary procedure.
 func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 	if s, ok := v.(Symbol); ok {
-		return r.reference(env, s)
+		ref, err := r.reference(env, s)
+		if named(ref, "eval") {
+			return nil, fmt.Errorf("unsupported higher-order use of eval")
+		}
+		return ref, err
 	}
 	if f, ok := v.(*dataProc); ok {
 		if !f.constructor {
@@ -237,7 +252,17 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 	args := xs[1:]
 	tag := syntaxTag(env, p).content
 	form := func(name string, operands ...Expr) (Expr, error) {
-		return &Pair{car: Symbol{content: name}, cdr: makeList(operands...), origin: p.origin}, nil
+		node := &Pair{car: Symbol{content: name}, cdr: makeList(operands...), origin: p.origin}
+		switch name {
+		case "call":
+			r.sites[node], _ = p.cdr.(*Pair)
+			if named(operands[0], "eval") {
+				r.evals = append(r.evals, p)
+			}
+		case "lambda", "set!":
+			r.sites[node] = p.cdr.(*Pair).cdr.(*Pair)
+		}
+		return node, nil
 	}
 	a, hasAnnotation := r.annotations[p]
 	if hasAnnotation && tag == "begin" {
@@ -245,7 +270,17 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		return annotate(node, a), nil
+		if a.tag == "assert" {
+			if pred, ok := a.datum.(Symbol); ok {
+				if _, err := env.lookupSymbol(pred); err == nil {
+					ref, err := r.reference(env, pred)
+					if err != nil || !named(ref, pred.content) {
+						return nil, p.origin.wrap(fmt.Errorf("assert requires a built-in predicate"))
+					}
+				}
+			}
+		}
+		return r.annotate(node, a, p.cdr.(*Pair)), nil
 	}
 	switch tag {
 	case "quote":
@@ -279,7 +314,7 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 		}
 		node, _ := form(tag, makeList(params...), body)
 		if hasAnnotation {
-			return annotate(node, a), nil
+			return r.annotate(node, a, r.sites[node.(*Pair)]), nil
 		}
 		return node, nil
 	case "set!":
@@ -351,6 +386,14 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 		}
 	}
 	for i, arg := range args {
+		if tag == "call" && i == 0 && named(arg, "eval") {
+			ref, err := r.reference(env, arg.(Symbol))
+			if err != nil {
+				return nil, p.origin.wrap(err)
+			}
+			args[i] = ref
+			continue
+		}
 		node, err := r.resolve(arg, NewEnvironment(env))
 		if err != nil {
 			return nil, p.origin.wrap(err)
@@ -370,9 +413,12 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 		wrapped, _ := unpack(args[0])
 		types, _ := unpack(wrapped[2])
 		args[0] = wrapped[1]
+		slots := p.cdr
 		for i := 1; i < len(args); i++ {
+			slot := slots.(*Pair)
+			slots = slot.cdr
 			if !named(types[i], "_") {
-				args[i] = annotate(args[i], annotation{datum: types[i], origin: p.origin})
+				args[i] = r.annotate(args[i], annotation{datum: types[i], origin: p.origin}, slot)
 			}
 		}
 	}
@@ -456,7 +502,7 @@ func (r *typeResolver) group(bindings, body []Expr, env *Environment) (Expr, err
 			return nil, err
 		}
 		if a, ok := r.annotations[bindings[i].(*Pair)]; ok {
-			node = annotate(node, a)
+			node = r.annotate(node, a, bindings[i].(*Pair).cdr.(*Pair))
 		}
 		values[i] = node
 	}
@@ -513,7 +559,7 @@ func typeComponents(ids, values []Expr) Expr {
 					}
 					return
 				}
-				if named(p.car, "ann") || named(p.car, "inst") {
+				if named(p.car, "ann") || named(p.car, "inst") || named(p.car, "cast") || named(p.car, "assert") {
 					if args, ok := p.cdr.(*Pair); ok {
 						scan(args.car)
 					}

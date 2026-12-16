@@ -43,7 +43,7 @@
     tuple-length tuple-ref list->tuple tuple->list vector->list list->vector
     map vector-map for-each vector-for-each filter fold fold-left apply call-with-values))
 
-(define (sequence-call expr env infer resolve unify accept fact)
+(define (sequence-call expr env infer resolve unify accept fact use)
   (define op (cadr expr))
   (define args (cddr expr))
   (define n (length args))
@@ -56,7 +56,8 @@
     (infer (callback-call expr proc ts) env))
   (define (sequence t kind)
     (define tag (if (eq? kind 'Vector) 'Vectorof 'Listof))
-    (cond ((type-tag? t kind) t)
+    (cond ((eq? t 'Dynamic) (fail "dynamic sequence requires an explicit cast" kind t))
+          ((type-tag? t kind) t)
           ((eq? kind 'Tuple) (fail "type mismatch" kind t))
           ((type-tag? t tag) t)
           ((and (eq? kind 'List) (eq? t 'Null)) '(List))
@@ -70,7 +71,7 @@
            shape)
           (else (fail "type mismatch" kind t))))
   (define (index x)
-    (accept 'Integer (type x) expr)
+    (use 'Integer (type x) expr (if (eq? op 'make-vector) 0 1))
     (define i (fact x 'integer))
     (if (and i (< i 0)) (fail "index out of bounds" 'Nonnegative i) i))
   ; list-tail shares cells. Keep the actual tail type instead of the
@@ -113,7 +114,7 @@
                       (fail "cannot write through a mixed pair spine" 'List original) #t)
                   (define value (type (caddr args)))
                   ; A dynamic write must be valid at every possible slot.
-                  (for-each (lambda (slot) (accept slot value expr)) choices)
+                  (for-each (lambda (slot) (use slot value expr 2)) choices)
                   (if (eq? op 'list-set!) t 'Symbol))
                  (else (union-type choices))))))
   (define (pair-access)
@@ -122,7 +123,10 @@
     (arity (if write? 2 1))
     (define t (type (car args)))
     (define slot
-      (cond ((eq? t 'Pair)
+      (cond ((eq? t 'Dynamic)
+             (if write? (fail "unsupported mutable dynamic boundary" 'Pairof t)
+                 (begin (use 'Pair t expr 0) 'Dynamic)))
+            ((eq? t 'Pair)
              (if write? (fail "unknown writable pair slots" 'Pairof t) 'Any))
             ((type-tag? t 'Pairof) (if first? (cadr t) (caddr t)))
             ((type-var? t)
@@ -135,7 +139,7 @@
              (if (eq? op 'set-cdr!) (fail "cannot change list shape" 'Pairof t)
                  (if first? (cadr t) t)))
             (else (fail "type mismatch" 'Pairof t))))
-    (if write? (begin (accept slot (type (cadr args)) expr) 'Symbol) slot))
+    (if write? (begin (use slot (type (cadr args)) expr 1) 'Symbol) slot))
   (define (iterate)
     (define folding (memq op '(fold fold-left)))
     (cond (folding (arity 3)) ((eq? op 'filter) (arity 2))

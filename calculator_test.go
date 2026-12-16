@@ -2900,3 +2900,125 @@ func TestEvalDataSession(t *testing.T) {
 		}
 	}
 }
+
+func TestEvalDynamicBoundaries(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runCase := func(src string, execute bool, want, failure string) {
+		t.Helper()
+		l := Lexer{file: "boundary.scm", input: "(begin " + src + ")"}
+		parser := Parser{tokens: l.GetToken()}
+		code, err := parser.Parse()
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := run(env.parent.compiler.typedStep(code, NewEnvironment(env), nil, nil, execute))
+		if failure != "" {
+			if err == nil || !strings.Contains(err.Error(), failure) {
+				t.Errorf("%s: expected %s, got %v %v", src, failure, v, err)
+			}
+			return
+		}
+		if err != nil {
+			t.Errorf("%s: %v", src, err)
+			return
+		}
+		mode := writeMode
+		if execute {
+			mode = replMode
+		}
+		got, err := render(v, mode)
+		if err != nil || got != want {
+			t.Errorf("%s: want %s, got %q %v", src, want, got, err)
+		}
+	}
+	for src, want := range map[string]string{
+		`(eval '(error "not executed"))`: "Dynamic",
+		`(error "stop")`:                 "Nothing",
+		`(lambda ([x : Any]) (if (number? x) (+ x 1) (error "number required")))`: "(-> Any Number)",
+		`(lambda ([x : Dynamic]) (+ x 1))`:                                        "(-> Dynamic Number)",
+		`(cast (eval '"bad") Integer)`:                                            "Integer",
+		`(assert (eval '1) number?)`:                                              "Number",
+		`(lambda ([x : (U False String)]) (assert x))`:                            "(-> (U False String) String)",
+		`(ann (eval '1) (Tuple Integer String))`:                                  "(Tuple Integer String)",
+	} {
+		runCase(src, false, want, "")
+	}
+	for src, want := range map[string]string{
+		`(lambda ([x : Any]) (+ x 1))`:                           "got Any",
+		`(ann (eval '1) (-> Integer Integer))`:                   "unsupported higher-order",
+		`((eval '(lambda (x) x)) 1)`:                             "unsupported higher-order",
+		`(cast (eval '1) (Tuple Integer (Promise String)))`:      "unsupported higher-order",
+		`(cast (eval '#(1)) (Vectorof Integer))`:                 "unsupported mutable",
+		`(cast (eval '(cons 1 2)) (Pairof Integer Integer))`:     "unsupported mutable",
+		`(map string-length (list (eval '1)))`:                   "unsupported higher-order",
+		`(call/cc (lambda (k) (k 1)))`:                           "unsupported higher-order",
+		`(apply eval (list '42))`:                                "higher-order use of eval",
+		`(eval '42 'env)`:                                        "arity mismatch",
+		`(let ((number? (lambda (x) #t))) (assert "s" number?))`: "built-in predicate",
+	} {
+		runCase(src, false, "", want)
+	}
+	for src, want := range map[string]string{
+		`(+ 1 (eval '(+ 20 21)))`:                                     "42",
+		`(+ (eval '(call/cc (lambda (k) (k 41)))) 1)`:                 "42",
+		`(let ((eval (lambda (x) x))) (eval 42))`:                     "42",
+		`(let ((cast (lambda (x) x))) (cast 42))`:                     "42",
+		`(define-type Count Integer) (cast (eval '42) Count)`:         "42",
+		`(define (ignore [x : Integer]) 42) (ignore (eval '(/ 1 0)))`: "42",
+		`(define n 0) (define (twice [x : Integer]) (+ x x))
+		  (define ans (twice (begin (set! n (+ n 1)) (eval '21)))) (tuple ans n)`: "(tuple 42 1)",
+		`(define x : Dynamic "hello") (string-length x)`:                               "5",
+		`(define [x y] (cast (eval '(values 19 23)) (Tuple Integer Integer))) (+ x y)`: "42",
+		`(cast (eval ''red) (U 'red 'blue))`:                                           "'red",
+		`(assert (eval '#f) boolean?)`:                                                 "#f",
+		`(assert (eval '1.0) integer?)`:                                                "1.0",
+		`(vector-ref #(10 20) (eval '1))`:                                              "20",
+		`(+ (car (eval '(cons 41 2))) 1)`:                                              "42",
+		`(define x 42) (eval '(define x "s")) x`:                                       "42",
+	} {
+		runCase(src, true, want, "")
+	}
+	for src, want := range map[string]string{
+		"(define x : Dynamic \"bad\")\n(+ 1 x)":             "boundary.scm:2:1: dynamic boundary: expected Number, got String",
+		`(cast (eval '1.0) Integer)`:                        "expected Integer, got Real",
+		`(assert #f)`:                                       "expected truthy",
+		`(assert 1.5 integer?)`:                             "expected integer?",
+		`(define x : Integer (eval '"bad")) x`:              "expected Integer, got String",
+		`(define (f) : Integer (eval '"bad")) (f)`:          "expected Integer, got String",
+		`(let (([x : Integer] (eval '"bad"))) x)`:           "expected Integer, got String",
+		`(define (f [x : Integer]) x) (f (eval '"bad"))`:    "expected Integer, got String",
+		`(string-length (eval '42))`:                        "expected String, got Integer",
+		`(define x 1) (set! x (eval '"bad"))`:               "expected Integer, got String",
+		`(vector-set! (vector 1) 0 (eval '"bad"))`:          "expected Integer, got String",
+		`(ann (values (eval '1) 2) (Tuple Integer String))`: "got (Tuple Integer Integer)",
+		`(cast (eval '(values 1 2)) (Tuple Integer))`:       "expected (Tuple Integer)",
+		`(+ (eval '(call/cc (lambda (k) (k "oops")))) 1)`:   "expected Number, got String",
+	} {
+		runCase(src, true, "", want)
+	}
+}
+
+func TestEvalDynamicSession(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := new(typeSession)
+	submit := func(src string) (Expr, error) {
+		return run(env.parent.compiler.typedStep(parseExpr(t, src), env, nil, s, true))
+	}
+	if _, err := submit(`(define (read-number [x : Dynamic]) (+ x 1))`); err != nil {
+		t.Fatal(err)
+	}
+	prev := s.scope
+	if _, err := submit(`(define bad (read-number "oops"))`); err == nil || !strings.Contains(err.Error(), "dynamic boundary") || s.scope != prev {
+		t.Fatalf("failed boundary committed: %v", err)
+	}
+	got, err := submit("(read-number 41)")
+	if err != nil || Print(got) != "42" {
+		t.Fatalf("got %v %v", got, err)
+	}
+}

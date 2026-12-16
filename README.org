@@ -451,6 +451,56 @@ Direct arithmetic calls promote operands to a common type. Exact integer divisio
 
 =type-subtype?= compares closed monotypes. Function arguments are contravariant and results covariant. =Any= is the top type and =Nothing= the bottom. Boolean literals have singleton types =True= and =False=. Their union simplifies to =Boolean=. Nested unions flatten and redundant alternatives disappear. =type-unify= still checks equality.
 
+* Gradual typing and dynamic evaluation
+
+Use =Any= when a value can have any type and you want every use checked
+statically. Narrow it with a predicate before arithmetic. Use =Dynamic=
+for data that needs a runtime check at the point of use. A direct call to
+=error= has type =Nothing= because it cannot return normally.
+
+#+begin_src scheme
+(define (inc [x : Any])
+  (if (number? x) (+ x 1) (error "number required")))
+
+(define (twice [x : Integer]) (+ x x))
+(twice (eval '(+ 20 1))) ; 42
+#+end_src
+
+In typed code, a direct one-argument =eval= returns =Dynamic=. Each call
+evaluates the supplied code in a fresh standard environment. It cannot
+resolve the caller's local names. This isolates bindings only. Code may
+still perform I/O, so use trusted input. Ordinary dynamic evaluation
+retains the existing scope and optional environment argument.
+
+=--check= validates that the requested checks are available without
+executing the program. In =--typed=, passing a string to =twice= through
+=eval= reports the call site and the expected and actual types. An unused
+lazy argument stays unevaluated. A forced argument shares its checked
+result across uses.
+
+#+begin_src scheme
+(define [x y] (cast (eval '(values 19 23)) (Tuple Integer Integer)))
+(+ x y)                                ; 42
+(assert (eval '"ok") string?)          ; "ok"
+(assert (eval '#f))                    ; fails when evaluated
+#+end_src
+
+- =(cast value T)= checks the value and returns it unchanged. Supported
+  targets include scalar types, quoted symbols, unions, fixed immutable
+  tuples and the read-only =Pair= shape. =Integer= requires an exact integer.
+- =(assert value)= rejects only =#f=. The two-argument form accepts a type
+  or a supported built-in predicate such as =number?=, =integer?= or
+  =string?=. The predicate =integer?= also accepts inexact integral reals.
+- Dynamic arithmetic checks the primitive's input domain. For =+= a
+  statically known string selects concatenation. Otherwise dynamic
+  operands must be numbers.
+- A write to a known typed slot checks the incoming dynamic value.
+  Casting a dynamic container to a writable typed collection would
+  require checking all future reads and writes through aliases. Such
+  casts, function and promise contracts, and direct typed =call/cc=
+  are currently rejected. Check callback inputs before passing them
+  to higher-order operators.
+
 * Partial annotations and type checking
 
 =type-of= accepts the same quoted input as =type-infer=. =type-check= returns =#t= on success and raises an error on mismatch. Its optional second argument supplies the expected type.
@@ -481,7 +531,7 @@ calculator --check -e '(ann (lambda (x) x) (-> String _))'
 calculator --typed -r
 #+end_src
 
-Both batch modes exit with a nonzero status on failure. =--check= skips execution. =--typed= evaluates the same expansion after erasing annotations. Macro transformers can run in both modes.
+Both batch modes exit with a nonzero status on failure. =--check= skips execution. =--typed= erases annotations, inserts runtime boundary checks and evaluates the same expansion. Macro transformers can run in both modes.
 
 In a typed REPL, a successful submission makes its bindings available to later submissions. A failed check leaves earlier bindings intact. Enter a signature followed by its definition, or group mutually recursive definitions in one =begin=. Use ='exit= to quit. Generalized bindings from earlier submissions cannot be reassigned with =set!=.
 
