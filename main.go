@@ -15,16 +15,32 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	if len(os.Args) > 1 && os.Args[1] == "--bootstrap" {
+	var opt, bootstrap bool
+flags:
+	for i := 1; i < len(os.Args); {
+		switch os.Args[i] {
+		case "--opt":
+			opt = true
+		case "--bootstrap":
+			bootstrap = true
+		case "--typed", "--check":
+			i++
+			continue
+		default:
+			break flags
+		}
+		os.Args = append(os.Args[:i], os.Args[i+1:]...)
+	}
+	if bootstrap {
 		if err := bootstrapTyped(environment, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		os.Args = append([]string{os.Args[0]}, os.Args[2:]...)
 		if len(os.Args) == 1 {
 			return
 		}
 	}
+	environment.parent.compiler.opt = opt
 	if len(os.Args) > 1 && (os.Args[1] == "--check" || os.Args[1] == "--typed") {
 		if err := typedCLI(os.Args[1:], environment, os.Stdin, os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -56,6 +72,7 @@ func getExpression() string {
 			"        -f/--file to read code from file\n",
 			"        -e/--eval to read from arguments\n",
 			"        --check or --typed before -e, -f or -r\n",
+			"        --opt enables the Scheme optimizer\n",
 			"        --bootstrap first builds two checked generations")
 		return ""
 	}
@@ -78,6 +95,7 @@ func getExpression() string {
 			"        -f/--file to read code from file\n",
 			"        -e/--eval to read from arguments\n",
 			"        --check or --typed before -e, -f or -r\n",
+			"        --opt enables the Scheme optimizer\n",
 			"        --bootstrap first builds two checked generations")
 		return ""
 	}

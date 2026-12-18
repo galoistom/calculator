@@ -3147,3 +3147,71 @@ func TestEvalTypedListPatterns(t *testing.T) {
 		}
 	}
 }
+
+func TestEvalCoreOptimize(t *testing.T) {
+	mustEval(t, "(core-optimize '(let ((x 42)) (if #t x 0)))", "42")
+	mustEval(t, "(core-optimize '(begin 0 #f (if 0 42 1)))", "42")
+	mustEval(t, "(core-optimize '((lambda (x) 42) (error \"unused\")))", "42")
+	mustEval(t, "(equal? (core-optimize ''(if #f a b)) ''(if #f a b))", "#t")
+	mustEval(t, "(equal? (core-optimize '(lambda (if) (if #t 1 2))) '(lambda (if) (if #t 1 2)))", "#t")
+	mustEval(t, "(core? (core-optimize '(letrec ((f (lambda (n) (if #t n 0)))) (f 42))))", "#t")
+}
+
+func TestEvalOptionalOptimizer(t *testing.T) {
+	for _, src := range []string{
+		"(define (f x) (if #t x 0)) (f 42)",
+		"(set! car (lambda (x) #f)) (if #t 42 0)",
+		"(set! cons (lambda (x y) 1)) (+ 40 2)",
+		"(define (f) (if #t 0 42)) (define if (lambda (a b c) c)) (f)",
+		"(let ((if (lambda (a b c) c))) (if #t 0 42))",
+		"(define n 0) ((lambda (x) (+ x x)) (begin (set! n (+ n 1)) 21)) (+ n 41)",
+		"((lambda (x) 42) (error \"unused\"))",
+		"(define n 0) (begin 0 (set! n 42) 1 n)",
+		"(define n 42) (defmacro m () (set! n 0) 1) (if #f (m) n)",
+		"(letrec ((f (lambda (x) (if (= x 0) 42 (f (- x 1)))))) (f 3))",
+	} {
+		env, err := InitEnvironment()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := env.parent.compiler
+		if c.opt || c.optimizer != nil {
+			t.Fatal("optimizer enabled by default")
+		}
+		c.opt = true
+		v, err := run(await("result", sourceStep(src, env), returned))
+		if err != nil || Print(v) != "42" {
+			t.Errorf("%s: %v (%v)", src, v, err)
+		}
+		if c.optimizer == nil {
+			t.Errorf("optimizer not loaded for %s", src)
+		}
+	}
+}
+
+func TestEvalTypedOptimizer(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := env.parent.compiler
+	c.opt = true
+	for _, tc := range []struct{ src, failure string }{
+		{"(if #t 42 (string-length 42))", "type mismatch"},
+		{`(begin (define (f [x : Integer]) (+ x x)) (f (eval '"oops")))`, "dynamic boundary: expected Integer, got String"},
+		{`(begin (define (f [x : Integer]) 42) (f (eval '"oops")))`, ""},
+		{"((lambda (x) (if #t x 0)) 42)", ""},
+	} {
+		v, err := run(c.typedStep(parseExpr(t, tc.src), NewEnvironment(env), nil, nil, true))
+		if tc.failure != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.failure) {
+				t.Errorf("%s: expected %s, got %v", tc.src, tc.failure, err)
+			}
+		} else if err != nil || Print(v) != "42" {
+			t.Errorf("%s: %v (%v)", tc.src, v, err)
+		}
+	}
+	if c.optimizer == nil {
+		t.Fatal("typed execution bypassed optimizer")
+	}
+}

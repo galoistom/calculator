@@ -11,6 +11,8 @@ type schemeCompiler struct {
 	host, derived *Environment
 	active        Procedure
 	infer         Expr
+	opt           bool
+	optimizer     Expr
 }
 
 type compileContext struct {
@@ -55,7 +57,7 @@ func registerCore(builtins, standard, types *Environment) error {
 		return err
 	}
 	standard.compiler = c
-	for _, name := range []string{"core-expand", "type-infer", "type-of", "type-check"} {
+	for _, name := range []string{"core-expand", "core-optimize", "type-infer", "type-of", "type-check"} {
 		builtins.Define(name, contextualAction{name, func(args []Expr, caller *Environment) evalStep {
 			if len(args) != 1 && !(name == "type-check" && len(args) == 2) {
 				return finish(nil, fmt.Errorf("%s: wrong number of arguments", name))
@@ -64,6 +66,13 @@ func registerCore(builtins, standard, types *Environment) error {
 				code := values[0]
 				if cyclicCode(code) {
 					return finish(nil, fmt.Errorf("%s: cyclic code", name))
+				}
+				if name == "core-optimize" {
+					return c.ready(func() evalStep {
+						return await(name, compileStep(c.active, code, caller), func(core Expr) evalStep {
+							return c.rewrite(core, caller, false, false)
+						})
+					})
 				}
 				if name == "core-expand" {
 					return c.ready(func() evalStep { return compileStep(c.active, code, caller) })

@@ -22,6 +22,9 @@ func fileStep(file, code string, env *Environment) evalStep {
 	if err != nil {
 		return finish(nil, err)
 	}
+	if env.parent != nil && env.parent.compiler != nil && env.parent.compiler.opt && len(exprs) != 0 {
+		return env.parent.compiler.optimizedSequence(exprs, env)
+	}
 	return tailSequence(exprs, env)
 }
 

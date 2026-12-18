@@ -17,6 +17,10 @@ type bindingSite struct {
 type coreAnalysis struct {
 	ids  map[bindingSite]BindingID
 	refs []CoreReference
+	// Optional lexical tags for the optimizer. Surface mode also accepts
+	// simple let and function definitions without expanding transformers.
+	tags    map[*Pair]Symbol
+	surface bool
 }
 
 // AnalyzeCore validates the seven special forms and resolves identifiers in
@@ -97,6 +101,9 @@ func (a *coreAnalysis) visit(v Expr, env *Environment, o *Origin, depth int) err
 			name = head.content
 		}
 	}
+	if a.tags != nil {
+		a.tags[v.(*Pair)] = Symbol{content: name}
+	}
 	arity := func(n int) error {
 		return o.wrap(fmt.Errorf("core %s expects %d operands, got %d", name, n, len(args)))
 	}
@@ -118,10 +125,19 @@ func (a *coreAnalysis) visit(v Expr, env *Environment, o *Origin, depth int) err
 		if len(args) != 2 {
 			return arity(2)
 		}
-		if err := a.target(args[0], env, name == "define", o); err != nil {
-			return err
+		if target, ok := args[0].(*Pair); ok && name == "define" && a.surface {
+			if err := a.target(target.car, env, true, o); err != nil {
+				return err
+			}
+			args = []Expr{target.cdr, args[1]}
+		} else {
+			if err := a.target(args[0], env, name == "define", o); err != nil {
+				return err
+			}
+			args = args[1:]
+			break
 		}
-		args = args[1:]
+		fallthrough
 	case "lambda":
 		if len(args) != 2 {
 			return arity(2)
@@ -140,7 +156,10 @@ func (a *coreAnalysis) visit(v Expr, env *Environment, o *Origin, depth int) err
 			}
 		}
 		args = args[1:]
-	case "letrec":
+	case "let", "letrec":
+		if name == "let" && !a.surface {
+			return o.wrap(fmt.Errorf("non-core syntax let"))
+		}
 		if len(args) != 2 {
 			return arity(2)
 		}
@@ -148,6 +167,7 @@ func (a *coreAnalysis) visit(v Expr, env *Environment, o *Origin, depth int) err
 		if err != nil {
 			return o.wrap(err)
 		}
+		outer := env
 		env = NewEnvironment(env)
 		for i, b := range bindings {
 			id, rhs, err := parseBinding(b)
@@ -160,7 +180,16 @@ func (a *coreAnalysis) visit(v Expr, env *Environment, o *Origin, depth int) err
 			a.record(id, env, true, o)
 			bindings[i] = rhs
 		}
-		args = append(bindings, args[1])
+		if name == "let" {
+			for _, rhs := range bindings {
+				if err := a.visit(rhs, NewEnvironment(outer), o, depth+1); err != nil {
+					return err
+				}
+			}
+			args = args[1:]
+		} else {
+			args = append(bindings, args[1])
+		}
 	case "":
 		args = xs
 	default:

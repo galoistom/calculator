@@ -14,6 +14,35 @@ where option can be:
 - "-h/--help" to get help
 - Prefix =-e=, =-f= or =-r= with =--check= to report types or =--typed= to check and execute.
 - Put =--bootstrap= first to rebuild and verify the compiler and checker twice before running a command.
+- Add =--opt= before the input option to enable the Scheme optimizer.
+
+* Optional Scheme optimizer
+
+#+begin_src bash
+go run . --opt -e '((lambda (x) (if #t x 0)) 42)'
+go run . --typed --opt -f examples/tree.scm
+go run . --opt -r
+#+end_src
+
+The optimizer in [[file:stdlib/optimizer.scm][stdlib/optimizer.scm]] simplifies branches with literal
+tests, removes discarded scalar literals from =begin= and reduces direct
+unary lambda calls with constant bodies or identity bodies applied to
+scalar literals. It leaves quoted data intact and preserves shared lazy
+arguments. Arithmetic operators can be rebound, so calls such as =(+ 1 2)=
+stay calls. Optimization adds startup work and may slow down short scripts.
+
+Dynamic execution analyzes each top-level form separately. It handles Core
+forms, single-body function definitions and simple =let=. Forms containing
+macros or unsupported syntax keep their original on-demand evaluation.
+Typed execution optimizes expanded Core after type checking and boundary
+installation. =--check= skips execution and optimization.
+
+Use =core-optimize= to inspect an expansion without executing the resulting
+program. Like =core-expand=, this explicit request can run macro transformers.
+
+#+begin_src scheme
+(core-optimize '(let ((x 42)) (if #t x 0))) ; 42
+#+end_src
 
 * Local bindings
 =let= and named =let= evaluate initializers in the outer scope. In =let*=,

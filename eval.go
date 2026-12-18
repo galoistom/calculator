@@ -64,7 +64,7 @@ func bindParameters(parameters, args []Expr) ([]Expr, []Expr, error) {
 
 func InitEnvironment() (*Environment, error) { return initEnvironment(newPorts()) }
 
-func initEnvironment(ioState *ports) (*Environment, error) {
+func primitiveEnvironment(ioState *ports) *Environment {
 	constants := NewEnvironment(nil)
 	constants.Define("null", Nil{})
 	constants.Define("true", Boolean(true))
@@ -149,6 +149,11 @@ func initEnvironment(ioState *ports) (*Environment, error) {
 	registerStrings(env)
 	ioState.register(env)
 	registerOutput(env, ioState)
+	return env
+}
+
+func initEnvironment(ioState *ports) (*Environment, error) {
+	env := primitiveEnvironment(ioState)
 	interaction, err := loadLibrary(env)
 	if err != nil {
 		return nil, err
@@ -553,6 +558,11 @@ func evalExpression(exp Expr, env *Environment) evalStep {
 		return finish(nil, nil)
 	}
 	switch x := exp.(type) {
+	case *guardedRewrite:
+		if _, err := env.lookupSymbol(x.keyword); err == nil {
+			return tailEval(x.source, env)
+		}
+		return tailEval(x.result, env)
 	case *dataProc, *dataValue, *Tuple, *Continuation, *Port, eofObject, *Environment, Boolean, Character, *Promise, *Thunk, Number, *String, Action, contextualAction, Procedure, Macro:
 		return finish(x, nil)
 	case *Vector:

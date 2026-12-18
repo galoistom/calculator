@@ -74,7 +74,11 @@ func (c *schemeCompiler) typedStep(code Expr, caller *Environment, expected Expr
 					for _, call := range r.evals {
 						call.car = contextualAction{"typed eval", typedEval}
 					}
-					return await("typed execution", tailEval(root.car, caller), commit)
+					step := tailEval(root.car, caller)
+					if c.opt {
+						step = c.optimizedEval(root.car, caller, false)
+					}
+					return await("typed execution", step, commit)
 				}
 				return commit(values[0])
 			})
