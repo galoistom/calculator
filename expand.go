@@ -78,6 +78,14 @@ func (t *expansionTrace) expand(m Macro, args []Expr, use *Environment, site *Pa
 		return finish(nil, fmt.Errorf("macro expansion limit exceeded (%s)", chain))
 	}
 	if m.rules != nil {
+		e := use.activeExpander()
+		if e == nil {
+			e = m.rules.owner
+		}
+		if e != nil {
+			return push(e.rewrite(m, args, use), frame{name: "syntax " + m.name, strict: true, resume: next,
+				unwind: func(err error) error { return fmt.Errorf("expanding %s: %w", chain, err) }})
+		}
 		code, err := m.rules.rewrite(makeList(args...), m.defEnv, use)
 		if err != nil {
 			return finish(nil, fmt.Errorf("expanding %s: %w", chain, err))
@@ -143,11 +151,16 @@ func (t *expansionTrace) expand(m Macro, args []Expr, use *Environment, site *Pa
 
 // Inspection never evaluates a computed operator or forces a delayed binding.
 func expandHead(code Expr, env *Environment, once bool) evalStep {
+	engine := env.activeExpander()
+	stop := returned
+	if engine != nil {
+		stop = func(v Expr) evalStep { return headResult(v, nil) }
+	}
 	var visit func(Expr, expansionTrace) evalStep
 	visit = func(code Expr, trace expansionTrace) evalStep {
 		p, ok := code.(*Pair)
 		if !ok {
-			return returned(code)
+			return stop(code)
 		}
 		head := p.car
 		if sym, ok := head.(Symbol); ok {
@@ -155,16 +168,24 @@ func expandHead(code Expr, env *Environment, once bool) evalStep {
 		}
 		m, ok := head.(Macro)
 		if !ok {
-			return returned(code)
+			return stop(code)
 		}
 		args, err := unpack(p.cdr)
 		if err != nil {
 			return finish(nil, fmt.Errorf("expanding %s: %w", m.name, err))
 		}
+		if engine != nil {
+			return trace.expand(m, args, env, p, func(v Expr) evalStep {
+				return headResult(v, func(next Expr) evalStep { return visit(next, trace) })
+			})
+		}
 		if once {
 			return trace.expand(m, args, env, p, returned)
 		}
 		return trace.expand(m, args, env, p, func(v Expr) evalStep { return visit(v, trace) })
+	}
+	if engine != nil {
+		return engine.drive(code, once, func(v Expr) evalStep { return visit(v, expansionTrace{}) })
 	}
 	return visit(code, expansionTrace{})
 }

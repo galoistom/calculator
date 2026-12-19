@@ -268,6 +268,14 @@ go test -run '^TestCompilerBootstrap' -count=1 -v .
 - 类型 REPL 在成功提交后保留宏和辅助定义。失败的提交不发布新绑定，已经执行的副作用不会回滚。
 - 回归命令为 =go test -run TestEvalPhase -count=1 .= 和 =go run . --bootstrap --typed --opt -f examples/phases.scm=。示例应输出 =42=。
 
+* 阶段 28　宏展开器自举（已完成）
+
+- =--bootstrap= 使用 Go 种子构建第一代 Scheme 展开器。第一代展开同一份源码生成第二代。两代都参与编译器、类型检查器和优化器的重建，验证成功后才发布第二代。
+- =stdlib/expander/= 实现模式编译、匹配、模板实例化、分支选择和连续头部展开。=syntax-rules= 编译为 Scheme 转换过程，与 =syntax-case= 共用匹配和模板算法。
+- Go 负责标识符身份、卫生标记、作用域查找、求值机、阶段隔离、展开限制与源码定位。=macroexpand-all= 的作用域遍历仍在宿主中。默认启动保留 Go 种子。
+- 展开器和优化器采用动态 Scheme，编译器与类型检查器继续接受模块签名检查。自举验证会执行优化后的程序，用户程序仍需 =--opt= 才启用优化。
+- =go test -run '^TestCompilerBootstrapExpander$' -count=1 .= 对比三代展开结果及错误，并验证第一代损坏会阻止第二代构建。=go run . --bootstrap --typed --opt -f examples/syntax-case.scm= 应输出 =42=。
+
 * 每阶段交付与回归
 
 1. 在 =calculator_test.go= 添加正例、反例和旧程序兼容用例。推断结果按类型变量改名等价比较，避免依赖内部编号。

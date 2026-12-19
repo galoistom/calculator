@@ -24,6 +24,7 @@ func (env *Environment) phaseScope() (*Environment, error) {
 		}
 		env.phase = local
 	}
+	env.phase.expander = env.activeExpander()
 	env.phase.target = env
 	env.phase.expansionDepth = env.expansionDepth
 	return env.phase, nil

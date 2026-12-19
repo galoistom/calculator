@@ -3035,6 +3035,12 @@ func TestCompilerBootstrapTyped(t *testing.T) {
 		t.Fatalf("%s%v", log.String(), err)
 	}
 	t.Log(log.String())
+	if strings.Count(log.String(), "expander rebuilt and verified") != 2 || c.expander == nil || env.activeExpander() != c.expander {
+		t.Fatal("second-generation expander not installed")
+	}
+	if c.optimizer.(Procedure).env.activeExpander() != c.expander {
+		t.Fatal("optimizer was not built with the final expander")
+	}
 	if strings.Count(log.String(), "checked, loaded and verified") != 2 || sameObject(seed, c.infer) {
 		t.Fatal("did not install a fresh second-generation checker")
 	}
@@ -3485,5 +3491,67 @@ func TestEvalPhaseSession(t *testing.T) {
 		submit("(begin-for-syntax hidden)", "", "phase 1")
 		submit("(begin-for-syntax (error \"last form\"))", "", "last form")
 		submit("(m)", want, "")
+	}
+}
+
+func TestCompilerBootstrapExpander(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := env.parent.compiler
+	if _, err = run(c.ready(func() evalStep { return returned(Boolean(true)) })); err != nil {
+		t.Fatal(err)
+	}
+	first, err := buildExpander(c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The source uses a local syntax-rules transformer. Breaking stage one's
+	// rule compiler must prevent the source from rebuilding at stage two.
+	broken := *first
+	broken.compile.body = []Expr{parseExpr(t, `(error "broken expander")`)}
+	if _, err = buildExpander(c, &broken); err == nil || !strings.Contains(err.Error(), "broken expander") {
+		t.Fatalf("second generation bypassed its predecessor: %v", err)
+	}
+	second, err := buildExpander(c, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.env == first.env || env.activeExpander() != nil {
+		t.Fatal("generation leaked or reused an environment")
+	}
+	for _, engine := range []*schemeExpander{nil, first, second} {
+		local := NewEnvironment(env)
+		local.expander = engine
+		for _, tc := range []struct{ src, want, failure string }{
+			{"(define-syntax inc (syntax-rules () ((_ x) (+ x 1)))) (let ((+ -)) (inc 41))", "42", ""},
+			{"(define-syntax twice (syntax-rules () ((_ x) (inc (inc x))))) (eval (macroexpand-all '(twice 40)))", "42", ""},
+			{"(define-syntax select (syntax-rules (else) ((_ else) 1) ((_ x) 2))) (let ((else 0)) (select else))", "2", ""},
+			{"(define-syntax rows (syntax-rules () ((_ ((x ...) ...)) (list (list x ...) ...)))) (rows ((1) () (2 3)))", "(listof (listof 1) (listof) (listof 2 3))", ""},
+			{"(define-syntax parts (syntax-rules () ((_ #(a b) (x . y)) (+ a b y)))) (parts #(1 2) (3 . 39))", "42", ""},
+			{"(define-syntax destruct (syntax-rules () ((_ a b) (let-values (((a b) (values 20 22))) (+ a b))))) (eval (core-expand '(destruct n m)))", "42", ""},
+			{"(define-for-syntax delta 2) (define-syntax f (lambda (s) (syntax-case s () [(_ x) (identifier? #'x) #'0] [(_ x) (with-syntax ([n (datum->syntax s delta)]) #'(+ x n))]))) (f 40)", "42", ""},
+			{"(define-syntax invalid (syntax-rules () ((_ v v) v)))", "", "duplicate pattern"},
+			{"(define-syntax invalid (syntax-rules () ((_ v ...) v)))", "", "missing ellipsis"},
+			{"(define-syntax zip (syntax-rules () ((_ (x ...) (y ...)) (list (+ x y) ...)))) (zip (1) ())", "", "inconsistent ellipsis"},
+			{"(inc)", "", "no matching"},
+			{"(define-syntax invalid (lambda (s) (syntax-case s () [(_ x) #'x]))) (invalid)", "", "no matching syntax-case"},
+		} {
+			v, err := run(await("result", sourceStep(tc.src, local), returned))
+			if tc.failure != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.failure) {
+					t.Errorf("%s: expected %s, got %v", tc.src, tc.failure, err)
+				}
+			} else if err != nil || Print(v) != tc.want {
+				t.Errorf("%s: got %s (%v), want %s", tc.src, Print(v), err, tc.want)
+			}
+		}
+		if engine != nil {
+			m := local.bindings["inc"].(Macro)
+			if m.rules.owner != engine || len(m.rules.rules) != 0 || m.rules.program.env == nil {
+				t.Fatal("syntax-rules did not produce a Scheme procedure")
+			}
+		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 // Each interpreter owns its compiler and the syntax marks it emits. The
 // compiler sees the standard library but never inherits user definitions.
 type schemeCompiler struct {
+	expander      *schemeExpander
 	host, derived *Environment
 	active        Procedure
 	infer         Expr
@@ -50,7 +51,12 @@ func (ctx *compileContext) blockScope() *compileContext {
 }
 
 func newCompiler(standard *Environment) (*schemeCompiler, error) {
-	c := &schemeCompiler{host: NewEnvironment(standard), derived: NewEnvironment(nil)}
+	return compilerWithExpander(standard, standard.activeExpander())
+}
+
+func compilerWithExpander(standard *Environment, engine *schemeExpander) (*schemeCompiler, error) {
+	c := &schemeCompiler{host: NewEnvironment(standard), derived: NewEnvironment(nil), expander: engine}
+	c.derived.expander = engine
 	data, err := library.ReadFile("stdlib/syntax.scm")
 	if err != nil {
 		return nil, err
@@ -166,6 +172,10 @@ func syntaxTag(env *Environment, v Expr) Symbol {
 // Only the host can resolve marked identifiers or invoke transformers
 // with the evaluator's expansion limits and continuation frames.
 func (c *schemeCompiler) expand(ctx *compileContext, v Expr, trace expansionTrace) evalStep {
+	return c.expandOne(ctx, v, trace, false)
+}
+
+func (c *schemeCompiler) expandOne(ctx *compileContext, v Expr, trace expansionTrace, driving bool) evalStep {
 	if p, ok := v.(*Pair); ok {
 		args, err := unpack(p.cdr)
 		if err != nil {
@@ -177,6 +187,9 @@ func (c *schemeCompiler) expand(ctx *compileContext, v Expr, trace expansionTrac
 				value, _ = c.derived.Lookup(id.content)
 			}
 			if macro, ok := value.(Macro); ok {
+				if e := ctx.env.activeExpander(); e != nil && !driving {
+					return e.drive(v, false, func(form Expr) evalStep { return c.expandOne(ctx, form, trace, true) })
+				}
 				origin := &Origin{}
 				if ctx.origin != nil {
 					*origin = *ctx.origin
@@ -205,7 +218,12 @@ func (c *schemeCompiler) expand(ctx *compileContext, v Expr, trace expansionTrac
 						}
 					}
 				}
-				return push(trace.expand(macro, args, ctx.env, p, returned), frame{name: "core rewrite", unwind: origin.wrap, resume: func(code Expr) evalStep { return c.expand(&next, code, trace) }})
+				return push(trace.expand(macro, args, ctx.env, p, returned), frame{name: "core rewrite", unwind: origin.wrap, resume: func(code Expr) evalStep {
+					if driving {
+						return headResult(code, func(form Expr) evalStep { return c.expandOne(&next, form, trace, true) })
+					}
+					return c.expand(&next, code, trace)
+				}})
 			}
 		}
 		if ctx.typed != nil {
@@ -215,7 +233,11 @@ func (c *schemeCompiler) expand(ctx *compileContext, v Expr, trace expansionTrac
 			}
 		}
 	}
-	return returned(&Tuple{[]Expr{v, ctx}})
+	result := &Tuple{[]Expr{v, ctx}}
+	if driving {
+		return headResult(result, nil)
+	}
+	return returned(result)
 }
 
 func (c *schemeCompiler) bridge() {

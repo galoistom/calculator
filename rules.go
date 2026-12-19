@@ -7,6 +7,9 @@ import (
 )
 
 type syntaxRules struct {
+	source   Expr
+	program  Procedure
+	owner    *schemeExpander
 	literals map[Symbol]bool
 	rules    []syntaxRule
 }
@@ -77,7 +80,14 @@ func compileSyntax(name Symbol, rhs Expr, env *Environment) (Macro, error) {
 	if err != nil {
 		return Macro{}, fmt.Errorf("syntax-rules: %w", err)
 	}
-	rules := &syntaxRules{literals: literals}
+	rules := &syntaxRules{source: rhs, literals: literals, owner: env.activeExpander()}
+	if rules.owner != nil {
+		rules.program, err = rules.owner.compileRules(rules)
+		if err != nil {
+			return Macro{}, fmt.Errorf("syntax-rules %s: %w", name.content, err)
+		}
+		return Macro{name: name.content, defEnv: env, rules: rules}, nil
+	}
 	for _, clause := range xs[2:] {
 		pair, err := unpack(clause)
 		if err != nil || len(pair) != 2 {
@@ -187,6 +197,7 @@ type captureKey struct {
 	path string
 }
 type ruleMatch struct {
+	bindings Expr
 	rule     syntaxRule
 	def, use *Environment
 	values   map[captureKey]Expr
@@ -305,16 +316,7 @@ func (m *ruleMatch) emit(n *ruleNode, paths []string) (Expr, error) {
 		if d, ok := m.rule.depths[s]; ok {
 			return m.values[captureKey{s, paths[d]}], nil
 		}
-		if s.content == "&rest" {
-			return s, nil
-		}
-		mark := m.marks[s.mark]
-		if mark == nil {
-			mark = &syntaxMark{prefix: fmt.Sprintf("\x00s%d:", nextSymbol.Add(1)), definition: m.def, previous: s.mark}
-			m.marks[s.mark] = mark
-		}
-		s.mark = mark
-		return s, nil
+		return m.introduce(s), nil
 	case *Pair, *Vector, *pattern:
 	default:
 		return n.source, nil

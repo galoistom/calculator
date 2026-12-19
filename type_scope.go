@@ -30,6 +30,7 @@ func (c *schemeCompiler) typedStep(code Expr, caller *Environment, expected Expr
 		code = expansionUnit(code, expansion, session != nil)
 		ctx := &compileContext{env: NewEnvironment(expansion), typed: newTypedSyntax()}
 		ctx.typed.topScope = expansion
+		ctx.env.expander = c.expander
 		return await("typed expansion", tailValues(c.active, []Expr{code, ctx}, caller), func(core Expr) evalStep {
 			if _, err := AnalyzeCore(core, expansion); err != nil {
 				return finish(nil, err)

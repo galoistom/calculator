@@ -16,7 +16,7 @@ func procedureMacro(name Symbol, proc Procedure, target *Environment) (Macro, er
 // are lexical, so helpers defined outside a clause cannot see its captures.
 func newTemplateMatch(def, use *Environment) *ruleMatch {
 	return &ruleMatch{
-		rule: syntaxRule{depths: make(map[Symbol]int)}, def: def, use: use,
+		bindings: Nil{}, rule: syntaxRule{depths: make(map[Symbol]int)}, def: def, use: use,
 		values: make(map[captureKey]Expr), counts: make(map[captureKey]int),
 		marks: make(map[*syntaxMark]*syntaxMark),
 	}
@@ -39,6 +39,16 @@ func quoteSyntax(datum Expr, env *Environment, origin *Origin) (Expr, error) {
 		}
 		m = newTemplateMatch(env.target, env.target)
 	}
+	if e := env.activeExpander(); e != nil {
+		if err := validateSyntaxTree(datum); err != nil {
+			return nil, err
+		}
+		out, err := e.call(e.instantiate, datum, m.bindings, m)
+		if err != nil {
+			return nil, origin.wrap(err)
+		}
+		return captureSyntax(out, m.use, origin, nil)
+	}
 	node, err := m.rule.compile(datum, nil, 0, true, make(map[Expr]bool))
 	if err != nil {
 		return nil, origin.wrap(err)
@@ -52,7 +62,7 @@ func quoteSyntax(datum Expr, env *Environment, origin *Origin) (Expr, error) {
 
 // A nested clause sees outer captures except where it binds the same name.
 // Never modify an enclosing match, including when a guard rejects a clause.
-func matchSyntax(env *Environment, input *syntaxObject, pattern Expr, literals map[Symbol]bool) (*Environment, error) {
+func clauseContext(env *Environment, input *syntaxObject) (*ruleMatch, *ruleMatch) {
 	m := newTemplateMatch(env, input.scope)
 	parent := templateContext(env)
 	if env.target != nil {
@@ -60,6 +70,29 @@ func matchSyntax(env *Environment, input *syntaxObject, pattern Expr, literals m
 	}
 	if parent != nil {
 		m.def, m.use, m.marks = parent.def, parent.use, parent.marks
+		m.bindings = parent.bindings
+	}
+	return m, parent
+}
+
+func matchSyntax(env *Environment, input *syntaxObject, pattern Expr, literals map[Symbol]bool) (*Environment, error) {
+	m, parent := clauseContext(env, input)
+	if e := env.activeExpander(); e != nil {
+		if err := validateSyntaxTree(pattern); err != nil {
+			return nil, err
+		}
+		ids := make([]Expr, 0, len(literals))
+		for id := range literals {
+			ids = append(ids, id)
+		}
+		result, err := e.call(e.match, pattern, makeList(ids...), input, m.bindings, m)
+		if err != nil || result == Boolean(false) {
+			return nil, err
+		}
+		m.bindings = result
+		local := NewEnvironment(env)
+		local.template = m
+		return local, nil
 	}
 	node, err := m.rule.compile(pattern, literals, 0, false, make(map[Expr]bool))
 	if err != nil {
@@ -107,6 +140,9 @@ func evalSyntaxCase(args []Expr, env *Environment) evalStep {
 		input, ok := v.(*syntaxObject)
 		if !ok {
 			return finish(nil, fmt.Errorf("syntax-case expects a syntax object"))
+		}
+		if e := env.activeExpander(); e != nil {
+			return e.selectCase(input, args, env)
 		}
 		var try func(int) evalStep
 		try = func(i int) evalStep {

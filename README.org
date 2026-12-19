@@ -656,7 +656,7 @@ the generated syntax and binding IDs after normalizing fresh names,
 then runs programs compiled by both generations. A separate test
 interrupts startup and checks retry, reuse and scope isolation.
 
-** Bootstrapping the compiler and type checker together
+** Bootstrapping the expander, compiler, checker and optimizer
 
 Use =--bootstrap= to build two checked generations in memory. Place it
 first. The command on its own runs the build and verification. Add a
@@ -665,21 +665,41 @@ normal CLI command to use the second generation in the same process.
 #+begin_src bash
 go run . --bootstrap
 go run . --bootstrap --typed -f examples/tree.scm
+go run . --bootstrap --typed --opt -f examples/syntax-case.scm
 go run . --bootstrap --check -e '(lambda (x) x)'
 #+end_src
 
 The tree example prints =42=. Progress goes to standard error. The
 default startup path stays fast and uses the original dynamic seed.
 
-1. The seed compiler expands =stdlib/compiler.scm= and all nine files
-   in =stdlib/types/=, preserving source locations. Its Scheme checker
-   checks the definitions against [[file:stdlib/interfaces.scm][the private module signatures]].
-2. The host installs runtime checks and loads each checked module in a
-   fresh scope. The resulting compiler and checker repeat the build
-   from the original sources, including the module checking code itself.
-3. Each generation must execute a polymorphic example and reject a bad
-   call. Only then does the second generation take over the CLI and
-   Scheme entry points such as =type-of= and =core-expand=.
+1. The Go seed expands the Scheme expander sources. The resulting
+   expander handles the compiler and type checker sources. The Scheme
+   checker verifies those two modules against [[file:stdlib/interfaces.scm][their private signatures]].
+2. The new compiler builds the optimizer with the same expander. Each
+   generation must expand hygienic and procedural macros, preserve
+   nested empty repetitions, run an optimized polymorphic program and
+   reject both a malformed macro call and a type error.
+3. The first Scheme expander expands its own original sources. The second
+   generation repeats the module builds and checks. Only after success
+   does it take over user expansion, including =macroexpand=, =core-expand=
+   and typed execution. The expander and optimizer run as dynamic Scheme.
+   The optimizer is applied to user programs only with =--opt=.
+
+The private [[file:stdlib/expander/][Scheme expander]] splits its work across four files.
+
+- =pattern.scm= compiles nodes and checks pattern variable ranks.
+- =matcher.scm= matches input syntax and groups repeated captures by name.
+- =template.scm= substitutes captures and checks repetition lengths.
+- =expand.scm= compiles =syntax-rules= to procedures, selects =syntax-case=
+  clauses and drives repeated head expansion.
+
+The host keeps identifier identity, lexical lookup, source locations,
+phase isolation, expansion limits and the evaluation machine. It schedules
+guard and transformer execution and traverses scopes for =macroexpand-all=.
+The seed and Scheme engines share these operations. Run
+=go test -run '^TestCompilerBootstrapExpander$' -count=1 .= to compare
+the seed and both generations and verify that a broken first generation
+prevents the second build.
 
 The module path uses closed signatures for top-level and recursive
 procedures. It checks bodies, call arities, arguments, callbacks and

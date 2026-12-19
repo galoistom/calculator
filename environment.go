@@ -4,6 +4,7 @@ import "fmt"
 
 // Environment holds one lexical scope. Closures share the bindings of their ancestors.
 type Environment struct {
+	expander       *schemeExpander
 	phase          *Environment    // lazily allocated helper bindings for this scope
 	target         *Environment    // non-nil in phase 1, points to the generated code's scope
 	template       *ruleMatch      // lexical syntax-case captures

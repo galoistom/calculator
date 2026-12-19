@@ -5,6 +5,7 @@
 *.scm
 !/stdlib/*.scm
 !/stdlib/types/*.scm
+!/stdlib/expander/*.scm
 !/examples/desugar.scm
 !/examples/tree.scm
 !/examples/syntax-case.scm

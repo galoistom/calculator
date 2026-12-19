@@ -8,7 +8,7 @@ import (
 	"slices"
 )
 
-//go:embed stdlib/*.scm stdlib/types/*.scm
+//go:embed stdlib/*.scm stdlib/types/*.scm stdlib/expander/*.scm
 var library embed.FS
 
 var typeExports = []string{"type-normalize", "type-unify", "type-subtype?"}
