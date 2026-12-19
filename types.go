@@ -98,11 +98,12 @@ func (t *Thunk) Print() string {
 }
 
 type Macro struct {
-	rules  *syntaxRules
-	name   string
-	para   []Expr
-	body   []Expr
-	defEnv *Environment
+	procedural bool
+	rules      *syntaxRules
+	name       string
+	para       []Expr
+	body       []Expr
+	defEnv     *Environment
 }
 
 func (Macro) exprNode() {}

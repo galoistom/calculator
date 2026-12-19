@@ -7,6 +7,7 @@
 !/stdlib/types/*.scm
 !/examples/desugar.scm
 !/examples/tree.scm
+!/examples/syntax-case.scm
 *.wasm
 *.js
 *.html

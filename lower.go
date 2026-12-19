@@ -189,7 +189,7 @@ func (c *schemeCompiler) expand(ctx *compileContext, v Expr, trace expansionTrac
 						}
 					}
 				}
-				return push(trace.expand(macro, args, ctx.env, returned), frame{name: "core rewrite", unwind: origin.wrap, resume: func(code Expr) evalStep { return c.expand(&next, code, trace) }})
+				return push(trace.expand(macro, args, ctx.env, p, returned), frame{name: "core rewrite", unwind: origin.wrap, resume: func(code Expr) evalStep { return c.expand(&next, code, trace) }})
 			}
 		}
 		if ctx.typed != nil {

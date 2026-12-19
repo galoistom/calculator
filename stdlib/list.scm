@@ -25,3 +25,9 @@
 (define (assq key xs) (search-list eq? key xs #t))
 (define (assv key xs) (search-list eqv? key xs #t))
 (define (assoc key xs) (search-list equal? key xs #t))
+
+(define (make-list n value)
+  (if (and (integer? n) (exact? n) (>= n 0))
+      (let loop ((i n) (out null))
+        (if (= i 0) out (loop (- i 1) (cons value out))))
+      (error "make-list expects a non-negative exact integer")))

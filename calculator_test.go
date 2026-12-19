@@ -3300,3 +3300,91 @@ func TestEvalTypedSyntaxObjects(t *testing.T) {
 		}
 	}
 }
+
+func TestEvalSyntaxCase(t *testing.T) {
+	mustEval(t, "(define (transform s) (syntax-case s () [(_ x) #'x])) (define-syntax f transform) (f 42)", "42")
+	mustEval(t, "(let-syntax ([f (lambda (s) #'42)]) (f))", "42")
+	mustEval(t, `(define-syntax getter
+	  (lambda (stx)
+	    (syntax-case stx ()
+	      [(_ x)
+	       (with-syntax ([id (datum->syntax #'x (string->symbol
+	           (string-append "get-" (symbol->string (syntax-e #'x)))))])
+	         #'(define (id) x))])))
+	  (define x 42) (getter x) (get-x)`, "42")
+	for src, want := range map[string]string{
+		"(syntax-case #'(x 42) () [(_ v) (syntax-e #'v)])":                                                                                        "42",
+		"(syntax-case #'(a . b) () [(x . y) (syntax-e #'y)])":                                                                                     "'b",
+		"(syntax-case #'#(1 2) () [#(a b) (syntax->datum #'(b a))])":                                                                              "(listof 2 1)",
+		"(syntax-case #'(1 2) () [(x y) (identifier? #'x) 0] [(_ y) (syntax-e #'y)])":                                                             "2",
+		"(syntax-case #'(a b) () [(x y) (with-syntax ([x #'c]) (syntax->datum #'(x y)))])":                                                        "(listof 'c 'b)",
+		"(define n 0) (syntax-case (begin (set! n (+ n 1)) #'x) () [_ #f 0] [_ n])":                                                               "1",
+		"(define-syntax f (lambda (s) (syntax-case s () [(_ x) #'(+ x 1)]))) (let ((+ -)) (f 41))":                                                "42",
+		"(define-syntax f (lambda (s) (syntax-case s () [(_ x) #'(let ((tmp 0)) x)]))) (let ((tmp 42)) (f tmp))":                                  "42",
+		"(define-syntax f (lambda (s) (syntax-case s (else) [(_ else) #'1] [_ #'2]))) (list (f else) (let ((else 0)) (f else)))":                  "(listof 1 2)",
+		"(define-syntax rows (lambda (s) (syntax-case s () [(_ ((x ...) ...)) #'(list (list x ...) ...)]))) (rows ((1) () (2 3)))":                "(listof (listof 1) (listof) (listof 2 3))",
+		"(let-syntax ((f (lambda (s) (syntax-case s () [(_ x) #'x])))) (f 42))":                                                                   "42",
+		"(letrec-syntax ((f (lambda (s) #'(g))) (g (lambda (s) #'42))) (f))":                                                                      "42",
+		"(define-syntax f (lambda (s) #'42)) (syntax-e (macroexpand-1 #'(f)))":                                                                    "42",
+		"(define-syntax f (lambda (s) (syntax-case s () [(_ x) #'(+ x 1)]))) (eval (core-optimize '(f 41)))":                                      "42",
+		"(define-syntax f (lambda (s) (syntax-case s () [(_ x) #'(let ((v x)) (+ v v))]))) (define n 0) (list (f (begin (set! n (+ n 1)) 21)) n)": "(listof 42 1)",
+	} {
+		mustEval(t, src, want)
+	}
+}
+
+func TestEvalSyntaxCaseErrors(t *testing.T) {
+	for src, msg := range map[string]string{
+		"(define-syntax f (lambda (x y) #'42))":    "one identifier",
+		"(define-syntax f (lambda (s) 42)) (f)":    "expected a syntax object",
+		"(syntax-case 'x () [_ 1])":                "expects a syntax object",
+		"(syntax-case #'() () [(x) 1])":            "no matching syntax-case",
+		"(syntax-case #'(1 2) () [(v v) 0])":       "duplicate pattern",
+		"(syntax-case #'(1 2) () [(v ...) #'v])":   "missing ellipsis",
+		"(syntax-case #'x (a a) [_ 1])":            "duplicate literal",
+		"(with-syntax ([(x y) #'(1)]) #'x)":        "pattern mismatch",
+		"(define-syntax f (lambda (s) #'(f))) (f)": "expansion limit",
+		"(define-syntax f (lambda (s) (syntax-case s () [(_ x) (raise-syntax-error 'f \"invalid target\" s #'x)])))\n(f (+ 1 2))": ":2:4: f: invalid target",
+	} {
+		mustError(t, src, msg)
+	}
+}
+
+func TestEvalSyntaxCaseModes(t *testing.T) {
+	for _, src := range []string{
+		`(define-syntax increment!
+		  (lambda (stx)
+		    (syntax-case stx ()
+		      [(_ x) (identifier? #'x) #'(set! x (+ x 1))]
+		      [_ (raise-syntax-error 'increment! "expected an identifier" stx)])))
+		(define n 41) (increment! n) n`,
+		`(define-syntax repeat
+		  (lambda (stx)
+		    (syntax-case stx ()
+		      [(_ n body)
+		       (with-syntax ([(expr ...) (make-list (syntax-e #'n) #'body)])
+		         #'(begin expr ...))])))
+		(define n 0) (repeat 3 (set! n (+ n 14))) n`,
+		`(define-syntax aif
+		  (lambda (stx)
+		    (syntax-case stx ()
+		      [(_ test yes no)
+		       (with-syntax ([it (datum->syntax stx 'it)])
+		         #'(let ((it test)) (if it yes no)))])))
+		(aif 41 (+ it 1) 0)`,
+	} {
+		mustEval(t, src, "42")
+		env, err := InitEnvironment()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := env.parent.compiler
+		c.opt = true
+		for _, execute := range []bool{false, true} {
+			v, err := run(c.typedStep(parseExpr(t, "(begin "+src+")"), NewEnvironment(env), nil, nil, execute))
+			if err != nil || execute && Print(v) != "42" {
+				t.Errorf("%s: got %s (%v)", src, Print(v), err)
+			}
+		}
+	}
+}

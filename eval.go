@@ -9,7 +9,7 @@ import (
 
 var keywords = map[string]bool{
 	"let-values": true, "define-values": true,
-	"define-syntax": true, "let-syntax": true, "letrec-syntax": true, "syntax-rules": true,
+	"syntax-case": true, "with-syntax": true, "define-syntax": true, "let-syntax": true, "letrec-syntax": true, "syntax-rules": true,
 	"syntax": true, "delay": true, "quote": true, "quasiquote": true, "unquote": true, "unquote-splicing": true,
 	"set!": true, "define": true, "let": true, "let*": true, "letrec": true, "if": true, "and": true, "or": true,
 	"lambda": true, "begin": true, "defmacro": true, "cond": true,
@@ -589,12 +589,12 @@ func evalExpression(exp Expr, env *Environment) evalStep {
 					if len(items) != 2 {
 						return finish(nil, errors.New("syntax expects one argument"))
 					}
-					return finish(captureSyntax(items[1], env, x.origin, nil))
+					return finish(quoteSyntax(items[1], env, x.origin))
 				}
 				return evalSpecialForm(head.content, items[1:], env)
 			}
 		}
-		return evalApply(items, env)
+		return evalApply(items, env, x)
 	default:
 		return finish(nil, fmt.Errorf("cannot evaluate %T", exp))
 	}
@@ -609,6 +609,10 @@ func evalSpecialForm(name string, args []Expr, env *Environment) evalStep {
 		}
 	}
 	switch name {
+	case "syntax-case":
+		return evalSyntaxCase(args, env)
+	case "with-syntax":
+		return evalWithSyntax(args, env)
 	case "define-syntax", "let-syntax", "letrec-syntax", "syntax-rules":
 		return evalSyntax(name, args, env)
 	case "delay":

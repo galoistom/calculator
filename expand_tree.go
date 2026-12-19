@@ -40,7 +40,7 @@ func expandForm(code Expr, env *Environment, depth int) evalStep {
 	start := 0
 	sequence := false
 	switch name {
-	case "define-syntax", "syntax-rules", "syntax", "quote":
+	case "syntax-case", "with-syntax", "define-syntax", "syntax-rules", "syntax", "quote":
 		return returned(code)
 	case "let-syntax", "letrec-syntax":
 		if len(items) < 3 {

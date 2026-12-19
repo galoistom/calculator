@@ -22,6 +22,7 @@ const (
 // A tail transition replaces the current instruction. Only a subcomputation
 // whose result is needed by its caller installs a continuation frame.
 type evalStep struct {
+	site    *Pair
 	kind    stepKind
 	value   Expr
 	env     *Environment
@@ -151,7 +152,7 @@ func (m *Machine) Step() bool {
 		m.current = evalExpression(s.value, s.env)
 	case invoke:
 		if macro, ok := s.value.(Macro); ok {
-			m.current = m.trace.expand(macro, s.args, s.env, func(code Expr) evalStep { return tailEval(code, s.env) })
+			m.current = m.trace.expand(macro, s.args, s.env, s.site, func(code Expr) evalStep { return tailEval(code, s.env) })
 		} else {
 			m.trace = expansionTrace{}
 			m.current = applyExpressions(s.value, s.args, s.env)

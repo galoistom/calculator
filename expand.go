@@ -19,6 +19,7 @@ func gensym(args []Expr) (Expr, error) {
 
 func registerExpansion(env *Environment) {
 	registerSyntaxObjects(env)
+	registerSyntaxCase(env)
 	env.Define("gensym", Action{"gensym", gensym})
 	for _, name := range []string{"macroexpand-1", "macroexpand", "macroexpand-all"} {
 		env.Define(name, contextualAction{name, func(args []Expr, env *Environment) evalStep {
@@ -66,7 +67,7 @@ type expansionTrace struct {
 	names []string
 }
 
-func (t *expansionTrace) expand(m Macro, args []Expr, use *Environment, next continuation) evalStep {
+func (t *expansionTrace) expand(m Macro, args []Expr, use *Environment, site *Pair, next continuation) evalStep {
 	t.steps++
 	if len(t.names) == 8 {
 		t.names = t.names[1:]
@@ -83,6 +84,20 @@ func (t *expansionTrace) expand(m Macro, args []Expr, use *Environment, next con
 		}
 		return then("syntax "+m.name, returned(code), next)
 	}
+	var input *syntaxObject
+	if m.procedural {
+		head := Expr(Symbol{content: m.name})
+		var origin *Origin
+		if site != nil {
+			head, origin = site.car, site.origin
+		}
+		stx, err := captureSyntax(&Pair{car: head, cdr: makeList(args...), origin: origin}, use, origin, nil)
+		if err != nil {
+			return finish(nil, err)
+		}
+		input = stx.(*syntaxObject)
+		args = []Expr{input}
+	}
 	vars, vals, err := bindParameters(m.para, args)
 	if err != nil {
 		return finish(nil, fmt.Errorf("expanding %s: %w", chain, err))
@@ -91,10 +106,27 @@ func (t *expansionTrace) expand(m Macro, args []Expr, use *Environment, next con
 	if err != nil {
 		return finish(nil, err)
 	}
+	if m.procedural {
+		local.template = newTemplateMatch(m.defEnv, use)
+	}
 	depth := local.expansionDepth
 	*depth++
 	return push(tailSequence(m.body, local), frame{guard: &extent{leave: func() error { *depth--; return nil }, reenter: func() error { *depth++; return nil }}, name: "macro " + m.name, strict: true,
 		resume: func(code Expr) evalStep {
+			if m.procedural {
+				out, ok := code.(*syntaxObject)
+				if !ok {
+					return finish(nil, input.origin.wrap(fmt.Errorf("expanding %s: expected a syntax object", chain)))
+				}
+				raw, err := copySyntaxTree(out, nil, expandSyntax, use)
+				if err != nil {
+					return finish(nil, err)
+				}
+				code = raw
+				if p, ok := code.(*Pair); ok && p.origin == nil {
+					p.origin = input.origin
+				}
+			}
 			if cyclicCode(code) {
 				return finish(nil, fmt.Errorf("expanding %s: cyclic code", chain))
 			}
@@ -126,9 +158,9 @@ func expandHead(code Expr, env *Environment, once bool) evalStep {
 			return finish(nil, fmt.Errorf("expanding %s: %w", m.name, err))
 		}
 		if once {
-			return trace.expand(m, args, env, returned)
+			return trace.expand(m, args, env, p, returned)
 		}
-		return trace.expand(m, args, env, func(v Expr) evalStep { return visit(v, trace) })
+		return trace.expand(m, args, env, p, func(v Expr) evalStep { return visit(v, trace) })
 	}
 	return visit(code, expansionTrace{})
 }

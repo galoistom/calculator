@@ -253,6 +253,13 @@ go test -run '^TestCompilerBootstrap' -count=1 -v .
 - 动态模式的三个 =macroexpand= 接口接收语法对象并保留上下文。=syntax-case= 和编译阶段隔离留给后续阶段。
 - 回归命令为 =go test -run 'SyntaxObjects|SyntaxLocations' -count=1 .=。示例见 [[file:../README.org::*Syntax objects][Syntax objects]]。
 
+* 阶段 26　过程式卫生宏（已完成）
+
+- =define-syntax=、=let-syntax= 和 =letrec-syntax= 接受单参数转换器。输入是完整调用的 =Syntax=，输出必须是语法对象。
+- =syntax-case= 共用卫生模式匹配器，支持守卫、字面绑定比较和嵌套省略号。=with-syntax= 把计算结果绑定到模板。=raise-syntax-error= 可报告调用点或子表达式位置。
+- =--check= 和 =--typed= 在类型推导前执行转换器。静态检查覆盖生成的 Core。转换器内部仍采用动态执行，独立编译阶段留到阶段 27。
+- 使用 =go test -run 'SyntaxCase' -count=1 .= 和 =go run . --typed --opt -f examples/syntax-case.scm= 验证。
+
 * 每阶段交付与回归
 
 1. 在 =calculator_test.go= 添加正例、反例和旧程序兼容用例。推断结果按类型变量改名等价比较，避免依赖内部编号。

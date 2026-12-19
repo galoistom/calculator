@@ -61,8 +61,12 @@ func applyExpressions(proc Expr, args []Expr, env *Environment) evalStep {
 	return finish(nil, fmt.Errorf("invalid procedure: %s", Print(proc)))
 }
 
-func evalApply(exps []Expr, env *Environment) evalStep {
-	return await("operator", tailEval(exps[0], env), func(proc Expr) evalStep { return tailCall(proc, exps[1:], env) })
+func evalApply(exps []Expr, env *Environment, site *Pair) evalStep {
+	return await("operator", tailEval(exps[0], env), func(proc Expr) evalStep {
+		step := tailCall(proc, exps[1:], env)
+		step.site = site
+		return step
+	})
 }
 
 func arguments(name string, args []Expr, env *Environment, next func([]Expr) evalStep) evalStep {

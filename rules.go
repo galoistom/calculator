@@ -26,23 +26,50 @@ type ruleNode struct {
 	vars    []Symbol
 }
 
-func compileSyntax(name Symbol, rhs Expr, env *Environment) (Macro, error) {
-	xs, err := unpack(rhs)
-	if err != nil || len(xs) < 3 || !named(xs[0], "syntax-rules") {
-		return Macro{}, fmt.Errorf("%s: expected syntax-rules with at least one rule", name.content)
-	}
-	literals, err := unpack(xs[1])
+func syntaxLiterals(v Expr) (map[Symbol]bool, error) {
+	xs, err := unpack(v)
 	if err != nil {
-		return Macro{}, fmt.Errorf("syntax-rules: expected a literal list")
+		return nil, fmt.Errorf("expected a literal list")
 	}
-	rules := &syntaxRules{literals: make(map[Symbol]bool)}
-	for _, v := range literals {
-		s, ok := v.(Symbol)
-		if !ok || s.content == "..." || rules.literals[s] {
-			return Macro{}, fmt.Errorf("syntax-rules: invalid or duplicate literal")
+	out := make(map[Symbol]bool)
+	for _, x := range xs {
+		s, ok := x.(Symbol)
+		if !ok || s.content == "..." || out[s] {
+			return nil, fmt.Errorf("invalid or duplicate literal")
 		}
-		rules.literals[s] = true
+		out[s] = true
 	}
+	return out, nil
+}
+
+func compileSyntax(name Symbol, rhs Expr, env *Environment) (Macro, error) {
+	if id, ok := rhs.(Symbol); ok {
+		value, err := env.lookupSymbol(id)
+		if err != nil {
+			return Macro{}, err
+		}
+		proc, ok := value.(Procedure)
+		if !ok {
+			return Macro{}, fmt.Errorf("%s: expected a transformer procedure", name.content)
+		}
+		return procedureMacro(name, proc)
+	}
+	xs, err := unpack(rhs)
+	if err == nil && len(xs) >= 3 && named(xs[0], "lambda") {
+		proc, err := makeProcedure(xs[1], xs[2:], env)
+		if err != nil {
+			return Macro{}, err
+		}
+		return procedureMacro(name, proc.(Procedure))
+	}
+	if err != nil || len(xs) < 3 || !named(xs[0], "syntax-rules") {
+		return Macro{}, fmt.Errorf("%s: expected syntax-rules with at least one rule or a transformer lambda", name.content)
+	}
+	literals, err := syntaxLiterals(xs[1])
+	if err != nil {
+		return Macro{}, fmt.Errorf("syntax-rules: %w", err)
+	}
+	rules := &syntaxRules{literals: literals}
 	for _, clause := range xs[2:] {
 		pair, err := unpack(clause)
 		if err != nil || len(pair) != 2 {
@@ -161,7 +188,8 @@ type ruleMatch struct {
 
 func (r *syntaxRules) rewrite(input Expr, def, use *Environment) (Expr, error) {
 	for _, rule := range r.rules {
-		m := ruleMatch{rule, def, use, make(map[captureKey]Expr), make(map[captureKey]int), make(map[*syntaxMark]*syntaxMark)}
+		m := newTemplateMatch(def, use)
+		m.rule = rule
 		if m.match(rule.pattern, input, "") {
 			return m.emit(rule.template, []string{""})
 		}
@@ -173,21 +201,34 @@ func indexPath(path string, i int) string { return path + "/" + strconv.Itoa(i) 
 
 func (m *ruleMatch) match(n *ruleNode, v Expr, path string) bool {
 	var items []Expr
-	switch p := n.source.(type) {
-	case Symbol:
-		if _, ok := m.rule.depths[p]; ok {
+	use := m.use
+	// Keep the syntax object intact when binding an entire subtree.
+	if p, ok := n.source.(Symbol); ok {
+		if _, captured := m.rule.depths[p]; captured {
 			m.values[captureKey{p, path}] = v
 			return true
 		}
 		if p.content == "_" && !n.literal {
 			return true
 		}
+	}
+	if stx, ok := v.(*syntaxObject); ok {
+		use = stx.scope
+		switch stx.datum.(type) {
+		case *Pair, *Vector, *pattern:
+			v = stx.expose()
+		default:
+			v = stx.datum
+		}
+	}
+	switch p := n.source.(type) {
+	case Symbol:
 		id, ok := v.(Symbol)
 		if !ok {
 			return false
 		}
 		a, x := m.def.binding(p)
-		b, y := m.use.binding(id)
+		b, y := use.binding(id)
 		return a == b && x == y
 	case *Pair:
 		// Walk the actual spine directly so a dotted tail captures the

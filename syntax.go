@@ -84,6 +84,9 @@ func syntaxScope(name string, bindings Expr, env *Environment) (*Environment, er
 		def = local
 	}
 	for _, x := range xs {
+		if row, ok := x.(*pattern); ok {
+			x = makeList(row.names...)
+		}
 		sym, rhs, err := parseBinding(x)
 		if err != nil {
 			return nil, err
