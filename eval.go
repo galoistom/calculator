@@ -10,7 +10,7 @@ import (
 var keywords = map[string]bool{
 	"let-values": true, "define-values": true,
 	"define-syntax": true, "let-syntax": true, "letrec-syntax": true, "syntax-rules": true,
-	"delay": true, "quote": true, "quasiquote": true, "unquote": true, "unquote-splicing": true,
+	"syntax": true, "delay": true, "quote": true, "quasiquote": true, "unquote": true, "unquote-splicing": true,
 	"set!": true, "define": true, "let": true, "let*": true, "letrec": true, "if": true, "and": true, "or": true,
 	"lambda": true, "begin": true, "defmacro": true, "cond": true,
 }
@@ -563,7 +563,7 @@ func evalExpression(exp Expr, env *Environment) evalStep {
 			return tailEval(x.source, env)
 		}
 		return tailEval(x.result, env)
-	case *dataProc, *dataValue, *Tuple, *Continuation, *Port, eofObject, *Environment, Boolean, Character, *Promise, *Thunk, Number, *String, Action, contextualAction, Procedure, Macro:
+	case *syntaxObject, *dataProc, *dataValue, *Tuple, *Continuation, *Port, eofObject, *Environment, Boolean, Character, *Promise, *Thunk, Number, *String, Action, contextualAction, Procedure, Macro:
 		return finish(x, nil)
 	case *Vector:
 		return returned(syntaxDatum(x))
@@ -585,6 +585,12 @@ func evalExpression(exp Expr, env *Environment) evalStep {
 		// Only unshadowed syntax bypasses normal procedure application.
 		if head, ok := items[0].(Symbol); ok && isKeyword(head) {
 			if _, err := env.lookupSymbol(head); err != nil {
+				if head.content == "syntax" {
+					if len(items) != 2 {
+						return finish(nil, errors.New("syntax expects one argument"))
+					}
+					return finish(captureSyntax(items[1], env, x.origin, nil))
+				}
 				return evalSpecialForm(head.content, items[1:], env)
 			}
 		}

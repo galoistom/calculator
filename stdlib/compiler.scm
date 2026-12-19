@@ -100,7 +100,7 @@
 (define (lower-form tag form ctx)
   (define op (car form))
   (define args (cdr form))
-  (cond ((eq? tag 'quote) form)
+  (cond ((memq tag '(quote syntax)) form)
         ((eq? tag 'lambda)
          (if (< (length args) 2) (error "lambda: missing body") #t)
          (define local (child-scope ctx))

@@ -3215,3 +3215,88 @@ func TestEvalTypedOptimizer(t *testing.T) {
 		t.Fatal("typed execution bypassed optimizer")
 	}
 }
+
+func TestEvalSyntaxObjects(t *testing.T) {
+	mustEval(t, "(define-syntax loc (syntax-rules () ((_ x) #'x))) (syntax-line (loc a))", "1")
+	mustEval(t, "(define-syntax m (syntax-rules () ((_) 42))) (define original #'m) (let ((m 0)) (syntax-e (macroexpand (datum->syntax #'m (list original)))))", "42")
+	for code, want := range map[string]string{
+		"(list (syntax? #'x) (identifier? (syntax x)) (identifier? 'x) (identifier? #'42))": "(listof #t #t #f #f)",
+		"(syntax-e #'name)":                                      "'name",
+		"(syntax-e (cdr (syntax-e #'(a . tail))))":               "'tail",
+		"(syntax-e (vector-ref (syntax-e #'#(a b)) 1))":          "'b",
+		"(identifier? (car (bracket->list (syntax-e #'[x y]))))": "#t",
+		"(syntax->datum #'(if #f (error \"skip\") 42))":          `(listof 'if #f (listof 'error skip) 42)`,
+		"(define a (list 1 2)) (define s (datum->syntax #f a)) (set-car! a 3) (set-car! (syntax->datum s) 4) (syntax->datum s)":         "(listof 1 2)",
+		"(define s #'(a b)) (set-car! (syntax-e s) 3) (syntax->datum s)":                                                                "(listof 'a 'b)",
+		"(syntax-line (datum->syntax #f 'x))":                                                                                           "#f",
+		"(define a #'x) (bound-identifier=? a (datum->syntax a 'x))":                                                                    "#t",
+		"(define x 0) (define a #'x) (let ((x 1)) (free-identifier=? a #'x))":                                                           "#f",
+		"(define x 0) (define a #'x) (let ((y 1)) (free-identifier=? a #'x))":                                                           "#t",
+		"(define x 0) (define a #'x) (let ((x 1)) (free-identifier=? a (car (syntax-e (datum->syntax #'x (list a))))))":                 "#t",
+		"(define-syntax ids (syntax-rules () ((_ x) #'(tmp x)))) (define s (syntax-e (ids tmp))) (bound-identifier=? (car s) (cadr s))": "#f",
+		"(define-syntax inc (syntax-rules () ((_ x) (+ x 1)))) (syntax->datum (macroexpand #'(inc 41)))":                                "(listof '+ 41 1)",
+		"(define stx (let-syntax ((m (syntax-rules () ((_) 42)))) #'(m))) (syntax-e (macroexpand-1 stx))":                               "42",
+		"(defmacro m () 42) (syntax->datum (macroexpand-all #'(syntax (m))))":                                                           "(listof 'syntax (listof 'm))",
+		"(syntax->datum (eval (core-optimize '(syntax (if #t 1 2)))))":                                                                  "(listof 'if #t 1 2)",
+	} {
+		mustEval(t, code, want)
+	}
+	mustError(t, "(free-identifier=? #'42 #'x)", "expects two syntax identifiers")
+	mustError(t, "(syntax-e 'x)", "expects a syntax object")
+	mustError(t, "(datum->syntax 42 'x)", "expects syntax or #f")
+	mustError(t, "(define a (list 1)) (set-cdr! a a) (datum->syntax #f a)", "cyclic datum")
+	mustError(t, "(define a (vector 1)) (vector-set! a 0 a) (datum->syntax #f a)", "cyclic datum")
+	mustError(t, "(syntax x y)", "syntax expects one argument")
+	lexer := Lexer{input: "#'"}
+	parser := Parser{tokens: lexer.GetToken()}
+	if _, err := parser.Parse(); err == nil || !strings.Contains(err.Error(), "expected expression") {
+		t.Fatalf("dangling syntax abbreviation: %v", err)
+	}
+}
+
+func TestParseSyntaxLocations(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := "(define s #'(a\n  hello)) (define id (cadr (syntax-e s))) (list (syntax-source id) (syntax-line id) (syntax-column id) (syntax-position id) (syntax-span id))"
+	v, err := run(fileStep("example.scm", src, env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := formatValue(v)
+	want := fmt.Sprintf(`(listof example.scm 2 3 %d 5)`, strings.Index(src, "hello")+1)
+	if err != nil || got != want {
+		t.Fatalf("got %q (%v), want %s", got, err, want)
+	}
+	reader := bufio.NewReader(strings.NewReader("#'(a b) 42"))
+	form, err := readDatum(reader)
+	if err != nil || Print(form) != "(listof 'syntax (listof 'a 'b))" {
+		t.Fatalf("read syntax: %v %v", Print(form), err)
+	}
+}
+
+func TestEvalTypedSyntaxObjects(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := env.parent.compiler
+	c.opt = true
+	for _, tc := range []struct {
+		src     string
+		execute bool
+		want    string
+	}{
+		{"#'(not-a-function unbound)", false, "'Syntax"},
+		{"(datum->syntax #f 'x)", false, "'Syntax"},
+		{"(syntax? #'hello)", true, "#t"},
+		{"(begin (define (f [x : Any]) (if (syntax? x) (syntax-e x) 0)) (f #'42))", true, "42"},
+		{"(cast (eval '(syntax 5)) Syntax)", true, "#<syntax>"},
+	} {
+		v, err := run(c.typedStep(parseExpr(t, tc.src), NewEnvironment(env), nil, nil, tc.execute))
+		if err != nil || Print(v) != tc.want {
+			t.Errorf("%s: got %s (%v), want %s", tc.src, Print(v), err, tc.want)
+		}
+	}
+}

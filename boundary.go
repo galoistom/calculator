@@ -135,7 +135,7 @@ func boundaryTest(t Expr) (valueTest, error) {
 					return true
 				}
 			}, nil
-		case "Void", "True", "False", "Null", "String", "Symbol", "Char", "Port", "EOF", "Pair":
+		case "Syntax", "Void", "True", "False", "Null", "String", "Symbol", "Char", "Port", "EOF", "Pair":
 			return func(v Expr) bool { return boundaryKind(v) == name.content }, nil
 		}
 	} else if p, ok := t.(*Pair); ok {

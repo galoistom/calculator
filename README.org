@@ -584,7 +584,7 @@ Use =write= to see the syntax, =car= and =cdr= to inspect it, and
 #+end_src
 
 Core expressions are literals, variable references, applications and
-seven special forms. A body with several expressions uses =begin=.
+eight special forms. A body with several expressions uses =begin=.
 
 #+begin_src scheme
 (lambda formals body)
@@ -594,6 +594,7 @@ seven special forms. A body with several expressions uses =begin=.
 (begin expression ...)
 (letrec ((name expression) ...) body)
 (quote datum)
+(syntax datum)
 #+end_src
 
 Targets support bracket destructuring. Lambda formals also support
@@ -692,6 +693,54 @@ When adding a module definition, update its signature and keep the seed
 source executable without annotations. Use =owner/local= for recursive
 helpers. Run =go test -run '^TestCompilerBootstrap' -count=1 -v .= to
 exercise both bootstraps and rejection of deliberately broken modules.
+
+* Syntax objects
+
+Use =#'form= or =(syntax form)= to capture syntax without evaluating
+or expanding its contents. A syntax object retains its lexical scope,
+hygiene marks and available source location. Typed code calls this type
+=Syntax=. The printer displays =#<syntax>=.
+
+#+begin_src scheme
+(define form #'(+ x 1))
+(syntax? form)                     ; #t
+(define parts (syntax-e form))
+(identifier? (cadr parts))         ; #t
+(syntax-e (cadr parts))           ; x
+(syntax->datum form)              ; (+ x 1)
+(define renamed (datum->syntax (cadr parts) 'y))
+(identifier? renamed)              ; #t
+#+end_src
+
+- =syntax-e= opens one layer. Lists, vectors and bracket forms hold
+  syntax objects for their elements. A dotted tail retains its context.
+- =syntax->datum= recursively removes the wrappers and lexical marks.
+  Changing the returned data leaves the syntax object intact.
+- =(datum->syntax context datum)= uses a syntax object's scope and
+  location, or =#f= for no context. An identifier context also supplies
+  its marks. Embedded syntax objects retain their own contexts.
+  Cyclic data and runtime procedures are rejected.
+- =free-identifier=?= compares resolved bindings. Unbound names compare
+  by spelling. =bound-identifier=?= compares the scope and marked name
+  that would introduce a binding. Both require identifier syntax.
+- =syntax-source= returns a filename. =syntax-line= and =syntax-column=
+  count from one, with Unicode columns. =syntax-position= is a one-based
+  byte position and =syntax-span= is a byte length. Missing information
+  returns =#f=. Generated fragments can inherit an enclosing location.
+
+#+begin_src scheme
+(define x 1)
+(define outer #'x)
+(let ((x 2)) (free-identifier=? outer #'x))  ; #f
+(define-syntax plus-one
+  (syntax-rules () ((_ n) (+ n 1))))
+(syntax->datum (macroexpand #'(plus-one 41))) ; (+ 41 1)
+#+end_src
+
+In dynamic code, =macroexpand-1=, =macroexpand= and =macroexpand-all=
+accept syntax objects and return syntax objects. Expansion uses the
+captured scope. Existing datum inputs still produce ordinary data.
+Converting to a datum before expansion discards binding information.
 
 * Hygienic macros
 Use =define-syntax= with =syntax-rules= for pattern-based macros.

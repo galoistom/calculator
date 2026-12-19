@@ -156,6 +156,10 @@ func (l *Lexer) nextToken() Token {
 		}
 		return Token{Type: DOT, Value: "."}
 	case '#':
+		if strings.HasPrefix(l.input[l.position:], "#'") {
+			l.position += 2
+			return Token{Type: SYNTAX, Value: "#'"}
+		}
 		for _, option := range []string{"#:when", "#:do"} {
 			if strings.HasPrefix(l.input[l.position:], option) {
 				l.position += len(option)
@@ -265,12 +269,35 @@ func (l *Lexer) GetToken() []Token {
 
 func (p *Parser) Parse() (Expr, error) {
 	start := p.position
+	parent := p.locations
+	quoted := start < len(p.tokens) && (p.tokens[start].Type == SYNTAX ||
+		(p.tokens[start].Type == LPAREN && p.tokens[start].Value == "(" && start+1 < len(p.tokens) &&
+			p.tokens[start+1].Type == IDENT && p.tokens[start+1].Value == "syntax"))
+	if quoted || parent != nil {
+		p.locations = new([]*Origin)
+	}
 	v, err := p.parseDatum()
-	if pair, ok := v.(*Pair); ok && err == nil {
+	locations := p.locations
+	p.locations = parent
+	pair, list := v.(*Pair)
+	if err == nil && (list || parent != nil) {
 		span := p.tokens[start].Span
 		end := p.tokens[p.position-1].Span
 		span.Length = end.Offset + end.Length - span.Offset
-		pair.origin = &Origin{Span: span}
+		var children []*Origin
+		if locations != nil {
+			children = *locations
+		}
+		if quoted && len(children) > 0 {
+			children = children[len(children)-1].children
+		}
+		o := &Origin{Span: span, children: children}
+		if list {
+			pair.origin = o
+		}
+		if parent != nil {
+			*parent = append(*parent, o)
+		}
 	}
 	return v, err
 }
@@ -298,7 +325,7 @@ func (p *Parser) parseDatum() (Expr, error) {
 	case IDENT:
 		p.position++
 		return Symbol{content: x.Value}, nil
-	case QUOTE, QUASIQUOTE, UNQUOTE, SPLICE:
+	case SYNTAX, QUOTE, QUASIQUOTE, UNQUOTE, SPLICE:
 		p.position++
 		if p.position >= len(p.tokens) || p.tokens[p.position].Type == EOF {
 			return nil, fmt.Errorf("expected expression after %s", x.Value)
@@ -307,7 +334,7 @@ func (p *Parser) parseDatum() (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		names := [...]string{QUOTE: "quote", QUASIQUOTE: "quasiquote", UNQUOTE: "unquote", SPLICE: "unquote-splicing"}
+		names := [...]string{SYNTAX: "syntax", QUOTE: "quote", QUASIQUOTE: "quasiquote", UNQUOTE: "unquote", SPLICE: "unquote-splicing"}
 		return makeList(Symbol{content: names[x.Type]}, content), nil
 	case STRING:
 		p.position++

@@ -10,7 +10,7 @@
 (define (type-var? t) (type-tag? t 'TVar))
 
 (define atomic-types
-  '(Boolean True False Char String Symbol Null Pair Void Port EOF
+  '(Boolean True False Char String Symbol Syntax Null Pair Void Port EOF
     Integer Rational Real Complex Number Any Nothing Dynamic))
 (define fixed-arities '((Pairof . 2) (Listof . 1) (Vectorof . 1) (Promise . 1)))
 

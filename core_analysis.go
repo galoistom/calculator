@@ -23,7 +23,7 @@ type coreAnalysis struct {
 	surface bool
 }
 
-// AnalyzeCore validates the seven special forms and resolves identifiers in
+// AnalyzeCore validates the Core special forms and resolves identifiers in
 // evaluation order. Keep occurrence data separate from mutable Lisp values.
 func AnalyzeCore(code Expr, env *Environment) ([]CoreReference, error) {
 	if cyclicCode(code) {
@@ -108,7 +108,7 @@ func (a *coreAnalysis) visit(v Expr, env *Environment, o *Origin, depth int) err
 		return o.wrap(fmt.Errorf("core %s expects %d operands, got %d", name, n, len(args)))
 	}
 	switch name {
-	case "quote":
+	case "quote", "syntax":
 		if len(args) != 1 {
 			return arity(1)
 		}

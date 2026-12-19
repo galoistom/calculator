@@ -94,6 +94,11 @@ func readDatum(r *bufio.Reader) (Expr, error) {
 		default:
 			if ch == '#' {
 				next, _ := r.Peek(1)
+				if len(next) > 0 && next[0] == '\'' {
+					r.Discard(1)
+					text.WriteByte('\'')
+					continue
+				}
 				if len(next) > 0 && next[0] == '(' {
 					r.Discard(1)
 					text.WriteByte('(')

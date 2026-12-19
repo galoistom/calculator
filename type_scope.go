@@ -203,6 +203,8 @@ func datumType(v Expr, depth int) (Expr, error) {
 			types[i] = t
 		}
 		return &Pair{car: Symbol{content: tag}, cdr: makeList(types...)}, nil
+	case *syntaxObject:
+		name = "Syntax"
 	case Boolean:
 		if x {
 			name = "True"
@@ -297,6 +299,8 @@ func (r *typeResolver) resolve(v Expr, env *Environment) (Expr, error) {
 		return r.annotate(node, a, p.cdr.(*Pair)), nil
 	}
 	switch tag {
+	case "syntax":
+		return form("literal", Symbol{content: "Syntax"})
 	case "quote":
 		t, err := literalType(args[0])
 		if err != nil {

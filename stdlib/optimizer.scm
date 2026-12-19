@@ -33,7 +33,7 @@
     (if (not (pair? form)) form
         (let ((kind (tag form)) (op (car form)) (args (cdr form)))
           (cond
-            ((eq? kind 'quote) form)
+            ((memq kind '(quote syntax)) form)
             ((eq? kind 'if)
              (define test (walk (car args)))
              (if (literal? test)

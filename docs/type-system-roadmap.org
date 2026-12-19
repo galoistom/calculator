@@ -245,6 +245,14 @@ go test -run '^TestCompilerBootstrap' -count=1 -v .
 
 公共 =--check -f= 只提供用户作用域，单独传入编译器源码仍缺少私有绑定。完整验证使用 =--bootstrap=。开关仅作用于当前进程，不写入编译产物。Go 读入器、宏机制和求值机仍是自举所需的宿主。
 
+* 阶段 25　语法对象与词法上下文（已完成）
+
+- =#'form= 与 =(syntax form)= 保留原始语法、词法环境和来源。展开器、类型检查器和优化器跳过引用内部的代码。
+- =Syntax= 是原子类型。=syntax?= 支持分支收窄，=syntax-e= 和 =syntax->datum= 的异构结果使用 =Dynamic=。
+- =datum->syntax= 可借用上下文。=free-identifier=?= 比较解析后的绑定，=bound-identifier=?= 比较引入绑定时的作用域和标记。
+- 动态模式的三个 =macroexpand= 接口接收语法对象并保留上下文。=syntax-case= 和编译阶段隔离留给后续阶段。
+- 回归命令为 =go test -run 'SyntaxObjects|SyntaxLocations' -count=1 .=。示例见 [[file:../README.org::*Syntax objects][Syntax objects]]。
+
 * 每阶段交付与回归
 
 1. 在 =calculator_test.go= 添加正例、反例和旧程序兼容用例。推断结果按类型变量改名等价比较，避免依赖内部编号。

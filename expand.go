@@ -18,6 +18,7 @@ func gensym(args []Expr) (Expr, error) {
 }
 
 func registerExpansion(env *Environment) {
+	registerSyntaxObjects(env)
 	env.Define("gensym", Action{"gensym", gensym})
 	for _, name := range []string{"macroexpand-1", "macroexpand", "macroexpand-all"} {
 		env.Define(name, contextualAction{name, func(args []Expr, env *Environment) evalStep {
@@ -25,16 +26,36 @@ func registerExpansion(env *Environment) {
 				return finish(nil, fmt.Errorf("%s expects one argument", name))
 			}
 			return await(name, tailEval(args[0], env), func(code Expr) evalStep {
+				if stx, ok := code.(*syntaxObject); ok {
+					raw, err := copySyntaxTree(stx.datum, nil, expandSyntax, stx.scope)
+					if err != nil {
+						return finish(nil, err)
+					}
+					scope := stx.scope
+					if scope == nil {
+						scope = NewEnvironment(nil)
+					}
+					return then(name, inspectExpansion(name, raw, scope), func(v Expr) evalStep {
+						if v == raw {
+							return returned(stx)
+						}
+						return finish(captureSyntax(v, stx.scope, stx.generatedOrigin(), nil))
+					})
+				}
 				if cyclicCode(code) {
 					return finish(nil, fmt.Errorf("%s: cyclic code", name))
 				}
-				if name == "macroexpand-all" {
-					return expandTree(code, env, 0)
-				}
-				return expandHead(code, env, name == "macroexpand-1")
+				return inspectExpansion(name, code, env)
 			})
 		}})
 	}
+}
+
+func inspectExpansion(name string, code Expr, env *Environment) evalStep {
+	if name == "macroexpand-all" {
+		return expandTree(code, env, 0)
+	}
+	return expandHead(code, env, name == "macroexpand-1")
 }
 
 const expansionLimit = 1024

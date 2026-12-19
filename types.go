@@ -137,6 +137,7 @@ const (
 	QUASIQUOTE
 	UNQUOTE
 	SPLICE
+	SYNTAX
 	EOF
 )
 
@@ -153,6 +154,7 @@ type Lexer struct {
 }
 
 type Parser struct {
-	tokens   []Token
-	position int
+	locations *[]*Origin
+	tokens    []Token
+	position  int
 }

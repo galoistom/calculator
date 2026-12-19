@@ -11,8 +11,9 @@ type SourceSpan struct {
 // Origin belongs to a syntax occurrence, never to an interned identifier.
 // Generated forms inherit their invocation site and macro expansion chain.
 type Origin struct {
-	Span   SourceSpan
-	Macros []string
+	Span     SourceSpan
+	Macros   []string
+	children []*Origin // populated only inside syntax quotations
 }
 
 func (o *Origin) wrap(err error) error {

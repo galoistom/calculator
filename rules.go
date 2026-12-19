@@ -312,5 +312,13 @@ func (m *ruleMatch) emit(n *ruleNode, paths []string) (Expr, error) {
 		}
 		tail = v
 	}
-	return prepend(out, tail), nil
+	result := prepend(out, tail)
+	// A syntax quotation in a template has a source location even when
+	// the dynamic evaluator expands it without a compiler context.
+	if p, ok := result.(*Pair); ok && len(out) > 0 && named(p.car, "syntax") {
+		if o := n.source.(*Pair).origin; o != nil {
+			p.origin = &Origin{Span: o.Span}
+		}
+	}
+	return result, nil
 }

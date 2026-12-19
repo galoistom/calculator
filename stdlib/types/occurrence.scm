@@ -4,7 +4,7 @@
 (define predicate-types
   '((number? . Number) (complex? . Number) (real? . Real) (rational? . Real)
     (string? . String) (symbol? . Symbol) (char? . Char) (boolean? . Boolean)
-    (null? . Null)))
+    (syntax? . Syntax) (null? . Null)))
 
 (define (unknown-type? t)
   (or (type-var? t) (memq t '(Any Dynamic))))
