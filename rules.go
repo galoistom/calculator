@@ -44,23 +44,31 @@ func syntaxLiterals(v Expr) (map[Symbol]bool, error) {
 
 func compileSyntax(name Symbol, rhs Expr, env *Environment) (Macro, error) {
 	if id, ok := rhs.(Symbol); ok {
-		value, err := env.lookupSymbol(id)
+		phase, err := env.phaseScope()
 		if err != nil {
 			return Macro{}, err
+		}
+		value, err := phase.lookupSymbol(id)
+		if err != nil {
+			return Macro{}, fmt.Errorf("phase 1: %w (use define-for-syntax)", err)
 		}
 		proc, ok := value.(Procedure)
 		if !ok {
 			return Macro{}, fmt.Errorf("%s: expected a transformer procedure", name.content)
 		}
-		return procedureMacro(name, proc)
+		return procedureMacro(name, proc, env)
 	}
 	xs, err := unpack(rhs)
 	if err == nil && len(xs) >= 3 && named(xs[0], "lambda") {
-		proc, err := makeProcedure(xs[1], xs[2:], env)
+		phase, err := env.phaseScope()
 		if err != nil {
 			return Macro{}, err
 		}
-		return procedureMacro(name, proc.(Procedure))
+		proc, err := makeProcedure(xs[1], xs[2:], phase)
+		if err != nil {
+			return Macro{}, err
+		}
+		return procedureMacro(name, proc.(Procedure), env)
 	}
 	if err != nil || len(xs) < 3 || !named(xs[0], "syntax-rules") {
 		return Macro{}, fmt.Errorf("%s: expected syntax-rules with at least one rule or a transformer lambda", name.content)

@@ -5,11 +5,11 @@ import (
 	"maps"
 )
 
-func procedureMacro(name Symbol, proc Procedure) (Macro, error) {
+func procedureMacro(name Symbol, proc Procedure, target *Environment) (Macro, error) {
 	if len(proc.parameters) != 1 || isPattern(proc.parameters[0]) {
 		return Macro{}, fmt.Errorf("%s: expected a transformer lambda with one identifier", name.content)
 	}
-	return Macro{name: name.content, defEnv: proc.env, procedural: true, para: proc.parameters, body: proc.body}, nil
+	return Macro{name: name.content, defEnv: target, transformer: proc.env, para: proc.parameters, body: proc.body}, nil
 }
 
 // Each invocation owns the marks shared by its templates. Pattern bindings
@@ -34,7 +34,10 @@ func templateContext(env *Environment) *ruleMatch {
 func quoteSyntax(datum Expr, env *Environment, origin *Origin) (Expr, error) {
 	m := templateContext(env)
 	if m == nil {
-		return captureSyntax(datum, env, origin, nil)
+		if env.target == nil {
+			return captureSyntax(datum, env, origin, nil)
+		}
+		m = newTemplateMatch(env.target, env.target)
 	}
 	node, err := m.rule.compile(datum, nil, 0, true, make(map[Expr]bool))
 	if err != nil {
@@ -52,6 +55,9 @@ func quoteSyntax(datum Expr, env *Environment, origin *Origin) (Expr, error) {
 func matchSyntax(env *Environment, input *syntaxObject, pattern Expr, literals map[Symbol]bool) (*Environment, error) {
 	m := newTemplateMatch(env, input.scope)
 	parent := templateContext(env)
+	if env.target != nil {
+		m.def = env.target
+	}
 	if parent != nil {
 		m.def, m.use, m.marks = parent.def, parent.use, parent.marks
 	}

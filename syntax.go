@@ -32,7 +32,7 @@ func (env *Environment) binding(s Symbol) (*Environment, string) {
 		if s.mark == nil {
 			return nil, key
 		}
-		env, s.mark = s.mark.definition, s.mark.previous
+		env, s.mark = env.markScope(s.mark.definition), s.mark.previous
 	}
 }
 

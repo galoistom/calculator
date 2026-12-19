@@ -5,11 +5,12 @@ import "fmt"
 // A session retains only successfully checked top-level bindings. Each
 // submission gets a child scope and a fresh immutable substitution.
 type typeSession struct {
-	scope   *Environment
-	entries Expr
-	next    int
-	written Expr
-	aliases Expr
+	expansion *Environment
+	scope     *Environment
+	entries   Expr
+	next      int
+	written   Expr
+	aliases   Expr
 }
 
 func (c *schemeCompiler) typedStep(code Expr, caller *Environment, expected Expr, session *typeSession, execute bool) evalStep {
@@ -21,10 +22,14 @@ func (c *schemeCompiler) typedStep(code Expr, caller *Environment, expected Expr
 		// In a check-only REPL no runtime definitions have been installed.
 		// Still respect prior bindings that shadow syntax.
 		expansion := caller
-		if !execute {
+		if prev.expansion != nil {
+			expansion = prev.expansion
+		} else if !execute {
 			expansion = prev.scope
 		}
+		code = expansionUnit(code, expansion, session != nil)
 		ctx := &compileContext{env: NewEnvironment(expansion), typed: newTypedSyntax()}
+		ctx.typed.topScope = expansion
 		return await("typed expansion", tailValues(c.active, []Expr{code, ctx}, caller), func(core Expr) evalStep {
 			if _, err := AnalyzeCore(core, expansion); err != nil {
 				return finish(nil, err)
@@ -66,7 +71,7 @@ func (c *schemeCompiler) typedStep(code Expr, caller *Environment, expected Expr
 				}
 				commit := func(result Expr) evalStep {
 					if session != nil {
-						*session = typeSession{scope: scope, entries: values[1], next: r.next, written: values[2], aliases: values[3]}
+						*session = typeSession{expansion: ctx.typed.topScope, scope: scope, entries: values[1], next: r.next, written: values[2], aliases: values[3]}
 					}
 					return returned(result)
 				}
@@ -160,6 +165,9 @@ func (r *typeResolver) reference(env *Environment, s Symbol) (Expr, error) {
 		if scope == r.standard || scope == r.standard.parent || scope == r.primitives || constant {
 			return Symbol{content: s.content}, nil
 		}
+	}
+	if r.typedSyntax != nil && r.topScope.phaseOnly(s) {
+		return nil, fmt.Errorf("phase 0: %s is only bound in phase 1", s.content)
 	}
 	return nil, fmt.Errorf("unbound type for %s", s.content)
 }

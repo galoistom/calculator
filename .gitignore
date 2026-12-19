@@ -8,6 +8,7 @@
 !/examples/desugar.scm
 !/examples/tree.scm
 !/examples/syntax-case.scm
+!/examples/phases.scm
 *.wasm
 *.js
 *.html

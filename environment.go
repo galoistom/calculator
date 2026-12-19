@@ -4,6 +4,8 @@ import "fmt"
 
 // Environment holds one lexical scope. Closures share the bindings of their ancestors.
 type Environment struct {
+	phase          *Environment    // lazily allocated helper bindings for this scope
+	target         *Environment    // non-nil in phase 1, points to the generated code's scope
 	template       *ruleMatch      // lexical syntax-case captures
 	compiler       *schemeCompiler // only set on the standard library scope
 	expansionDepth *int
@@ -13,12 +15,14 @@ type Environment struct {
 
 func NewEnvironment(parent *Environment) *Environment {
 	var depth *int
+	var target *Environment
 	if parent == nil {
 		depth = new(int)
 	} else {
 		depth = parent.expansionDepth
+		target = parent.target
 	}
-	return &Environment{expansionDepth: depth, bindings: make(map[string]Expr), parent: parent}
+	return &Environment{target: target, expansionDepth: depth, bindings: make(map[string]Expr), parent: parent}
 }
 
 // Define creates or replaces a binding in this scope only.

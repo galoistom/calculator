@@ -85,7 +85,7 @@ func (t *expansionTrace) expand(m Macro, args []Expr, use *Environment, site *Pa
 		return then("syntax "+m.name, returned(code), next)
 	}
 	var input *syntaxObject
-	if m.procedural {
+	if m.transformer != nil {
 		head := Expr(Symbol{content: m.name})
 		var origin *Origin
 		if site != nil {
@@ -102,18 +102,22 @@ func (t *expansionTrace) expand(m Macro, args []Expr, use *Environment, site *Pa
 	if err != nil {
 		return finish(nil, fmt.Errorf("expanding %s: %w", chain, err))
 	}
-	local, err := m.defEnv.Extend(vars, vals)
+	execution := m.defEnv
+	if m.transformer != nil {
+		execution = m.transformer
+	}
+	local, err := execution.Extend(vars, vals)
 	if err != nil {
 		return finish(nil, err)
 	}
-	if m.procedural {
+	if m.transformer != nil {
 		local.template = newTemplateMatch(m.defEnv, use)
 	}
 	depth := local.expansionDepth
 	*depth++
 	return push(tailSequence(m.body, local), frame{guard: &extent{leave: func() error { *depth--; return nil }, reenter: func() error { *depth++; return nil }}, name: "macro " + m.name, strict: true,
 		resume: func(code Expr) evalStep {
-			if m.procedural {
+			if m.transformer != nil {
 				out, ok := code.(*syntaxObject)
 				if !ok {
 					return finish(nil, input.origin.wrap(fmt.Errorf("expanding %s: expected a syntax object", chain)))

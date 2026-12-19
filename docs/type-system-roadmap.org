@@ -260,6 +260,14 @@ go test -run '^TestCompilerBootstrap' -count=1 -v .
 - =--check= 和 =--typed= 在类型推导前执行转换器。静态检查覆盖生成的 Core。转换器内部仍采用动态执行，独立编译阶段留到阶段 27。
 - 使用 =go test -run 'SyntaxCase' -count=1 .= 和 =go run . --typed --opt -f examples/syntax-case.scm= 验证。
 
+* 阶段 27　编译期与运行时隔离（已完成）
+
+- =begin-for-syntax= 和 =define-for-syntax= 在阶段 1 执行。普通 =define= 属于阶段 0。过程式卫生宏使用独立的编译期标准库和词法环境，模板生成的引用仍指向运行时定义位置。
+- =define-syntax= 的命名转换器需提前在阶段 1 定义。传统 =defmacro= 保留原有环境语义。暂不支持阶段 2 和跨模块导入。
+- 普通解释器按需展开。Core 展开和类型模式在处理定义块时执行编译期声明，类型检查覆盖展开结果。=--check= 会运行编译期代码。
+- 类型 REPL 在成功提交后保留宏和辅助定义。失败的提交不发布新绑定，已经执行的副作用不会回滚。
+- 回归命令为 =go test -run TestEvalPhase -count=1 .= 和 =go run . --bootstrap --typed --opt -f examples/phases.scm=。示例应输出 =42=。
+
 * 每阶段交付与回归
 
 1. 在 =calculator_test.go= 添加正例、反例和旧程序兼容用例。推断结果按类型变量改名等价比较，避免依赖内部编号。

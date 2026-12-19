@@ -806,7 +806,8 @@ Use =defmacro= for transformations on raw, unmarked data.
 A =define-syntax=, =let-syntax= or =letrec-syntax= binding can use a
 one-argument lambda. It receives the entire invocation as a =Syntax=
 object and must return syntax. A named Scheme procedure is also accepted
-when it is already available in the expansion environment.
+when it is already bound at phase 1 using =define-for-syntax= or
+=begin-for-syntax=.
 
 #+begin_src scheme
 (define-syntax increment!
@@ -850,12 +851,45 @@ Run =go run . --typed --opt -f examples/syntax-case.scm= to see the
 [[file:examples/syntax-case.scm][complete example]] print =42=. The example also uses =raise-syntax-error=
 with an optional fourth argument to point at an offending subform.
 
-Transformers run during expansion, including under =--check=. The type
-checker checks generated Core, so ordinary runtime definitions in the
-same input are unavailable as expansion helpers. Put helpers inside
-the transformer. Standalone =syntax-case= and =with-syntax= expressions
-are supported in dynamic evaluation. Typed programs use them inside
-transformers. There is no separate module phase for transformer code yet.
+Standalone =syntax-case= and =with-syntax= expressions are supported in
+dynamic evaluation. Typed programs use them inside transformers.
+
+* Expansion and runtime phases
+
+Ordinary =define= introduces a runtime binding (phase 0). Use
+=define-for-syntax= for a helper or constant needed by a procedural
+transformer (phase 1). Group several phase 1 definitions or computations
+in =begin-for-syntax=. Declare helpers before using them. A named
+transformer must already exist when =define-syntax= looks it up.
+
+#+begin_src scheme
+(define-for-syntax (double n) (* n 2))
+(define-syntax twice
+  (lambda (stx)
+    (syntax-case stx ()
+      [(_ n) (datum->syntax stx (double (syntax-e #'n)))])))
+(twice 21)                              ; 42
+#+end_src
+
+A transformer calling =double= sees the phase 1 binding. A reference
+inside a generated template such as =#'(double x)= targets phase 0.
+The two phases have independent standard library bindings. Changing
+a primitive with =set!= in one phase leaves the other phase unchanged.
+For an example with shadowing, run
+=go run . --typed --opt -f examples/phases.scm= (prints =42=).
+
+- Dynamic evaluation processes declarations in order and expands calls on
+  demand. The legacy =defmacro= still runs in its defining environment.
+- =core-expand= and typed modes run phase declarations while expanding a
+  block. Their Core output contains only an acknowledgement for each
+  declaration. Transformer code runs dynamically, even under =--check=,
+  and can perform I/O. Type checking covers the generated program.
+- In a typed REPL, successful submissions retain macros and helpers.
+  Failed submissions do not publish new bindings. Side effects already
+  performed by expansion code are not rolled back.
+- Moving a helper used by =define-syntax= from =define= to
+  =define-for-syntax= is required even in the ordinary interpreter.
+  Nested phase shifts to phase 2 and module imports are not supported.
 
 * Inspecting macros
 Normal evaluation expands macros on demand. A =defmacro= transformer receives raw

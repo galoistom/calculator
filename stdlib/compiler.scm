@@ -87,10 +87,12 @@
 
 ; Only explicit transformer declarations run during expansion.
 (define (lower-block forms ctx)
+  ; Force the previous scope transition even at the end of a submission.
+  ctx
   (if (null? forms) null
       (let ((first (car forms)))
         (define tag (syntax-tag ctx first))
-        (if (memq tag '(define-syntax defmacro))
+        (if (memq tag '(define-syntax defmacro begin-for-syntax define-for-syntax))
             (cons (quoted 'ok) (lower-block (cdr forms) (install-syntax ctx first)))
             (let ((code (lower first ctx)))
               (cons code (lower-block (cdr forms)
@@ -119,7 +121,7 @@
          (lower (list (closure null (body (cdr args))))
                 (syntax-scope ctx tag (car args))))
         ((memq tag '(unquote unquote-splicing)) (error "unquote outside quasiquote"))
-        ((memq tag '(define-syntax defmacro syntax-rules))
+        ((memq tag '(define-syntax defmacro begin-for-syntax define-for-syntax syntax-rules))
          (error "transformer requires a core expansion sequence"))
         (else (map (lambda (x) (lower x ctx)) form))))
 

@@ -98,12 +98,12 @@ func (t *Thunk) Print() string {
 }
 
 type Macro struct {
-	procedural bool
-	rules      *syntaxRules
-	name       string
-	para       []Expr
-	body       []Expr
-	defEnv     *Environment
+	transformer *Environment // phase 1 execution scope, defEnv is the template scope
+	rules       *syntaxRules
+	name        string
+	para        []Expr
+	body        []Expr
+	defEnv      *Environment
 }
 
 func (Macro) exprNode() {}

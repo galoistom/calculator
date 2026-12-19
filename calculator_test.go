@@ -3302,7 +3302,7 @@ func TestEvalTypedSyntaxObjects(t *testing.T) {
 }
 
 func TestEvalSyntaxCase(t *testing.T) {
-	mustEval(t, "(define (transform s) (syntax-case s () [(_ x) #'x])) (define-syntax f transform) (f 42)", "42")
+	mustEval(t, "(define-for-syntax (transform s) (syntax-case s () [(_ x) #'x])) (define-syntax f transform) (f 42)", "42")
 	mustEval(t, "(let-syntax ([f (lambda (s) #'42)]) (f))", "42")
 	mustEval(t, `(define-syntax getter
 	  (lambda (stx)
@@ -3386,5 +3386,104 @@ func TestEvalSyntaxCaseModes(t *testing.T) {
 				t.Errorf("%s: got %s (%v)", src, Print(v), err)
 			}
 		}
+	}
+}
+
+func TestEvalPhaseSeparation(t *testing.T) {
+	for code, want := range map[string]string{
+		"(define x 42) (define-for-syntax x 0) (define-syntax get (lambda (s) #'x)) (let ((x 1)) (get))":                          "42",
+		"(define-for-syntax n 40) (begin-for-syntax (set! n (+ n 2))) (define-syntax get (lambda (s) (datum->syntax s n))) (get)": "42",
+		"(define-for-syntax n 42) (let ((n 1)) (let-syntax ((m (lambda (s) (datum->syntax s n)))) (m)))":                          "42",
+		"(define x 42) (defmacro old () x) (old)":                                                                                 "42",
+		"(define-for-syntax n 42) (define-syntax m (lambda (s) (datum->syntax s n))) (macroexpand '(m))":                          "42",
+		"(set! + -) (define-syntax m (lambda (s) (datum->syntax s (+ 40 2)))) (m)":                                                "42",
+		"(begin-for-syntax (set! + -)) (+ 40 2)":                                                                                  "42",
+		"(eval (core-expand '(begin (define-for-syntax n 42) (define-syntax m (lambda (s) (datum->syntax s n))) (m))))":           "42",
+		"(define-for-syntax n 42) (let ((x 1)) (define-for-syntax n 0) x) (define-syntax m (lambda (s) (datum->syntax s n))) (m)": "42",
+		"(define-for-syntax x 1) (define-syntax m (lambda (s) (begin (set! x (+ x 1)) (datum->syntax s x)))) (list (m) (m))":      "(listof 2 3)",
+	} {
+		mustEval(t, code, want)
+	}
+	for code, msg := range map[string]string{
+		"(define (helper s) #'42) (define-syntax m helper)":                    "phase 1",
+		"(define-for-syntax secret 42) secret":                                 "phase 0",
+		"(define n 42) (begin-for-syntax (set! n 0))":                          "phase 1",
+		"(define n 42) (define-syntax m (lambda (s) (datum->syntax s n))) (m)": "phase 1",
+		"(define n 42) (define-syntax make (syntax-rules () ((_ m) (define-syntax m (lambda (s) (datum->syntax s n)))))) (make f) (f)": "phase 1",
+		"(begin-for-syntax (define-for-syntax a 1))": "phase 2",
+		"(core-expand '(begin (define-for-syntax private 42) 1)) (define-syntax m (lambda (s) (datum->syntax s private))) (m)": "phase 1",
+		"(core-expand '(begin-for-syntax (error \"last form\")))":                                                              "last form",
+	} {
+		mustError(t, code, msg)
+	}
+}
+
+func TestEvalPhaseModes(t *testing.T) {
+	for _, src := range []string{
+		`(define-for-syntax (double n) (* n 2))
+		  (define-syntax twice (lambda (s) (syntax-case s ()
+		    [(_ n) (datum->syntax s (double (syntax-e #'n)))])))
+		  (twice 21)`,
+		`(begin-for-syntax (define x 40))
+		  (define x 2)
+		  (define-syntax m (lambda (s) (with-syntax ([v (datum->syntax s x)]) #'(+ x v))))
+		  (let ((x 99)) (m))`,
+		`(define-for-syntax (wrap v) (with-syntax ([arg v]) #'(f arg)))
+		  (define (f n) (+ n 1))
+		  (define-syntax m (lambda (s) (syntax-case s () [(_ x) (wrap #'x)])))
+		  (m 41)`,
+		`(begin-for-syntax (define (transform s) (syntax-case s () [(_ x) #'(+ x 1)])))
+		  (define-syntax f transform) (f 41)`,
+	} {
+		mustEval(t, src, "42")
+		env, err := InitEnvironment()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := env.parent.compiler
+		c.opt = true
+		for _, execute := range []bool{false, true} {
+			v, err := run(c.typedStep(parseExpr(t, "(begin "+src+")"), NewEnvironment(env), nil, nil, execute))
+			if err != nil || execute && Print(v) != "42" {
+				t.Errorf("%s: got %s (%v)", src, Print(v), err)
+			}
+		}
+	}
+}
+
+func TestEvalPhaseSession(t *testing.T) {
+	for _, execute := range []bool{false, true} {
+		env, err := InitEnvironment()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := env.parent.compiler
+		session := new(typeSession)
+		submit := func(code, want, fail string) {
+			t.Helper()
+			v, err := run(c.typedStep(parseExpr(t, code), env, nil, session, execute))
+			if fail != "" {
+				if err == nil || !strings.Contains(err.Error(), fail) {
+					t.Errorf("%s: expected %s, got %v", code, fail, err)
+				}
+			} else if err != nil || want != "" && Print(v) != want {
+				t.Errorf("%s: got %s (%v), want %s", code, Print(v), err, want)
+			}
+		}
+		submit("(define-for-syntax n 42)", "", "")
+		submit("n", "", "phase 0")
+		submit("(define-syntax m (lambda (s) (datum->syntax s n)))", "", "")
+		want := "'Integer"
+		if execute {
+			want = "42"
+		}
+		submit("(m)", want, "")
+		submit("(define n 0)", "", "")
+		submit("(m)", want, "")
+		submit("(begin (define-for-syntax hidden 41) (define-syntax bad (lambda (s) #'1)) (string-length 2))", "", "type mismatch")
+		submit("(bad)", "", "unbound type")
+		submit("(begin-for-syntax hidden)", "", "phase 1")
+		submit("(begin-for-syntax (error \"last form\"))", "", "last form")
+		submit("(m)", want, "")
 	}
 }

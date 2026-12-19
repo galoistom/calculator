@@ -16,6 +16,7 @@ type schemeCompiler struct {
 }
 
 type compileContext struct {
+	inBlock     bool
 	env         *Environment
 	origin      *Origin
 	depth       int
@@ -32,6 +33,20 @@ func (ctx *compileContext) with(env *Environment) *compileContext {
 	child := *ctx
 	child.env = env
 	return &child
+}
+
+// A block owns a single expansion scope. Templates created earlier in
+// the block can then resolve runtime names declared before their use.
+func (ctx *compileContext) blockScope() *compileContext {
+	if ctx.inBlock {
+		return ctx
+	}
+	next := ctx.with(NewEnvironment(ctx.env))
+	next.inBlock = true
+	if ctx.typed != nil && ctx.depth == 1 {
+		ctx.typed.topScope = next.env
+	}
+	return next
 }
 
 func newCompiler(standard *Environment) (*schemeCompiler, error) {
@@ -99,6 +114,7 @@ func registerCore(builtins, standard, types *Environment) error {
 }
 
 func compileStep(proc Procedure, code Expr, env *Environment) evalStep {
+	code = expansionUnit(code, env, false)
 	ctx := &compileContext{env: NewEnvironment(env)}
 	return await("validate core", tailValues(proc, []Expr{code, ctx}, env), func(v Expr) evalStep {
 		_, err := AnalyzeCore(v, env)
@@ -228,6 +244,7 @@ func (c *schemeCompiler) bridge() {
 			return finish(nil, ctx.origin.wrap(fmt.Errorf("core expansion depth limit exceeded")))
 		}
 		child := *ctx
+		child.inBlock = false
 		child.depth++
 		child.derivedForm = ""
 		child.annotation = annotation{}
@@ -273,9 +290,9 @@ func (c *schemeCompiler) bridge() {
 		return returned(coreFormals(a[0], ctx.env))
 	})
 	bind("mask-definition", 1, func(ctx *compileContext, a []Expr) evalStep {
-		local := NewEnvironment(ctx.env)
-		maskCoreDefinition(local, a[0])
-		return returned(ctx.with(local))
+		next := ctx.blockScope()
+		maskCoreDefinition(next.env, a[0])
+		return returned(next)
 	})
 	bind("syntax-scope", 2, func(ctx *compileContext, a []Expr) evalStep {
 		name, ok := a[0].(Symbol)
@@ -287,15 +304,17 @@ func (c *schemeCompiler) bridge() {
 	})
 	bind("install-syntax", 1, func(ctx *compileContext, a []Expr) evalStep {
 		name := syntaxTag(ctx.env, a[0]).content
-		if name != "define-syntax" && name != "defmacro" {
+		if !phaseDeclaration(name) {
 			return finish(nil, fmt.Errorf("invalid transformer declaration"))
 		}
 		args, err := unpack(a[0].(*Pair).cdr)
 		if err != nil {
 			return finish(nil, err)
 		}
-		local := NewEnvironment(ctx.env)
-		return then("core transformer", evalSpecialForm(name, args, local), func(Expr) evalStep { return returned(ctx.with(local)) })
+		next := ctx.blockScope()
+		return push(evalSpecialForm(name, args, next.env), frame{name: "core transformer", unwind: a[0].(*Pair).origin.wrap, resume: func(Expr) evalStep {
+			return returned(next)
+		}})
 	})
 }
 

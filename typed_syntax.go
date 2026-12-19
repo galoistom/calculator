@@ -10,6 +10,7 @@ type annotation struct {
 	tag    string
 }
 type typedSyntax struct {
+	topScope    *Environment // final top-level expansion scope for this submission
 	derived     map[*Pair]string
 	annotations map[*Pair]annotation
 	signatures  map[*Pair]annotation
