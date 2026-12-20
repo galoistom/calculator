@@ -9,6 +9,8 @@ import (
 )
 
 var active *Machine
+var webTypes typeSession
+var webMode string
 var stdoutBuf bytes.Buffer
 
 func getExpression() string {
@@ -21,7 +23,8 @@ func getExpression() string {
 func main() {
 	output = &stdoutBuf
 	var err error
-	environment, err = InitEnvironment()
+	webMode = js.Global().Get("schemeMode").String()
+	environment, err = sessionEnvironment(newPorts(), webMode != "bare")
 	if err != nil {
 		js.Global().Get("console").Call("error", "InitEnvironment failed: "+err.Error())
 		return
@@ -57,7 +60,7 @@ func main() {
 	}))
 	onReady := js.Global().Get("onWasmReady")
 	if onReady.Truthy() {
-		onReady.Invoke()
+		onReady.Invoke(webNames())
 	}
 	select {}
 }
@@ -78,10 +81,16 @@ func stepWeb(_ js.Value, args []js.Value) any {
 			return map[string]any{"error": "interpreter busy"}
 		}
 		stdoutBuf.Reset()
-		step := sourceStep(args[1].String(), environment)
+		var step evalStep
+		source := args[1].String()
+		if webMode == "typed" || webMode == "check" {
+			step = typedSourceStep("<repl>", source, environment, &webTypes, webMode == "typed")
+		} else {
+			step = sourceStep(source, environment)
+		}
 		if args[2].Bool() && step.err != nil {
 			msg := step.err.Error()
-			if strings.Contains(msg, "is not closed") || strings.Contains(msg, "unterminated string literal") || strings.Contains(msg, "expected expression after") {
+			if step.err == errIncompleteInput || strings.Contains(msg, "is not closed") || strings.Contains(msg, "unterminated string literal") || strings.Contains(msg, "expected expression after") {
 				return map[string]any{"incomplete": true}
 			}
 		}
@@ -101,11 +110,36 @@ func stepWeb(_ js.Value, args []js.Value) any {
 	if !active.RunSteps(16384) {
 		return map[string]any{"pending": true, "stdout": stdoutBuf.String()}
 	}
-	value, err := webResult(active.Run())
+	res, err := active.Run()
+	var value string
+	if webMode == "check" && err == nil && res != nil {
+		value, err = render(res, writeMode)
+	} else {
+		value, err = webResult(res, err)
+	}
 	active = nil
-	reply := map[string]any{"value": value, "stdout": stdoutBuf.String()}
+	reply := map[string]any{"value": value, "stdout": stdoutBuf.String(), "names": webNames()}
 	if err != nil {
 		reply["error"] = err.Error()
 	}
 	return reply
+}
+
+// Inspect keys only. Completing a name must never force a lazy binding.
+func webNames() []any {
+	env := environment
+	if webMode == "check" && webTypes.scope != nil {
+		env = webTypes.scope
+	}
+	seen := map[string]bool{}
+	var names []any
+	for ; env != nil; env = env.parent {
+		for name := range env.bindings {
+			if !seen[name] && !strings.ContainsRune(name, 0) {
+				names = append(names, name)
+				seen[name] = true
+			}
+		}
+	}
+	return names
 }

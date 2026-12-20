@@ -153,10 +153,20 @@ func primitiveEnvironment(ioState *ports) *Environment {
 }
 
 func initEnvironment(ioState *ports) (*Environment, error) {
+	return sessionEnvironment(ioState, true)
+}
+
+func sessionEnvironment(ioState *ports, standard bool) (*Environment, error) {
 	env := primitiveEnvironment(ioState)
-	interaction, err := loadLibrary(env)
-	if err != nil {
-		return nil, err
+	var interaction *Environment
+	if standard {
+		var err error
+		interaction, err = loadLibrary(env)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		interaction = NewEnvironment(env)
 	}
 	registerEnvironments(env, interaction, ioState)
 	ioState.registerSource(env, interaction)

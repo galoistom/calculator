@@ -2,6 +2,16 @@ import {createEditor} from "./editor.mjs"
 
 const $ = selector => document.querySelector(selector)
 const log = $("#log"), run = $("#run"), dialog = $("dialog")
+const mode = $("#mode")
+let session = mode.value
+const expanded = () => $("main").classList.contains("expanded")
+$("#expand").onclick = () => {
+  $("main").classList.toggle("expanded")
+  $("#expand").setAttribute("aria-pressed", expanded())
+  $("#expand").textContent = expanded() ? "Collapse editor" : "Expand editor"
+  $("footer span").textContent = expanded() ? "Ctrl / ⌘ ↵ Submit" : "Enter Run or continue"
+  editor.focus()
+}
 const examples = {
   "Arithmetic": "(+ 2 (* 3 4))",
   "Lists": "(map (lambda (x) (* x x)) '(1 2 3 4 5))",
@@ -9,7 +19,7 @@ const examples = {
   "Output": '(begin (display "hello") (newline) (+ 40 2))',
 }
 let worker, current, ready = false
-const editor = createEditor($("#editor"), {submit, clear, stop, search})
+const editor = createEditor($("#editor"), {submit, clear, stop, search, expanded})
 function element(tag, text, className = "") {
   const node = document.createElement(tag)
   node.className = className
@@ -50,7 +60,7 @@ function clear() {
 function status(message) {
   $("#status").textContent = message
   run.disabled = !ready
-  run.textContent = current ? "Stop" : "Run ↵"
+  run.textContent = current ? "Stop" : session === "check" ? "Check" : "Run ↵"
   run.classList.toggle("stop", !!current)
   $("#clear").disabled = !!current
 }
@@ -70,6 +80,7 @@ function stop() {
   return true
 }
 function receive(reply) {
+  if (reply.names) editor.setNames(reply.names, session)
   if (reply.ready) {
     ready = true
     return status("Ready")
@@ -89,9 +100,7 @@ function receive(reply) {
       $("#empty").hidden = true
       node.append(element("pre", code, "source"), output)
       log.append(node)
-      const draft = editor.text()
-      editor.remember(code)
-      if (draft !== code) editor.replace(draft)
+      editor.remember(code, expanded() || editor.text() !== code)
     }
     if (reply.stdout) output.append(reply.stdout)
     if (reply.value) node.append(element("pre", reply.value, "value"))
@@ -120,7 +129,8 @@ function boot() {
   current = null
   ready = false
   status("Loading…")
-  worker = new Worker("worker.mjs")
+  editor.setNames([], session)
+  worker = new Worker("worker.mjs?mode=" + session)
   worker.onmessage = ({data}) => receive(data)
   worker.onerror = event => receive({fatal: event.message || "Worker failed"})
 }
@@ -128,6 +138,15 @@ run.onclick = () => current ? stop() : submit(false)
 $("#clear").onclick = clear
 $("#history").onclick = () => search()
 $("#samples").onclick = () => search(true)
+mode.onchange = () => {
+  if ((current || editor.history.length) && !confirm("Start a new session? This discards definitions and output, keeping your draft and history.")) {
+    mode.value = session
+    return
+  }
+  session = mode.value
+  boot()
+  clear()
+}
 $("#reset").onclick = () => {
   if (!confirm("Stop execution and discard all definitions? Input history will remain.")) return
   boot()

@@ -11,6 +11,17 @@
     <button id="clear" title="Clear output and keep definitions">Clear</button>
     <button id="reset" title="Restart the interpreter">Reset</button>
   </header>
+  <nav aria-label="REPL settings">
+    <label>Session
+      <select id="mode">
+        <option value="standard">Standard library</option>
+        <option value="bare">Built-ins only</option>
+        <option value="typed">Standard + typed</option>
+        <option value="check">Standard + check only</option>
+      </select>
+    </label>
+    <button id="expand" aria-pressed="false">Expand editor</button>
+  </nav>
   <section id="log" role="log" aria-label="Interactions">
     <div id="empty">
       <h2>Try an expression</h2>
@@ -26,7 +37,7 @@
   <footer>
     <span><kbd>Enter</kbd> Run or continue</span>
     <span><kbd>Shift ↵</kbd> New line</span>
-    <span><kbd>Ctrl / ⌘ ↵</kbd> Force run</span>
+    <span><kbd>Tab</kbd> Complete / indent</span>
     <button id="history">History</button>
     <button id="samples">Examples</button>
   </footer>

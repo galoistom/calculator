@@ -6,7 +6,7 @@ import {chromium} from "playwright"
 const mime = {js: "text/javascript", mjs: "text/javascript", wasm: "application/wasm",
   css: "text/css", html: "text/html"}
 const server = createServer(async (req, res) => {
-  const name = req.url === "/" ? "index.html" : req.url.slice(1)
+  const name = req.url === "/" ? "index.html" : req.url.slice(1).split("?")[0]
   if (!/^[\w.-]+$/.test(name)) return res.writeHead(404).end()
   try {
     const data = await readFile("dist/" + name)
@@ -76,6 +76,39 @@ try {
   await page.waitForSelector("#run:enabled")
   await submit("x")
   await page.waitForSelector(".error")
+  async function switchMode(mode) {
+    page.once("dialog", dialog => dialog.accept())
+    await page.selectOption("#mode", mode)
+    await page.waitForSelector("#run:enabled")
+  }
+  await switchMode("bare")
+  await submit("(+ 2 3)")
+  assert.equal(await page.locator(".value").textContent(), "5")
+  await submit("(fold-right + 0 '(1 2))")
+  assert.match(await page.locator("article").last().textContent(), /unbound/)
+  await switchMode("typed")
+  await submit("(: inc (-> Integer _))\n(define (inc x) (+ x 1))")
+  await submit("(inc #f)")
+  assert.match(await page.locator(".error").textContent(), /expected Integer/)
+  await submit("(inc 41)")
+  assert.equal(await page.locator(".value").last().textContent(), "42")
+  await switchMode("check")
+  await submit("(+ 2 3)")
+  assert.equal(await page.locator(".value").textContent(), "Integer")
+  await switchMode("standard")
+  await submit("(define my-custom-name 22)")
+  await page.keyboard.insertText("my-cust")
+  await press("Tab")
+  await page.waitForSelector(".cm-tooltip-autocomplete")
+  await page.waitForTimeout(150)
+  await press("Enter")
+  assert.equal(await input.textContent(), "my-custom-name")
+  await page.click("#expand")
+  await press("Enter")
+  await input.locator(".cm-line").nth(1).waitFor()
+  await press("Control+Enter")
+  await page.getByText("22", {exact:true}).last().waitFor()
+  assert.match(await input.textContent(), /my-custom-name/)
   assert.deepEqual(errors, [])
 } finally {
   await browser.close()

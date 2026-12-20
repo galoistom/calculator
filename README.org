@@ -16,6 +16,17 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory dist
 Open http://127.0.0.1:8000/ . Serve the generated =web/dist/= files together
 with MIME types =application/wasm= for wasm and =text/javascript= for mjs.
 
+The session menu defaults to the standard library. Built-ins only skips
+the Scheme library (for example, =fold= remains available, =fold-right=
+does not). Typed checks each submission before execution. Check only
+prints the inferred type without executing runtime code. Both use the
+standard library and retain type bindings across submissions. Switching
+sessions clears definitions and output but preserves the draft and history.
+
+Expand editor keeps the program after submission. Enter then inserts a
+line and Ctrl/Command+Enter submits the buffer. Use Tab after an identifier
+or Ctrl+Space for completions, Enter to accept, Escape to dismiss, and
+Ctrl/Command+/ to toggle line comments. In compact mode,
 Enter submits complete forms at the end of the editor. Shift+Enter inserts
 a line and Ctrl/Command+Enter forces submission. Use History to search the
 last 200 entries in this tab. Clear removes the transcript. Stop cancels

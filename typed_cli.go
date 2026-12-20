@@ -11,8 +11,6 @@ import (
 	"strings"
 )
 
-var errIncompleteInput = errors.New("incomplete expression or signature")
-
 func typedCLI(args []string, env *Environment, in io.Reader, out, diagnostics io.Writer) error {
 	execute := args[0] == "--typed"
 	args = args[1:]
@@ -64,31 +62,8 @@ func typedCLI(args []string, env *Environment, in io.Reader, out, diagnostics io
 }
 
 func typedSource(file, source string, env *Environment, session *typeSession, execute bool, out io.Writer) error {
-	lexer := Lexer{input: source, file: file}
-	parser := Parser{tokens: lexer.GetToken()}
-	forms, err := parser.ParseSequence()
-	if err != nil {
-		if session != nil && strings.Contains(err.Error(), "is not closed") {
-			return errIncompleteInput
-		}
-		return fmt.Errorf("%s: %w", file, err)
-	}
-	if len(forms) == 0 {
-		return nil
-	}
-	if session != nil {
-		if p, ok := forms[len(forms)-1].(*Pair); ok && named(p.car, ":") {
-			if row, err := unpack(p.cdr); err == nil && len(row) == 2 {
-				return errIncompleteInput
-			}
-		}
-	}
-	code := forms[0]
-	if len(forms) > 1 {
-		code = &Pair{car: Symbol{content: "begin"}, cdr: makeList(forms...)}
-	}
-	result, err := run(env.parent.compiler.typedStep(code, env, nil, session, execute))
-	if err != nil {
+	result, err := run(typedSourceStep(file, source, env, session, execute))
+	if err != nil || result == nil {
 		return err
 	}
 	mode := writeMode

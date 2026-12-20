@@ -1,7 +1,8 @@
 // Loaded as a classic worker for Go's wasm_exec.js.
 importScripts("wasm_exec.js")
 const go = new Go()
-self.onWasmReady = () => postMessage({ready: true})
+self.schemeMode = new URL(location.href).searchParams.get("mode")
+self.onWasmReady = names => postMessage({ready: true, names})
 WebAssembly.instantiateStreaming(fetch("calc.wasm"), go.importObject)
   .then(({instance}) => go.run(instance))
   .then(() => { throw Error("Interpreter exited") })

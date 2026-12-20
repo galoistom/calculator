@@ -1,12 +1,25 @@
 import {minimalSetup} from "codemirror"
 import {EditorView, keymap} from "@codemirror/view"
-import {insertNewlineAndIndent} from "@codemirror/commands"
-import {bracketMatching, StreamLanguage} from "@codemirror/language"
-import {closeBrackets, closeBracketsKeymap} from "@codemirror/autocomplete"
+import {indentMore, indentLess, insertNewlineAndIndent, toggleComment} from "@codemirror/commands"
+import {syntaxTree, bracketMatching, StreamLanguage} from "@codemirror/language"
+import {closeCompletion, autocompletion, acceptCompletion, completionStatus, startCompletion, moveCompletionSelection, closeBrackets, closeBracketsKeymap} from "@codemirror/autocomplete"
 import {scheme} from "@codemirror/legacy-modes/mode/scheme"
 
 export function createEditor(parent, actions) {
   const history = []
+  let options = []
+  function setNames(names, mode) {
+    const keywords = "define lambda if begin quote set! define-syntax syntax-rules defmacro delay".split(" ")
+    if (mode === "typed" || mode === "check") keywords.push("ann", ":", "Integer", "Number", "String", "Boolean")
+    options = [...new Set([...keywords, ...names])].sort().map(label => ({label}))
+  }
+  function complete(context) {
+    const node = syntaxTree(context.state).resolveInner(context.pos, -1)
+    if (/string|comment/i.test(node.name)) return null
+    const word = context.matchBefore(/[^\s()[\]";',`]+/)
+    if (!word && !context.explicit) return null
+    return {from: word?.from ?? context.pos, options}
+  }
   let cursor = 0, draft = ""
   const text = () => view.state.doc.toString()
   function replace(code, index = history.length) {
@@ -17,17 +30,18 @@ export function createEditor(parent, actions) {
   }
   function recall(dir) {
     const {doc, selection: {main}} = view.state
-    if (!main.empty || doc.lineAt(main.head).number !== (dir < 0 ? 1 : doc.lines)) return false
+    if (actions.expanded() || !main.empty || doc.lineAt(main.head).number !== (dir < 0 ? 1 : doc.lines)) return false
     const next = cursor + dir
     if (next < 0 || next > history.length) return false
     if (cursor === history.length) draft = text()
     replace(history[next] ?? draft, next)
     return true
   }
-  function remember(code) {
+  function remember(code, keep) {
     if (code !== history.at(-1)) history.push(code)
     if (history.length > 200) history.shift()
-    replace("")
+    if (keep) cursor = history.length
+    else replace("")
   }
   const view = new EditorView({
     parent,
@@ -35,9 +49,24 @@ export function createEditor(parent, actions) {
       EditorView.contentAttributes.of({"aria-label": "Scheme input"}),
       EditorView.lineWrapping,
       StreamLanguage.define(scheme), bracketMatching(), closeBrackets(),
+      autocompletion({override: [complete], defaultKeymap: false, activateOnTyping: false}),
       keymap.of([
+        {key: "Ctrl-Space", run: startCompletion},
+        {key: "Escape", run: closeCompletion},
+        {key: "Tab", run: v => {
+          if (completionStatus(v.state)) { acceptCompletion(v); return true }
+          const {head, empty} = v.state.selection.main
+          const prefix = v.state.sliceDoc(v.state.doc.lineAt(head).from, head)
+          return empty && /[^\s()[\]]$/.test(prefix) ? startCompletion(v) : indentMore(v)
+        }},
+        {key: "Shift-Tab", run: indentLess},
+        {key: "Mod-/", run: toggleComment},
+        {key: "ArrowUp", run: moveCompletionSelection(false)},
+        {key: "ArrowDown", run: moveCompletionSelection(true)},
         {key: "Enter", run: () => {
           if (view.composing) return false
+          if (completionStatus(view.state)) { acceptCompletion(view); return true }
+          if (actions.expanded()) return insertNewlineAndIndent(view)
           if (view.state.selection.main.head < view.state.doc.length) return insertNewlineAndIndent(view)
           return actions.submit(true)
         }},
@@ -53,6 +82,6 @@ export function createEditor(parent, actions) {
       minimalSetup,
     ],
   })
-  return {history, text, replace, remember, focus: () => view.focus(),
+  return {setNames, history, text, replace, remember, focus: () => view.focus(),
     continueLine: () => insertNewlineAndIndent(view)}
 }

@@ -16,7 +16,7 @@ main {
   padding: 0 clamp(12px, 4vw, 48px);
   height: 100dvh;
   display: grid;
-  grid-template-rows: auto 1fr auto auto;
+  grid-template-rows: auto auto 1fr auto auto;
   grid-template-columns: minmax(0, 1fr);
 }
 header, footer, form, .prompt, .tools { display: flex; align-items: center; gap: 8px }
@@ -83,3 +83,9 @@ input { width: 100%; margin: 12px 0 }
   h1 { font-size: 16px; margin-right: 6px }
   button { padding: 8px 6px }
 }
+nav { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; font-size: 14px }
+select { font: inherit; color: var(--accent); background: transparent; border: none; padding: 8px 0 }
+.expanded .cm-editor .cm-scroller { height: 46dvh; max-height: 46dvh }
+.expanded #empty { padding-top: 12px }
+.cm-editor .cm-tooltip-autocomplete { font: 14px var(--mono); max-width: 70vw }
+.cm-editor .cm-tooltip-autocomplete ul li[aria-selected] { background: var(--accent); color: white }
