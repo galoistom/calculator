@@ -19,6 +19,7 @@ export function createDocument(actions) {
     const line = state.doc.lineAt(head)
     $("#position").textContent = "Ln " + line.number + ", Col " + (head - line.from + 1)
     if (docChanged) persist()
+    actions.changed(docChanged)
   }
   function persist() {
     const ok = write("draft", {name: filename.textContent, code: editor.text()})

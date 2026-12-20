@@ -3572,3 +3572,52 @@ func TestParseTopLevelForm(t *testing.T) {
 		}
 	}
 }
+
+func TestEvalInspector(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sig := bindingTypes(env, nil); sig["+"] != "(-> Number Number Number)" || !strings.Contains(sig["map"], "All") {
+		t.Fatalf("missing primitive signatures: %v", sig)
+	}
+	code := "(define (id x) x)\n(id 42)"
+	got, sig, err := inspectSource(env, "types", code)
+	if err != nil || got != "Integer" || sig["id"] != "(All (A) (-> A A))" {
+		t.Fatalf("%s %v %v", got, sig, err)
+	}
+	if _, err := env.Lookup("id"); err == nil {
+		t.Fatal("analysis installed runtime binding")
+	}
+	if _, _, err := inspectSource(env, "types", "; 🙂\n(ann 1 String)"); err == nil || !strings.Contains(err.Error(), "<editor>:2:1") {
+		t.Fatal(err)
+	}
+	for op, want := range map[string]string{"core-expand": "(define id (lambda (x) x))", "macroexpand-all": "(+ 1 2)"} {
+		src := "(define (id x) x)"
+		if op == "macroexpand-all" {
+			src = "(define-syntax add (syntax-rules () ((_ x) (+ x 2)))) (add 1)"
+		}
+		text, _, err := inspectSource(env, op, src)
+		if err != nil || !strings.Contains(text, want) {
+			t.Errorf("%s: %s %v", op, text, err)
+		}
+	}
+	tk := &Thunk{}
+	p := &Pair{car: tk}
+	p.cdr = p
+	if text := preview(p, 3); !strings.Contains(text, "pending") || !strings.Contains(text, "…") || tk.state != thunkPending {
+		t.Fatal(text)
+	}
+}
+
+func TestParseInspectionTree(t *testing.T) {
+	tree := inspectionTree(`(list "a )" #(1 2) [x])`)
+	if got := fmt.Sprint(tree); got != `[( list "a )" [#( 1 2] [[ x]]` {
+		t.Fatalf("unexpected inspection tree %s", got)
+	}
+	for _, src := range []string{"42", "(incomplete", "(a) (b)", strings.Repeat("(", 60) + strings.Repeat(")", 60)} {
+		if inspectionTree(src) != nil {
+			t.Errorf("expected text-only result for %q", src)
+		}
+	}
+}

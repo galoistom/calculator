@@ -1,3 +1,5 @@
+import {runtime} from "./runtime.mjs"
+import {createInspector} from "./inspector.mjs"
 import {createDocument} from "./document.mjs"
 import {revealRepl} from "./layout.mjs"
 import {createEditor} from "./editor.mjs"
@@ -13,9 +15,14 @@ const examples = {
   "Output": '(begin (display "hello") (newline) (+ 40 2))',
 }
 let worker, current, ready = false
-const actions = {clear, stop, search}
+const actions = {
+  clear, stop, search,
+  hint(text) { $("#signature").textContent = text },
+  changed(docChanged) { inspector.changed(docChanged) },
+}
 const editor = createEditor($("#editor"), {...actions, submit: smart => submit(editor.text(), {smart})})
 const program = createDocument({...actions, submit: () => evaluate(false)})
+const inspector = createInspector(program, editor)
 function element(tag, text, className = "") {
   const node = document.createElement(tag)
   node.className = className
@@ -65,6 +72,7 @@ function status(message) {
 function submit(code, {smart = false, source = false, cursor, file} = {}) {
   if (!ready || current || !code.trim()) return true
   revealRepl()
+  inspector.transcript()
   current = {code, source, file, node: element("article", ""), output: element("pre", "")}
   status("Running…")
   worker.postMessage({code, smart, cursor})
@@ -90,11 +98,9 @@ function stop() {
   return true
 }
 function receive(reply) {
-  if (reply.names) {
-    editor.setNames(reply.names, session)
-    program.setNames(reply.names, session)
-  }
+  if (reply.bindings) inspector.bindings(reply.bindings)
   if (reply.ready) {
+    inspector.bindings([], reply.library)
     ready = true
     return status("Ready")
   }
@@ -157,8 +163,8 @@ function boot(pending) {
   ready = false
   clear()
   status("Loading…")
-  for (const view of [editor, program]) view.setNames([], session)
-  const next = new Worker("worker.mjs?mode=" + session)
+  inspector.reset(session)
+  const next = runtime(session)
   worker = next
   next.onmessage = ({data}) => {
     if (worker !== next) return

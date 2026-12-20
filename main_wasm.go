@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"syscall/js"
 )
@@ -12,6 +13,7 @@ var active *Machine
 var webTypes typeSession
 var webMode string
 var stdoutBuf bytes.Buffer
+var webPrinter *Environment
 
 func getExpression() string {
 	if expr := js.Global().Get("expression"); !expr.IsUndefined() {
@@ -21,13 +23,33 @@ func getExpression() string {
 }
 
 func main() {
+	analysis := js.Global().Get("analysisOnly").Truthy()
 	output = &stdoutBuf
+	if analysis {
+		output = io.Discard
+	}
 	var err error
 	webMode = js.Global().Get("schemeMode").String()
 	environment, err = sessionEnvironment(newPorts(), webMode != "bare")
 	if err != nil {
 		js.Global().Get("console").Call("error", "InitEnvironment failed: "+err.Error())
 		return
+	}
+	if analysis {
+		// Analysis workers never run submissions or share a live session.
+		js.Global().Set("calcInspect", js.FuncOf(func(_ js.Value, args []js.Value) any {
+			text, sig, err := inspectSource(environment, args[0].String(), args[1].String())
+			if err != nil {
+				return map[string]any{"error": err.Error()}
+			}
+			signatures := make([]any, 0, len(sig))
+			for name, value := range sig {
+				signatures = append(signatures, []any{name, value})
+			}
+			return map[string]any{"text": text, "signatures": signatures, "tree": inspectionTree(text)}
+		}))
+		js.Global().Call("onWasmReady")
+		select {}
 	}
 	if input := getExpression(); input != "" {
 		if _, err := Process(input); err != nil {
@@ -67,7 +89,7 @@ func main() {
 	}))
 	onReady := js.Global().Get("onWasmReady")
 	if onReady.Truthy() {
-		onReady.Invoke(webNames())
+		onReady.Invoke(webBindings(true))
 	}
 	select {}
 }
@@ -108,7 +130,7 @@ func stepWeb(_ js.Value, args []js.Value) any {
 			active = nil
 		}
 		stdoutBuf.Reset()
-		return map[string]any{"stopped": true}
+		return map[string]any{"stopped": true, "bindings": webBindings(false)}
 	}
 	if active == nil {
 		return map[string]any{"error": "no active submission"}
@@ -125,28 +147,47 @@ func stepWeb(_ js.Value, args []js.Value) any {
 		value, err = webResult(res, err)
 	}
 	active = nil
-	reply := map[string]any{"value": value, "stdout": stdoutBuf.String(), "names": webNames()}
+	reply := map[string]any{"value": value, "stdout": stdoutBuf.String(), "bindings": webBindings(false)}
 	if err != nil {
 		reply["error"] = err.Error()
 	}
 	return reply
 }
 
-// Inspect keys only. Completing a name must never force a lazy binding.
-func webNames() []any {
-	env := environment
-	if webMode == "check" && webTypes.scope != nil {
-		env = webTypes.scope
-	}
-	seen := map[string]bool{}
-	var names []any
-	for ; env != nil; env = env.parent {
-		for name := range env.bindings {
-			if !seen[name] && !strings.ContainsRune(name, 0) {
-				names = append(names, name)
-				seen[name] = true
-			}
+// Send the library catalog once, then just the user scope on each change.
+func webBindings(library bool) []any {
+	scope := environment
+	var signatures map[string]string
+	if library {
+		signatures = bindingTypes(environment, nil)
+		scope = environment.parent
+	} else if webTypes.scope != nil {
+		// A program can overwrite library procedures. Keep the type printer
+		// isolated from such mutations when displaying saved signatures.
+		if webPrinter == nil {
+			webPrinter, _ = InitEnvironment()
+		}
+		if webPrinter != nil {
+			signatures = bindingTypes(webPrinter, &webTypes)
+		}
+		if webMode == "check" {
+			scope = webTypes.scope
 		}
 	}
-	return names
+	seen := map[string]bool{}
+	var rows []any
+	for ; scope != nil && (library || scope != environment.parent); scope = scope.parent {
+		for name, value := range scope.bindings {
+			if seen[name] || strings.ContainsRune(name, 0) {
+				continue
+			}
+			seen[name] = true
+			kind, text := describeBinding(name, value)
+			if _, ok := value.(typeBinding); ok {
+				kind, text = "Checked", ""
+			}
+			rows = append(rows, map[string]any{"name": name, "kind": kind, "value": text, "signature": signatures[name]})
+		}
+	}
+	return rows
 }

@@ -1,12 +1,7 @@
 // Loaded as a classic worker for Go's wasm_exec.js.
 importScripts("wasm_exec.js")
 const go = new Go()
-self.schemeMode = new URL(location.href).searchParams.get("mode")
-self.onWasmReady = names => postMessage({ready: true, names})
-WebAssembly.instantiateStreaming(fetch("calc.wasm"), go.importObject)
-  .then(({instance}) => go.run(instance))
-  .then(() => { throw Error("Interpreter exited") })
-  .catch(error => postMessage({fatal: String(error)}))
+self.onWasmReady = library => postMessage({ready: true, library})
 
 let timer, started, remaining
 function advance(command, code, smart) {
@@ -25,6 +20,19 @@ function advance(command, code, smart) {
   }
 }
 self.onmessage = ({data}) => {
+  if (data.module) {
+    self.schemeMode = data.mode
+    self.analysisOnly = data.analysis
+    WebAssembly.instantiate(data.module, go.importObject)
+      .then(instance => go.run(instance))
+      .then(() => { throw Error("Interpreter exited") })
+      .catch(error => postMessage({fatal: String(error)}))
+    return
+  }
+  if (self.analysisOnly) {
+    postMessage(calcInspect(data.op, data.code))
+    return
+  }
   if (data.stop) {
     if (timer == null) return
     clearTimeout(timer)

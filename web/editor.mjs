@@ -1,5 +1,6 @@
 import {minimalSetup} from "codemirror"
-import {EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter} from "@codemirror/view"
+import {setDiagnostics} from "@codemirror/lint"
+import {EditorView, hoverTooltip, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter} from "@codemirror/view"
 import {indentMore, indentLess, insertNewlineAndIndent, toggleComment} from "@codemirror/commands"
 import {HighlightStyle, syntaxHighlighting, syntaxTree, bracketMatching, StreamLanguage} from "@codemirror/language"
 import {closeCompletion, autocompletion, acceptCompletion, completionStatus, startCompletion, moveCompletionSelection, closeBrackets, closeBracketsKeymap} from "@codemirror/autocomplete"
@@ -18,10 +19,40 @@ export function createEditor(parent, actions) {
   const source = !!actions.onChange
   const history = []
   let options = []
-  function setNames(names, mode) {
+  let details = new Map()
+  function setNames(names, mode, signatures = new Map()) {
+    details = signatures
     const keywords = "define lambda if begin quote set! define-syntax syntax-rules defmacro delay".split(" ")
     if (mode === "typed" || mode === "check") keywords.push("ann", ":", "Integer", "Number", "String", "Boolean")
-    options = [...new Set([...keywords, ...names])].sort().map(label => ({label}))
+    options = [...new Set([...keywords, ...names, ...signatures.keys()])].sort().map(label => ({label, detail: details.get(label)}))
+  }
+  function signatureAt(state, pos, includeCall) {
+    if (/string|comment/i.test(syntaxTree(state).resolveInner(pos, -1).name)) return ""
+    const line = state.doc.lineAt(pos)
+    const left = state.sliceDoc(Math.max(line.from, pos - 512), pos)
+    const token = /[^\s()[\]";',`]*$/.exec(left)[0] +
+      /^[^\s()[\]";',`]*/.exec(line.text.slice(pos - line.from))[0]
+    const call = includeCall && /\(\s*([^\s()[\]]+)[^()]*$/.exec(state.sliceDoc(Math.max(0, pos - 512), pos))?.[1]
+    const name = details.has(token) ? token : call
+    if (!details.has(name)) return ""
+    const detail = details.get(name)
+    return detail.startsWith("(" + name + " ") ? detail : name + "  " + detail
+  }
+  function showSignature(view) {
+    const {state} = view
+    actions.hint(signatureAt(state, state.selection.main.head, true))
+  }
+  function diagnose(message) {
+    const {doc} = view.state
+    const match = /<editor>:(\d+):(\d+)/.exec(message)
+    const marks = []
+    if (match) {
+      const line = doc.line(Math.min(doc.lines, Math.max(1, Number(match[1]))))
+      const from = line.from + [...line.text].slice(0, Number(match[2])-1).join("").length
+      marks.push({from, to: line.to, severity: "error", message})
+    }
+    view.dispatch(setDiagnostics(view.state, marks))
+    return marks[0]?.from
   }
   function complete(context) {
     const node = syntaxTree(context.state).resolveInner(context.pos, -1)
@@ -58,6 +89,19 @@ export function createEditor(parent, actions) {
     extensions: [
       EditorView.contentAttributes.of({"aria-label": source ? "Scheme source" : "Scheme input"}),
       syntaxHighlighting(colors),
+      hoverTooltip((view, pos) => {
+        const text = signatureAt(view.state, pos, false)
+        if (!text) return null
+        return {pos, above: true, create() {
+          const dom = document.createElement("code")
+          dom.className = "signature"
+          dom.textContent = text
+          return {dom}
+        }}
+      }),
+      EditorView.updateListener.of(update => {
+        if (update.view.hasFocus && (update.focusChanged || update.selectionSet || update.docChanged)) showSignature(update.view)
+      }),
       source ? [
         lineNumbers(), highlightActiveLine(), highlightActiveLineGutter(),
         highlightSelectionMatches(), keymap.of(searchKeymap),
@@ -100,7 +144,12 @@ export function createEditor(parent, actions) {
       minimalSetup,
     ],
   })
-  return {setNames, history, text, replace, remember, focus: () => view.focus(),
+  return {setNames, history, text, replace, remember, diagnose, focus: () => view.focus(),
+    jump(pos) {
+      view.dispatch({selection: {anchor: pos}, scrollIntoView: true})
+      view.focus()
+    },
+    updateHint() { if (view.hasFocus) showSignature(view) },
     selection: () => view.state.selection.main,
     continueLine: () => insertNewlineAndIndent(view)}
 }

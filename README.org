@@ -56,6 +56,31 @@ effects. Reset restarts the worker and loses all definitions, including
 when a native operation cannot be interrupted. Printed output is limited
 to 100,000 UTF-16 units per run.
 
+** Live diagnostics and inspection
+Live types checks the file after a short pause. Typed and Check only enable
+it by default. Standard library allows opt-in checking without changing how
+Run executes. Click a diagnostic to jump to its location when available.
+Hover over a name or move the cursor into a call for signature hints. The
+editor uses inferred top-level signatures, library signatures and known
+procedure parameters. Hints do not resolve local shadowing.
+
+Open Inspect next to REPL. Environment shows the last completed session
+snapshot, including searchable library bindings and bounded previews of
+values. Pending arguments and promises remain unevaluated. Check only
+shows checked bindings without runtime values.
+
+The other views analyze the file or selected text as an independent program.
+- Inferred types shows the final type and the types of top-level definitions.
+- Expand once rewrites the head of each top-level form once. Expand all
+  walks nested expressions. Include macro declarations in the inspected text.
+- Core Scheme and Optimized core show the compiler output. Expand tree nodes
+  to explore subexpressions. Large or opaque results have a text view only.
+
+Source analysis uses disposable workers. It may run macro transformers
+but never shares the REPL environment or executes ordinary top-level
+expressions. A new edit cancels old work. Each analysis times out after
+10 seconds. Built-ins only supports environment and macro inspection.
+
 Run =npx playwright install chromium --only-shell= once in =web/=, then
 =npm test= to build and exercise the REPL in headless Chromium.
 

@@ -32,11 +32,17 @@
         <button id="maxSource" aria-label="Maximize source editor" title="Maximize source editor">⛶</button>
       </nav>
       <div id="program"></div>
+      <div id="diagnostics">
+        <label title="Check the editor buffer independently of the REPL"><input id="live" type="checkbox"> Live types</label>
+        <button id="diagnosis" aria-live="polite" disabled>Off</button>
+      </div>
     </section>
     <div id="divider" tabindex="0" role="separator" aria-label="Resize editor" aria-controls="source" aria-valuemin="20" aria-valuemax="80"></div>
     <section id="repl" aria-label="Interactions">
       <nav>
-        <strong>REPL</strong>
+        <button id="transcript" aria-pressed="true">REPL</button>
+        <button id="inspect" aria-pressed="false">Inspect</button>
+        <div class="spacer"></div>
         <button id="history">History</button>
         <button id="clear" title="Clear output and keep definitions">Clear</button>
         <button id="reset" title="Restart the interpreter">Reset</button>
@@ -49,6 +55,30 @@
           <div id="examples"></div>
         </div>
       </div>
+      <aside id="inspector" hidden aria-label="Inspector">
+        <div class="inspectControls">
+          <select id="operation" aria-label="Inspection">
+            <option value="environment">Environment</option>
+            <option value="types">Inferred types</option>
+            <option value="macroexpand-1">Expand once</option>
+            <option value="macroexpand-all">Expand all</option>
+            <option value="core-expand">Core Scheme</option>
+            <option value="core-optimize">Optimized core</option>
+          </select>
+          <select id="target" aria-label="Inspect source" hidden>
+            <option value="file">File</option>
+            <option value="selection">Selection</option>
+          </select>
+          <button id="refresh" hidden>Refresh</button>
+          <input id="filter" type="search" aria-label="Filter bindings" placeholder="Filter bindings">
+        </div>
+        <div id="bindings"></div>
+        <div id="analysis" hidden>
+          <p id="context"></p>
+          <pre id="result" aria-live="polite"></pre>
+          <div id="tree" hidden></div>
+        </div>
+      </aside>
       <div class="prompt">
         <i aria-hidden="true">λ</i>
         <div id="editor"></div>
@@ -61,6 +91,7 @@
     <span id="position"></span>
     <span id="saved"></span>
     <div class="spacer"></div>
+    <code id="signature"></code>
     <span class="hint">F5 Run file · Ctrl / ⌘ Enter Eval · Tab Complete</span>
     <button id="samples">Examples</button>
   </footer>
