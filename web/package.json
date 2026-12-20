@@ -1,0 +1,21 @@
+{
+  "name": "scheme-repl",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "sh build.sh",
+    "test": "npm run build && node test.mjs"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/legacy-modes": "^6.5.5",
+    "@codemirror/view": "^6.44.3",
+    "codemirror": "^6.0.2",
+    "esbuild": "^0.28.2"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.1"
+  }
+}

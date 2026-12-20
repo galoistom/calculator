@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scheme REPL</title>
+<link rel="stylesheet" href="style.css">
+<main>
+  <header>
+    <h1><i>λ</i> Scheme REPL</h1>
+    <span role="status" id="status">Loading…</span>
+    <button id="clear" title="Clear output and keep definitions">Clear</button>
+    <button id="reset" title="Restart the interpreter">Reset</button>
+  </header>
+  <section id="log" role="log" aria-label="Interactions">
+    <div id="empty">
+      <h2>Try an expression</h2>
+      <p>Choose an example to edit, or write Scheme below.</p>
+      <div id="examples"></div>
+    </div>
+  </section>
+  <div class="prompt">
+    <i aria-hidden="true">λ</i>
+    <div id="editor"></div>
+    <button id="run" disabled>Run ↵</button>
+  </div>
+  <footer>
+    <span><kbd>Enter</kbd> Run or continue</span>
+    <span><kbd>Shift ↵</kbd> New line</span>
+    <span><kbd>Ctrl / ⌘ ↵</kbd> Force run</span>
+    <button id="history">History</button>
+    <button id="samples">Examples</button>
+  </footer>
+</main>
+<dialog aria-labelledby="title">
+  <form method="dialog"><button>Close</button><h2 id="title">History</h2></form>
+  <input type="search" placeholder="Search expressions" aria-label="Search expressions" autofocus>
+  <div id="matches"></div>
+</dialog>
+<script src="app.js"></script>
+</html>

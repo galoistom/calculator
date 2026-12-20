@@ -16,3 +16,6 @@
 static/
 static_tiny/
 TAGS
+!web/*.html
+web/node_modules/
+web/dist/

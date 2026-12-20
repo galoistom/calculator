@@ -3,6 +3,29 @@ this is a small project to test out the knowledge in chapter 4 of [[https://mitp
 
 See the [[file:docs/type-system-roadmap.org][Typed Scheme implementation roadmap (中文)]] for type inference and checking milestones.
 
+* Web REPL
+With Go, Node.js and npm installed, run from the repository root:
+
+#+begin_src bash
+cd web
+npm ci
+npm run build
+python3 -m http.server 8000 --bind 127.0.0.1 --directory dist
+#+end_src
+
+Open http://127.0.0.1:8000/ . Serve the generated =web/dist/= files together
+with MIME types =application/wasm= for wasm and =text/javascript= for mjs.
+
+Enter submits complete forms at the end of the editor. Shift+Enter inserts
+a line and Ctrl/Command+Enter forces submission. Use History to search the
+last 200 entries in this tab. Clear removes the transcript. Stop cancels
+between evaluation batches and keeps prior effects. Reset restarts the
+worker and loses all definitions, including when a native operation cannot
+be interrupted. Printed output is limited to 100,000 UTF-16 units per run.
+
+Run =npx playwright install chromium --only-shell= once in =web/=, then
+=npm test= to build and exercise the REPL in headless Chromium.
+
 * Usage
 #+begin_src bash
 calculator <option> code

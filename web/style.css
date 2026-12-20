@@ -1,0 +1,85 @@
+:root {
+  --ink: #192f30;
+  --accent: #006b58;
+  --soft: #edf6f0;
+  --line: #d6e0db;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font: 15px/1.55 system-ui, sans-serif;
+  color: var(--ink);
+  background: #f8faf7;
+}
+* { box-sizing: border-box }
+body, h1, h2, pre { margin: 0 }
+main {
+  max-width: 980px;
+  margin: auto;
+  padding: 0 clamp(12px, 4vw, 48px);
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto 1fr auto auto;
+  grid-template-columns: minmax(0, 1fr);
+}
+header, footer, form, .prompt, .tools { display: flex; align-items: center; gap: 8px }
+header { padding: 18px 0; border-bottom: 1px solid var(--line) }
+h1 { font-size: 18px; letter-spacing: -.5px }
+i { font: bold 26px Georgia, serif; color: var(--accent); margin-right: 5px }
+#status, footer, .tools, p { color: #546869; font-size: 13px }
+#status { margin-right: auto; overflow-wrap: anywhere }
+button, input {
+  background: transparent;
+  color: inherit;
+  font: 500 14px system-ui, sans-serif;
+  padding: 9px;
+  border: 0;
+  border-radius: 6px;
+}
+button { cursor: pointer }
+button:hover { background: var(--soft); color: var(--accent) }
+button:disabled { opacity: .55; cursor: wait }
+#log { overflow: auto; padding: 0 5px; margin: 0 -5px }
+#empty { padding: 10vh 0 20px }
+h2 { font-size: 21px; letter-spacing: -.5px }
+p { margin: 4px 0 20px }
+#examples { display: flex; flex-wrap: wrap; gap: 8px }
+#examples button, input { border: 1px solid var(--line); background: white }
+#examples button:hover { border-color: var(--accent) }
+article { border-bottom: 1px solid var(--line); padding: 18px 0 12px }
+pre, #matches button { white-space: pre-wrap; overflow-wrap: anywhere; font: 15px/1.6 var(--mono) }
+pre { padding-left: 28px }
+pre::before { display: inline-block; width: 28px; margin-left: -28px; color: var(--accent) }
+.source::before { content: "λ" }
+.value::before { content: "⇒" }
+.value { color: var(--accent); font-weight: bold }
+.error, .error::before { color: #a33218 }
+.error::before { content: "!" }
+.tools { justify-content: flex-end }
+.tools button { font-size: 13px }
+.prompt {
+  align-items: flex-start;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  margin-top: 12px;
+}
+.prompt:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px #006b5814 }
+#editor { flex: 1; min-width: 0 }
+.cm-editor.cm-focused { outline: none }
+.cm-editor .cm-scroller { font: 16px/1.6 var(--mono); max-height: 40dvh }
+#run { background: var(--accent); color: white; padding-inline: 15px }
+#run.stop { background: #a33218 }
+footer { flex-wrap: wrap; padding: 10px 0 18px; gap: 12px }
+#history, form button { margin-left: auto }
+form button { order: 1 }
+kbd { color: var(--ink) }
+dialog { width: min(560px, 94vw); border: 0; border-radius: 12px; color: inherit }
+dialog::backdrop { background: #13252166 }
+input { width: 100%; margin: 12px 0 }
+#matches { max-height: 54dvh; overflow: auto }
+#matches button { display: block; text-align: left; width: 100% }
+@media(max-width: 680px) {
+  footer span:not(:first-child) { display: none }
+  header, footer { gap: 2px; flex-wrap: wrap }
+  h1 { font-size: 16px; margin-right: 6px }
+  button { padding: 8px 6px }
+}
