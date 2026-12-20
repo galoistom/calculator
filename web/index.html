@@ -2,43 +2,66 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Scheme REPL</title>
+<title>Scheme Workspace</title>
 <link rel="stylesheet" href="style.css">
 <main>
   <header>
-    <h1><i>λ</i> Scheme REPL</h1>
-    <span role="status" id="status">Loading…</span>
-    <button id="clear" title="Clear output and keep definitions">Clear</button>
-    <button id="reset" title="Restart the interpreter">Reset</button>
-  </header>
-  <nav aria-label="REPL settings">
-    <label>Session
-      <select id="mode">
-        <option value="standard">Standard library</option>
-        <option value="bare">Built-ins only</option>
-        <option value="typed">Standard + typed</option>
-        <option value="check">Standard + check only</option>
-      </select>
-    </label>
-    <button id="expand" aria-pressed="false">Expand editor</button>
-  </nav>
-  <section id="log" role="log" aria-label="Interactions">
-    <div id="empty">
-      <h2>Try an expression</h2>
-      <p>Choose an example to edit, or write Scheme below.</p>
-      <div id="examples"></div>
+    <h1><i>λ</i> Scheme</h1>
+    <select id="mode" aria-label="Session">
+      <option value="standard">Standard library</option>
+      <option value="bare">Built-ins only</option>
+      <option value="typed">Standard + typed</option>
+      <option value="check">Standard + check only</option>
+    </select>
+    <div class="spacer"></div>
+    <div class="views">
+      <button id="columns" title="Side by side" aria-label="Side by side"><svg viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M10 3v14"/></svg></button>
+      <button id="rows" title="Stacked" aria-label="Stacked"><svg viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M2 10h16"/></svg></button>
     </div>
-  </section>
-  <div class="prompt">
-    <i aria-hidden="true">λ</i>
-    <div id="editor"></div>
-    <button id="run" disabled>Run ↵</button>
+    <button id="theme" title="Dark theme" aria-label="Dark theme"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path fill="currentColor" d="M10 2.5a7.5 7.5 0 0 1 0 15z"/></svg></button>
+    <button id="run" disabled title="Run file in a fresh session (F5)">Run file</button>
+  </header>
+  <div id="workspace">
+    <section id="source" aria-label="Source editor">
+      <nav>
+        <strong id="filename">main.scm</strong>
+        <input type="file" id="file" accept=".scm,.ss,.sld,.scheme,text/plain" hidden>
+        <button id="open">Open</button>
+        <button id="save" title="Download Scheme file (Ctrl / ⌘ S)">Save</button>
+        <button id="eval" title="Evaluate selection or current top-level form (Ctrl / ⌘ Enter)" disabled>Eval</button>
+        <button id="maxSource" aria-label="Maximize source editor" title="Maximize source editor">⛶</button>
+      </nav>
+      <div id="program"></div>
+    </section>
+    <div id="divider" tabindex="0" role="separator" aria-label="Resize editor" aria-controls="source" aria-valuemin="20" aria-valuemax="80"></div>
+    <section id="repl" aria-label="Interactions">
+      <nav>
+        <strong>REPL</strong>
+        <button id="history">History</button>
+        <button id="clear" title="Clear output and keep definitions">Clear</button>
+        <button id="reset" title="Restart the interpreter">Reset</button>
+        <button id="maxRepl" aria-label="Maximize REPL" title="Maximize REPL">⛶</button>
+      </nav>
+      <div id="log" role="log" aria-label="Transcript">
+        <div id="empty">
+          <h2>Try an expression</h2>
+          <p>Start with an example or run your file to use its definitions here.</p>
+          <div id="examples"></div>
+        </div>
+      </div>
+      <div class="prompt">
+        <i aria-hidden="true">λ</i>
+        <div id="editor"></div>
+        <button id="send" disabled>Enter ↵</button>
+      </div>
+    </section>
   </div>
   <footer>
-    <span><kbd>Enter</kbd> Run or continue</span>
-    <span><kbd>Shift ↵</kbd> New line</span>
-    <span><kbd>Tab</kbd> Complete / indent</span>
-    <button id="history">History</button>
+    <span role="status" id="status">Loading…</span>
+    <span id="position"></span>
+    <span id="saved"></span>
+    <div class="spacer"></div>
+    <span class="hint">F5 Run file · Ctrl / ⌘ Enter Eval · Tab Complete</span>
     <button id="samples">Examples</button>
   </footer>
 </main>

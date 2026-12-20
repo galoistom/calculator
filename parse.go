@@ -414,3 +414,28 @@ func (l *Lexer) delimited() bool {
 func tokenDelimiter(ch byte) bool {
 	return strings.ContainsRune(" ()[]\t\n\r;\"'`,", rune(ch))
 }
+
+// topLevelForm returns source, including reader prefixes and internal comments.
+// Both cursor and token spans use UTF-8 byte offsets. Stop at the matching
+// datum so unfinished code further down the buffer cannot block evaluation.
+func topLevelForm(source string, cursor int) (string, error) {
+	lexer := Lexer{input: source}
+	p := Parser{tokens: lexer.GetToken()}
+	for p.position < len(p.tokens) && p.tokens[p.position].Type != EOF {
+		start := p.tokens[p.position].Span.Offset
+		if cursor < start {
+			break
+		}
+		if _, err := p.Parse(); err != nil {
+			return "", err
+		}
+		last := p.tokens[p.position-1].Span
+		end := last.Offset + last.Length
+		// At a shared boundary prefer the form starting at the cursor.
+		if cursor < end || cursor == end && (p.position == len(p.tokens) ||
+			p.tokens[p.position].Type == EOF || p.tokens[p.position].Span.Offset > end) {
+			return source[start:end], nil
+		}
+	}
+	return "", fmt.Errorf("place the cursor inside a top-level expression or select code")
+}

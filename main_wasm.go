@@ -34,6 +34,13 @@ func main() {
 			println("error:", err.Error())
 		}
 	}
+	js.Global().Set("calcForm", js.FuncOf(func(_ js.Value, args []js.Value) any {
+		code, err := topLevelForm(args[0].String(), args[1].Int())
+		if err != nil {
+			return map[string]any{"error": err.Error()}
+		}
+		return map[string]any{"code": code}
+	}))
 	js.Global().Set("calcStep", js.FuncOf(stepWeb))
 	js.Global().Set("calcEval", js.FuncOf(func(this js.Value, args []js.Value) any {
 		if len(args) < 1 || active != nil {

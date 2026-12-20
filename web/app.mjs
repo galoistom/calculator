@@ -1,17 +1,11 @@
+import {createDocument} from "./document.mjs"
+import {revealRepl} from "./layout.mjs"
 import {createEditor} from "./editor.mjs"
 
 const $ = selector => document.querySelector(selector)
 const log = $("#log"), run = $("#run"), dialog = $("dialog")
 const mode = $("#mode")
 let session = mode.value
-const expanded = () => $("main").classList.contains("expanded")
-$("#expand").onclick = () => {
-  $("main").classList.toggle("expanded")
-  $("#expand").setAttribute("aria-pressed", expanded())
-  $("#expand").textContent = expanded() ? "Collapse editor" : "Expand editor"
-  $("footer span").textContent = expanded() ? "Ctrl / ⌘ ↵ Submit" : "Enter Run or continue"
-  editor.focus()
-}
 const examples = {
   "Arithmetic": "(+ 2 (* 3 4))",
   "Lists": "(map (lambda (x) (* x x)) '(1 2 3 4 5))",
@@ -19,7 +13,9 @@ const examples = {
   "Output": '(begin (display "hello") (newline) (+ 40 2))',
 }
 let worker, current, ready = false
-const editor = createEditor($("#editor"), {submit, clear, stop, search, expanded})
+const actions = {clear, stop, search}
+const editor = createEditor($("#editor"), {...actions, submit: smart => submit(editor.text(), {smart})})
+const program = createDocument({...actions, submit: () => evaluate(false)})
 function element(tag, text, className = "") {
   const node = document.createElement(tag)
   node.className = className
@@ -30,6 +26,7 @@ function choice(label, code) {
   const button = element("button", label)
   button.onclick = () => {
     if (dialog.open) dialog.close()
+    revealRepl()
     editor.replace(code)
   }
   return button
@@ -39,7 +36,7 @@ for (const [label, code] of Object.entries(examples)) $("#examples").append(choi
 function search(samples = false) {
   $("#title").textContent = samples ? "Examples" : "History"
   const codes = samples ? Object.values(examples) : editor.history.slice().reverse()
-  const field = $("input")
+  const field = $("dialog input")
   field.value = ""
   field.oninput = () => {
     const matches = codes.filter(code => code.includes(field.value))
@@ -54,23 +51,36 @@ function clear() {
   if (current) return false
   log.querySelectorAll("article").forEach(item => item.remove())
   $("#empty").hidden = false
-  editor.focus()
   return true
 }
 function status(message) {
   $("#status").textContent = message
   run.disabled = !ready
-  run.textContent = current ? "Stop" : session === "check" ? "Check" : "Run ↵"
+  run.textContent = current ? "Stop" : session === "check" ? "Check file" : "Run file"
   run.classList.toggle("stop", !!current)
+  run.title = current ? "Interrupt evaluation" : "Run file in a fresh session (F5)"
   $("#clear").disabled = !!current
+  $("#send").disabled = $("#eval").disabled = !ready || !!current
 }
-function submit(smart) {
-  const code = editor.text()
+function submit(code, {smart = false, source = false, cursor, file} = {}) {
   if (!ready || current || !code.trim()) return true
-  current = {code, node: element("article", ""), output: element("pre", "")}
+  revealRepl()
+  current = {code, source, file, node: element("article", ""), output: element("pre", "")}
   status("Running…")
-  worker.postMessage({code, smart})
+  worker.postMessage({code, smart, cursor})
   return true
+}
+function evaluate(all) {
+  const {from, to, empty} = program.selection()
+  const code = program.text()
+  if (all) return submit(code, {source: true})
+  if (!empty) return submit(code.slice(from, to), {source: true})
+  return submit(code, {source: true, cursor: from})
+}
+function runFile() {
+  if (!ready || current) return
+  revealRepl()
+  boot({code: program.text(), file: $("#filename").textContent})
 }
 function stop() {
   if (!current) return false
@@ -80,7 +90,10 @@ function stop() {
   return true
 }
 function receive(reply) {
-  if (reply.names) editor.setNames(reply.names, session)
+  if (reply.names) {
+    editor.setNames(reply.names, session)
+    program.setNames(reply.names, session)
+  }
   if (reply.ready) {
     ready = true
     return status("Ready")
@@ -92,15 +105,29 @@ function receive(reply) {
     reply.error = reply.fatal
   }
   if (!current) return
-  const {code, node, output} = current
+  if (reply.form) {
+    current.code = reply.form
+    return
+  }
+  if (reply.formError) {
+    current = null
+    return status(reply.formError)
+  }
+  const {code, node, output, source, file} = current
   if (reply.incomplete) {
     if (editor.text() === code) editor.continueLine()
   } else {
     if (!node.isConnected) {
       $("#empty").hidden = true
-      node.append(element("pre", code, "source"), output)
+      if (file) {
+        const details = element("details", "")
+        details.append(element("summary", file), element("pre", code, "source"))
+        node.append(details, output)
+      } else {
+        node.append(element("pre", code, "source"), output)
+      }
       log.append(node)
-      editor.remember(code, expanded() || editor.text() !== code)
+      if (!source) editor.remember(code, editor.text() !== code)
     }
     if (reply.stdout) output.append(reply.stdout)
     if (reply.value) node.append(element("pre", reply.value, "value"))
@@ -124,33 +151,53 @@ function receive(reply) {
   current = null
   status(ready ? "Ready" : "Reset to retry")
 }
-function boot() {
+function boot(pending) {
   worker?.terminate()
   current = null
   ready = false
+  clear()
   status("Loading…")
-  editor.setNames([], session)
-  worker = new Worker("worker.mjs?mode=" + session)
-  worker.onmessage = ({data}) => receive(data)
-  worker.onerror = event => receive({fatal: event.message || "Worker failed"})
+  for (const view of [editor, program]) view.setNames([], session)
+  const next = new Worker("worker.mjs?mode=" + session)
+  worker = next
+  next.onmessage = ({data}) => {
+    if (worker !== next) return
+    receive(data)
+    if (data.ready && pending) {
+      submit(pending.code, {source: true, file: pending.file})
+      pending = null
+    }
+  }
+  next.onerror = event => {
+    if (worker === next) receive({fatal: event.message || "Worker failed"})
+  }
 }
-run.onclick = () => current ? stop() : submit(false)
-$("#clear").onclick = clear
+run.onclick = () => current ? stop() : runFile()
+$("#eval").onclick = () => evaluate(false)
+$("#send").onclick = () => submit(editor.text())
+$("#clear").onclick = () => { clear(); editor.focus() }
 $("#history").onclick = () => search()
 $("#samples").onclick = () => search(true)
 mode.onchange = () => {
-  if ((current || editor.history.length) && !confirm("Start a new session? This discards definitions and output, keeping your draft and history.")) {
+  if (!confirm("Start a new session? This discards definitions and output, keeping both editors and history.")) {
     mode.value = session
     return
   }
   session = mode.value
   boot()
-  clear()
 }
 $("#reset").onclick = () => {
-  if (!confirm("Stop execution and discard all definitions? Input history will remain.")) return
-  boot()
-  clear()
+  if (confirm("Stop execution and discard all definitions? Input history will remain.")) boot()
 }
+document.addEventListener("keydown", event => {
+  if (event.isComposing || dialog.open) return
+  const mod = event.ctrlKey || event.metaKey
+  if (event.key === "F5") runFile()
+  else if (mod && event.key.toLowerCase() === "s") $("#save").click()
+  else if (mod && event.shiftKey && event.key === "Enter") evaluate(true)
+  else return
+  event.preventDefault()
+  event.stopPropagation()
+}, true)
 boot()
-editor.focus()
+program.focus()

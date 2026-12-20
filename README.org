@@ -3,7 +3,7 @@ this is a small project to test out the knowledge in chapter 4 of [[https://mitp
 
 See the [[file:docs/type-system-roadmap.org][Typed Scheme implementation roadmap (中文)]] for type inference and checking milestones.
 
-* Web REPL
+* Web workspace
 With Go, Node.js and npm installed, run from the repository root:
 
 #+begin_src bash
@@ -23,16 +23,38 @@ prints the inferred type without executing runtime code. Both use the
 standard library and retain type bindings across submissions. Switching
 sessions clears definitions and output but preserves the draft and history.
 
-Expand editor keeps the program after submission. Enter then inserts a
-line and Ctrl/Command+Enter submits the buffer. Use Tab after an identifier
-or Ctrl+Space for completions, Enter to accept, Escape to dismiss, and
-Ctrl/Command+/ to toggle line comments. In compact mode,
-Enter submits complete forms at the end of the editor. Shift+Enter inserts
-a line and Ctrl/Command+Enter forces submission. Use History to search the
-last 200 entries in this tab. Clear removes the transcript. Stop cancels
-between evaluation batches and keeps prior effects. Reset restarts the
-worker and loses all definitions, including when a native operation cannot
-be interrupted. Printed output is limited to 100,000 UTF-16 units per run.
+** Editor and REPL
+The source editor and REPL share one session. Try Run file, then enter
+=(square 12)= in the REPL to get =144= with the starter file.
+
+| Source shortcut       | Action                                                  |
+|-----------------------+---------------------------------------------------------|
+| F5                    | Start a fresh session, clear output and run the file    |
+| Ctrl+Enter            | Eval the selection or the top-level form at the cursor  |
+| Ctrl+Shift+Enter      | Eval the entire file in the existing session            |
+| Ctrl+S                | Download the source as a .scm file                      |
+| Ctrl+F                | Find or replace                                         |
+| Ctrl+/                | Toggle line comments                                    |
+
+On macOS use Command for these Ctrl shortcuts. Neither incremental Eval
+action clears definitions. Select both a signature and its definition to
+submit them together. Running code in the editor preserves the REPL draft.
+In the REPL, Enter submits complete forms at the end of the input, Shift+Enter
+inserts a line and Ctrl/Command+Enter forces submission. Both panes support
+Tab completion, Ctrl+Space and Escape to dismiss suggestions.
+
+Open replaces the local draft after confirmation without executing it.
+Edits automatically save one draft per browser origin in local storage.
+Save downloads a UTF-8 copy with LF line endings. Reloading restores the
+source, layout and theme, but starts a new interpreter. Use the split icons
+to switch layouts, drag the divider or use arrow keys to resize, and
+double-click it to restore equal widths or heights. Each pane can maximize.
+
+History searches the last 200 REPL submissions in this tab. Clear removes
+the transcript. Stop cancels between evaluation batches and keeps prior
+effects. Reset restarts the worker and loses all definitions, including
+when a native operation cannot be interrupted. Printed output is limited
+to 100,000 UTF-16 units per run.
 
 Run =npx playwright install chromium --only-shell= once in =web/=, then
 =npm test= to build and exercise the REPL in headless Chromium.

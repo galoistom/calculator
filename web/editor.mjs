@@ -1,11 +1,21 @@
 import {minimalSetup} from "codemirror"
-import {EditorView, keymap} from "@codemirror/view"
+import {EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter} from "@codemirror/view"
 import {indentMore, indentLess, insertNewlineAndIndent, toggleComment} from "@codemirror/commands"
-import {syntaxTree, bracketMatching, StreamLanguage} from "@codemirror/language"
+import {HighlightStyle, syntaxHighlighting, syntaxTree, bracketMatching, StreamLanguage} from "@codemirror/language"
 import {closeCompletion, autocompletion, acceptCompletion, completionStatus, startCompletion, moveCompletionSelection, closeBrackets, closeBracketsKeymap} from "@codemirror/autocomplete"
 import {scheme} from "@codemirror/legacy-modes/mode/scheme"
+import {tags} from "@lezer/highlight"
+import {searchKeymap, highlightSelectionMatches} from "@codemirror/search"
+
+const colors = HighlightStyle.define([
+  {tag: [tags.keyword, tags.standard(tags.variableName), tags.special(tags.variableName)], color: "var(--keyword)"},
+  {tag: [tags.number, tags.bool, tags.atom], color: "var(--number)"},
+  {tag: [tags.string, tags.character], color: "var(--accent)"},
+  {tag: tags.comment, color: "var(--muted)", fontStyle: "italic"},
+])
 
 export function createEditor(parent, actions) {
+  const source = !!actions.onChange
   const history = []
   let options = []
   function setNames(names, mode) {
@@ -25,12 +35,12 @@ export function createEditor(parent, actions) {
   function replace(code, index = history.length) {
     cursor = index
     view.dispatch({changes: {from: 0, to: view.state.doc.length, insert: code},
-      selection: {anchor: code.length}, scrollIntoView: true})
+      selection: {anchor: source ? 0 : code.length}, scrollIntoView: true})
     view.focus()
   }
   function recall(dir) {
     const {doc, selection: {main}} = view.state
-    if (actions.expanded() || !main.empty || doc.lineAt(main.head).number !== (dir < 0 ? 1 : doc.lines)) return false
+    if (source || !main.empty || doc.lineAt(main.head).number !== (dir < 0 ? 1 : doc.lines)) return false
     const next = cursor + dir
     if (next < 0 || next > history.length) return false
     if (cursor === history.length) draft = text()
@@ -44,9 +54,17 @@ export function createEditor(parent, actions) {
     else replace("")
   }
   const view = new EditorView({
-    parent,
+    parent, doc: actions.doc ?? "",
     extensions: [
-      EditorView.contentAttributes.of({"aria-label": "Scheme input"}),
+      EditorView.contentAttributes.of({"aria-label": source ? "Scheme source" : "Scheme input"}),
+      syntaxHighlighting(colors),
+      source ? [
+        lineNumbers(), highlightActiveLine(), highlightActiveLineGutter(),
+        highlightSelectionMatches(), keymap.of(searchKeymap),
+        EditorView.updateListener.of(update => {
+          if (update.docChanged || update.selectionSet) actions.onChange(update)
+        }),
+      ] : [],
       EditorView.lineWrapping,
       StreamLanguage.define(scheme), bracketMatching(), closeBrackets(),
       autocompletion({override: [complete], defaultKeymap: false, activateOnTyping: false}),
@@ -66,7 +84,7 @@ export function createEditor(parent, actions) {
         {key: "Enter", run: () => {
           if (view.composing) return false
           if (completionStatus(view.state)) { acceptCompletion(view); return true }
-          if (actions.expanded()) return insertNewlineAndIndent(view)
+          if (source) return insertNewlineAndIndent(view)
           if (view.state.selection.main.head < view.state.doc.length) return insertNewlineAndIndent(view)
           return actions.submit(true)
         }},
@@ -83,5 +101,6 @@ export function createEditor(parent, actions) {
     ],
   })
   return {setNames, history, text, replace, remember, focus: () => view.focus(),
+    selection: () => view.state.selection.main,
     continueLine: () => insertNewlineAndIndent(view)}
 }

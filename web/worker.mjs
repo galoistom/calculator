@@ -30,6 +30,13 @@ self.onmessage = ({data}) => {
     clearTimeout(timer)
     return advance("stop")
   }
+  if (data.cursor != null) {
+    const offset = new TextEncoder().encode(data.code.slice(0, data.cursor)).length
+    const form = calcForm(data.code, offset)
+    if (form.error) return postMessage({formError: form.error})
+    data.code = form.code
+    postMessage({form: data.code})
+  }
   remaining = 100000
   started = performance.now()
   advance("start", data.code, data.smart)

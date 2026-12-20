@@ -3555,3 +3555,20 @@ func TestCompilerBootstrapExpander(t *testing.T) {
 		}
 	}
 }
+
+func TestParseTopLevelForm(t *testing.T) {
+	for _, tc := range []struct{ source, want string }{
+		{"; 🙂\n(define x \"(\")\n'(a ; )\n (b @c)) (", "'(a ; )\n (b c))"},
+		{"(a)@(b)", "(b)"},
+		{"(a)@  (b)", "(a)"},
+		{"#(1 @2)", "#(1 2)"},
+		{"(a) ; @comment\n(b)", ""},
+		{"(a) (b@", ""},
+	} {
+		before, after, _ := strings.Cut(tc.source, "@")
+		got, err := topLevelForm(before+after, len(before))
+		if got != tc.want || (err != nil) != (tc.want == "") {
+			t.Errorf("%q: got %q, %v, want %q", tc.source, got, err, tc.want)
+		}
+	}
+}
