@@ -98,3 +98,83 @@ func TestKeyDecoderStreamingSplits(t *testing.T) {
 		t.Fatalf("expected ESC on Flush, got %+v pending=%v", evs, d.HasPending())
 	}
 }
+
+func TestDecodeExtendedModifierKeys(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  []byte
+		want []string
+	}{
+		{"Shift arrows", []byte("\x1b[1;2A\x1b[1;2B\x1b[1;2D\x1b[1;2C"), []string{"S-UP", "S-DOWN", "S-LEFT", "S-RIGHT"}},
+		{"Ctrl/Meta arrows", []byte("\x1b[1;5D\x1b[1;5C\x1b[1;3D\x1b[1;3C\x1b[1;3A\x1b[1;3B"), []string{"C-LEFT", "C-RIGHT", "M-LEFT", "M-RIGHT", "M-UP", "M-DOWN"}},
+		{"Ctrl-Shift arrows", []byte("\x1b[1;6D\x1b[1;6C"), []string{"C-S-LEFT", "C-S-RIGHT"}},
+		{"Modified Home/End/PgUp/PgDn", []byte("\x1b[1;5H\x1b[1;5F\x1b[1;2H\x1b[1;2F\x1b[5;2~\x1b[6;2~"), []string{"C-HOME", "C-END", "S-HOME", "S-END", "S-PGUP", "S-PGDN"}},
+		{"Function keys F1-F12", []byte("\x1bOP\x1bOQ\x1bOR\x1bOS\x1b[15~\x1b[17~\x1b[18~\x1b[19~\x1b[20~\x1b[21~\x1b[23~\x1b[24~"), []string{"F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"}},
+		{"CSI F1-F4 and modified F5", []byte("\x1b[1;2P\x1b[1;5Q\x1b[1;3R\x1b[1;2S\x1b[15;2~"), []string{"S-F1", "C-F2", "M-F3", "S-F4", "S-F5"}},
+		{"CSI u keys", []byte("\x1b[32;5u\x1b[13;3u\x1b[127;3u\x1b[9;2u\x1b[106;3u"), []string{"C-SPC", "M-RET", "M-DEL", "S-TAB", "M-j"}},
+		{"CSI u shifted meta punctuation", []byte("\x1b[60;4u\x1b[62;4u\x1b[37;4u\x1b[58;4u"), []string{"M-<", "M->", "M-%", "M-:"}},
+		{"CSI u Kitty release ignored", []byte("\x1b[97;1:1u\x1b[97;1:3u"), []string{"a"}},
+		{"xterm modifyOtherKeys", []byte("\x1b[27;5;32~\x1b[27;3;13~\x1b[27;3;127~\x1b[27;2;9~\x1b[27;4;60~\x1b[27;3;106~"), []string{"C-SPC", "M-RET", "M-DEL", "S-TAB", "M-<", "M-j"}},
+		{"ESC punctuation and M-RET", []byte("\x1b<\x1b>\x1b%\x1b:\x1bj\x1b\r"), []string{"M-<", "M->", "M-%", "M-:", "M-j", "M-RET"}},
+		{"CPR not mistaken for F3", []byte("\x1b[24;10R"), []string{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			events := DecodeKeys(tc.raw)
+			got := make([]string, len(events))
+			for i, ev := range events {
+				got[i] = ev.Key
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("DecodeKeys(%q) = %v, want %v", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDecodeSGRMouse(t *testing.T) {
+	// Press left button at 1-based (10, 5) => 0-based (9, 4)
+	evs := DecodeKeys([]byte("\x1b[<0;10;5M"))
+	if len(evs) != 1 || evs[0].Key != "MOUSE" || evs[0].Mouse == nil {
+		t.Fatalf("expected MOUSE event, got %+v", evs)
+	}
+	m := evs[0].Mouse
+	if m.Button != 0 || m.Col != 9 || m.Row != 4 || !m.Press || m.Release || m.Drag || m.WheelUp || m.WheelDown {
+		t.Fatalf("unexpected press MouseEvent: %+v", m)
+	}
+
+	// Release left button at (12, 6) => (11, 5)
+	evs = DecodeKeys([]byte("\x1b[<0;12;6m"))
+	if len(evs) != 1 || evs[0].Mouse == nil || !evs[0].Mouse.Release || evs[0].Mouse.Col != 11 || evs[0].Mouse.Row != 5 {
+		t.Fatalf("unexpected release MouseEvent: %+v", evs)
+	}
+
+	// Drag with Ctrl+Shift (32 + 16 + 4 = 52)
+	evs = DecodeKeys([]byte("\x1b[<52;15;8M"))
+	if len(evs) != 1 || evs[0].Mouse == nil {
+		t.Fatalf("expected drag MouseEvent, got %+v", evs)
+	}
+	m = evs[0].Mouse
+	if !m.Drag || !m.Ctrl || !m.Shift || m.Meta || m.Button != 0 || m.Col != 14 || m.Row != 7 {
+		t.Fatalf("unexpected drag MouseEvent: %+v", m)
+	}
+
+	// Wheel up (64) and wheel down (65) with Meta (+8)
+	evs = DecodeKeys([]byte("\x1b[<64;3;4M\x1b[<73;3;4M"))
+	if len(evs) != 2 || evs[0].Mouse == nil || !evs[0].Mouse.WheelUp || evs[1].Mouse == nil || !evs[1].Mouse.WheelDown || !evs[1].Mouse.Meta {
+		t.Fatalf("unexpected wheel MouseEvents: %+v", evs)
+	}
+
+	// Streaming byte-by-byte SGR mouse sequence
+	d := NewKeyDecoder()
+	seq := []byte("\x1b[<32;20;10M")
+	for i := 0; i < len(seq)-1; i++ {
+		if out := d.Feed(seq[i : i+1]); len(out) != 0 {
+			t.Fatalf("unexpected early event at byte %d: %+v", i, out)
+		}
+	}
+	out := d.Feed(seq[len(seq)-1:])
+	if len(out) != 1 || out[0].Key != "MOUSE" || out[0].Mouse == nil || !out[0].Mouse.Drag || out[0].Mouse.Col != 19 || out[0].Mouse.Row != 9 {
+		t.Fatalf("streaming SGR mouse failed: %+v", out)
+	}
+}

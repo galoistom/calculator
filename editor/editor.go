@@ -1,9 +1,7 @@
 package editor
 
 import (
-	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,7 +14,8 @@ type HighlightFunc func(line int, text string) []Span
 // so ultra-long lines (e.g. 1MB minified files) never trigger full-line allocations.
 const DefaultMaxHighlightLineBytes = 64 * 1024
 
-// MinibufferState holds the interactive prompt/input state rendered on the bottom row.
+// MinibufferState holds the interactive prompt/input state rendered on the bottom row,
+// including optional rich ido candidate completion suffixes.
 type MinibufferState struct {
 	Active   bool
 	Prompt   string
@@ -24,6 +23,15 @@ type MinibufferState struct {
 	Cursor   int // byte offset within Input
 	OnSubmit func(input string)
 	OnCancel func()
+
+	// Rich ido completion rendering:
+	// Callers may provide either pre-formatted Suffix + SuffixSpans, OR structured
+	// Candidates + ActiveCandidate + ExactMatch (auto-formatted as " {cand1 | cand2}").
+	Suffix          string
+	SuffixSpans     []Span
+	Candidates      []string
+	ActiveCandidate int
+	ExactMatch      bool
 }
 
 // Frame manages viewport layout, scroll state, theming, and viewport-only buffer rendering.
@@ -33,9 +41,15 @@ type Frame struct {
 	ScrollLine            int
 	ScrollCol             int
 	ShowLineNumbers       bool
+	ShowModeLine          bool
+	TruncateLines         bool
+	WordWrap              bool
+	PagerMode             bool
 	TabWidth              int
 	Theme                 Theme
 	MaxHighlightLineBytes int
+	SearchSpans           map[int][]Span
+	Overlays              []OverlayCell
 }
 
 // NewFrame creates a Frame with Dracula defaults.
@@ -44,6 +58,8 @@ func NewFrame(width, height int) *Frame {
 		Width:                 width,
 		Height:                height,
 		ShowLineNumbers:       true,
+		ShowModeLine:          true,
+		TruncateLines:         true,
 		TabWidth:              4,
 		Theme:                 DraculaTheme,
 		MaxHighlightLineBytes: DefaultMaxHighlightLineBytes,
@@ -54,6 +70,15 @@ func NewFrame(width, height int) *Frame {
 func (f *Frame) ViewportHeight() int {
 	if f.Height <= 0 {
 		return 0
+	}
+	if f.PagerMode {
+		return f.Height
+	}
+	if !f.ShowModeLine {
+		if f.Height >= 3 {
+			return f.Height - 1
+		}
+		return f.Height
 	}
 	if f.Height == 1 {
 		return 1
@@ -66,7 +91,7 @@ func (f *Frame) ViewportHeight() int {
 
 // GutterWidth computes the width of the line-number gutter (including trailing space).
 func (f *Frame) GutterWidth(buf *Buffer) int {
-	if !f.ShowLineNumbers || buf == nil {
+	if f.PagerMode || !f.ShowLineNumbers || buf == nil {
 		return 0
 	}
 	lines := buf.LineCount()
@@ -103,73 +128,7 @@ func (f *Frame) tabWidth() int {
 // VisualColAt computes the visual column (accounting for tabs and wide runes)
 // for a byte offset on its line, stopping immediately once offset is reached.
 func (f *Frame) VisualColAt(buf *Buffer, line, targetOffset int) int {
-	if buf == nil {
-		return 0
-	}
-	start, end := buf.LineBounds(line)
-	if targetOffset < start {
-		targetOffset = start
-	}
-	if targetOffset > end {
-		targetOffset = end
-	}
-	if targetOffset <= start {
-		return 0
-	}
-	tw := f.tabWidth()
-	visCol := 0
-	var tail [utf8.UTFMax]byte
-	tailLen := 0
-
-	advanceRune := func(r rune) {
-		if r == '\t' {
-			visCol += tw - (visCol % tw)
-			return
-		}
-		if r < 0x20 || r == 0x7f {
-			visCol += 2 // rendered as ^X
-			return
-		}
-		visCol += RuneWidth(r)
-	}
-
-	buf.ForEachChunk(start, targetOffset, func(chunk []byte) bool {
-		if tailLen > 0 {
-			for len(chunk) > 0 && tailLen < utf8.UTFMax {
-				tail[tailLen] = chunk[0]
-				tailLen++
-				chunk = chunk[1:]
-				if utf8.FullRune(tail[:tailLen]) {
-					r, sz := utf8.DecodeRune(tail[:tailLen])
-					advanceRune(r)
-					rem := tailLen - sz
-					if rem > 0 {
-						copy(tail[:], tail[sz:tailLen])
-					}
-					tailLen = rem
-					if tailLen == 0 {
-						break
-					}
-				}
-			}
-		}
-		for len(chunk) > 0 {
-			if chunk[0] < utf8.RuneSelf {
-				advanceRune(rune(chunk[0]))
-				chunk = chunk[1:]
-				continue
-			}
-			if !utf8.FullRune(chunk) {
-				tailLen = copy(tail[:], chunk)
-				break
-			}
-			r, sz := utf8.DecodeRune(chunk)
-			advanceRune(r)
-			chunk = chunk[sz:]
-		}
-		return true
-	})
-	return visCol
+	return visualColAt(buf, line, targetOffset, f.tabWidth())
 }
 
 // EnsureCursorVisible adjusts ScrollLine and ScrollCol so buf.Point() stays inside the viewport.
@@ -181,26 +140,21 @@ func (f *Frame) EnsureCursorVisible(buf *Buffer) {
 	if vh <= 0 {
 		return
 	}
-	line := buf.OffsetToLine(buf.Point())
-	if line < f.ScrollLine {
-		f.ScrollLine = line
-	} else if line >= f.ScrollLine+vh {
-		f.ScrollLine = line - vh + 1
+	win := Window{
+		Buffer:          buf,
+		Point:           buf.Point(),
+		ScrollTop:       f.ScrollLine,
+		ScrollLeft:      f.ScrollCol,
+		ShowLineNumbers: f.ShowLineNumbers,
+		TruncateLines:   f.TruncateLines,
+		WordWrap:        f.WordWrap,
+		TabWidth:        f.tabWidth(),
+		Width:           f.Width,
+		Height:          vh,
 	}
-	if f.ScrollLine < 0 {
-		f.ScrollLine = 0
-	}
-
-	tw := f.TextWidth(buf)
-	visCol := f.VisualColAt(buf, line, buf.Point())
-	if visCol < f.ScrollCol {
-		f.ScrollCol = visCol
-	} else if visCol >= f.ScrollCol+tw {
-		f.ScrollCol = visCol - tw + 1
-	}
-	if f.ScrollCol < 0 {
-		f.ScrollCol = 0
-	}
+	win.EnsureCursorVisible(false, f.PagerMode)
+	f.ScrollLine = win.ScrollTop
+	f.ScrollCol = win.ScrollLeft
 }
 
 // Render draws the visible buffer viewport, status line, and minibuffer/echo area into scr.
@@ -215,283 +169,221 @@ func (f *Frame) Render(scr *Screen, buf *Buffer, statusLeft, statusRight, messag
 		scr.Resize(f.Width, f.Height)
 	}
 	theme := f.Theme
-	scr.Clear(theme.FG, theme.BG)
+	baseBG := theme.BG
+	if f.PagerMode {
+		baseBG = TransparentColor
+	}
+	scr.Clear(theme.FG, baseBG)
 
-	vh := f.ViewportHeight()
-	gutterW := f.GutterWidth(buf)
-	textX := gutterW
-	textW := f.Width - gutterW
-	if textW < 0 {
-		textW = 0
+	showMB := (!f.PagerMode && f.Height >= 3) || (f.PagerMode && ((mb != nil && mb.Active) || message != "") && f.Height >= 2)
+	winH := f.Height
+	if showMB {
+		winH = f.Height - 1
 	}
 
-	var selStart, selEnd int
-	var hasSel bool
-	var curLine int
+	win := Window{
+		ID:              1,
+		Buffer:          buf,
+		ScrollTop:       f.ScrollLine,
+		ScrollLeft:      f.ScrollCol,
+		ShowLineNumbers: f.ShowLineNumbers,
+		TruncateLines:   f.TruncateLines,
+		WordWrap:        f.WordWrap,
+		TabWidth:        f.tabWidth(),
+		X:               0,
+		Y:               0,
+		Width:           f.Width,
+		Height:          winH,
+	}
 	if buf != nil {
-		selStart, selEnd, hasSel = buf.Region()
-		curLine = buf.OffsetToLine(buf.Point())
+		win.Point = buf.Point()
 	}
 
-	totalLines := 0
-	if buf != nil {
-		totalLines = buf.LineCount()
+	cfg := renderConfig{
+		theme:         theme,
+		pagerMode:     f.PagerMode,
+		showModeLine:  f.ShowModeLine,
+		maxHLBytes:    f.MaxHighlightLineBytes,
+		highlight:     highlight,
+		searchSpans:   f.SearchSpans,
+		overlayByLine: indexOverlays(f.Overlays),
 	}
 
-	for row := 0; row < vh; row++ {
-		lineIdx := f.ScrollLine + row
-		if buf == nil || lineIdx < 0 || lineIdx >= totalLines {
-			if gutterW > 0 {
-				scr.SetText(0, row, gutterW, "~", theme.Comment, theme.BG, AttrNone)
-			}
-			continue
-		}
+	cx, cy, cvis := renderWindowPane(scr, &win, true, statusLeft, statusRight, &cfg)
 
-		// Render line number gutter.
-		if gutterW > 0 {
-			numStr := strconv.Itoa(lineIdx + 1)
-			numFG := theme.Comment
-			if lineIdx == curLine {
-				numFG = theme.Purple
-			}
-			pad := gutterW - 2 - len(numStr)
-			if pad < 0 {
-				pad = 0
-			}
-			scr.SetText(pad, row, gutterW-1-pad, numStr, numFG, theme.BG, AttrNone)
-		}
-
-		if textW <= 0 {
-			continue
-		}
-		f.renderBufferLine(scr, buf, lineIdx, row, textX, textW, hasSel, selStart, selEnd, highlight)
+	if f.PagerMode {
+		drawPagerBadge(scr, f.Width, f.Height, showMB, theme)
 	}
 
-	// Render status line (mode line) on row Height-2 when Height >= 2.
-	if f.Height >= 2 {
-		statusRow := f.Height - 2
-		if f.Height == 2 {
-			statusRow = 1
-		}
-		scr.FillRect(0, statusRow, f.Width, 1, theme.FG, theme.Chrome, AttrNone)
-		leftW := scr.SetText(1, statusRow, f.Width-2, statusLeft, theme.Purple, theme.Chrome, AttrBold)
-		rightCols := stringDisplayWidth(statusRight)
-		rightX := f.Width - 1 - rightCols
-		if rightX > 1+leftW+1 {
-			scr.SetText(rightX, statusRow, rightCols, statusRight, theme.Cyan, theme.Chrome, AttrNone)
-		}
-	}
-
-	// Render minibuffer / echo area on bottom row when Height >= 3.
-	if f.Height >= 3 {
+	if showMB {
 		mbRow := f.Height - 1
-		scr.FillRect(0, mbRow, f.Width, 1, theme.FG, theme.BG, AttrNone)
-		if mb != nil && mb.Active {
-			promptCols := scr.SetText(0, mbRow, f.Width, mb.Prompt, theme.Pink, theme.BG, AttrBold)
-			avail := f.Width - promptCols
-			if avail > 0 {
-				// Clip minibuffer input horizontally if it exceeds screen width.
-				cursorCol := stringDisplayWidth(mb.Input[:clampOffset(mb.Cursor, len(mb.Input))])
-				scroll := 0
-				if cursorCol >= avail {
-					scroll = cursorCol - avail + 1
-				}
-				renderClippedString(scr, promptCols, mbRow, avail, scroll, mb.Input, theme.FG, theme.BG, AttrNone)
-				scr.SetCursor(promptCols+(cursorCol-scroll), mbRow, true)
-			} else {
-				scr.SetCursor(f.Width-1, mbRow, true)
-			}
+		if renderMinibufferRow(scr, mbRow, f.Width, message, mb, theme, baseBG) {
 			return
 		}
-		if message != "" {
-			scr.SetText(0, mbRow, f.Width, message, theme.Yellow, theme.BG, AttrNone)
-		}
 	}
 
-	// Position terminal cursor at active buffer point.
-	if buf != nil && vh > 0 {
-		curRow := curLine - f.ScrollLine
-		if curRow >= 0 && curRow < vh {
-			visCol := f.VisualColAt(buf, curLine, buf.Point())
-			curX := textX + (visCol - f.ScrollCol)
-			if curX < textX {
-				curX = textX
-			}
-			if curX >= f.Width {
-				curX = f.Width - 1
-			}
-			scr.SetCursor(curX, curRow, true)
-		} else {
-			scr.SetCursor(textX, 0, false)
-		}
+	if cvis {
+		scr.SetCursor(cx, cy, true)
+	} else {
+		scr.SetCursor(win.GutterWidth(f.PagerMode), 0, false)
 	}
 }
 
-func (f *Frame) renderBufferLine(
-	scr *Screen,
-	buf *Buffer,
-	lineIdx, row, textX, textW int,
-	hasSel bool, selStart, selEnd int,
-	highlight HighlightFunc,
-) {
-	lineStart, lineEnd := buf.LineBounds(lineIdx)
-	lineLen := lineEnd - lineStart
-	theme := f.Theme
+const pagerBadgeText = " SCROLL MODE "
 
-	var spans []Span
-	maxHL := f.MaxHighlightLineBytes
-	if maxHL <= 0 {
-		maxHL = DefaultMaxHighlightLineBytes
+func drawPagerBadge(scr *Screen, width, height int, mbActive bool, theme Theme) {
+	if width <= 0 || height <= 0 {
+		return
 	}
-	if highlight != nil && lineLen > 0 && lineLen <= maxHL {
-		spans = highlight(lineIdx, buf.ReadAt(lineStart, lineLen))
+	badgeW := len(pagerBadgeText)
+	if width < badgeW {
+		return
 	}
+	badgeRow := height - 1
+	if mbActive {
+		if height < 2 {
+			return
+		}
+		badgeRow = height - 2
+	}
+	badgeX := width - badgeW
+	// Distinct Dracula purple/pink badge for Kitty pager scroll mode.
+	scr.SetText(badgeX, badgeRow, badgeW, pagerBadgeText, theme.Chrome, theme.Purple, AttrBold)
+}
 
-	tw := f.tabWidth()
-	visCol := 0
-	maxVisCol := f.ScrollCol + textW
-	byteOff := 0 // relative byte offset within the line
+// renderMinibufferRow draws the bottom minibuffer/echo row. Returns true when the
+// minibuffer is active and has positioned the terminal cursor.
+func renderMinibufferRow(scr *Screen, row, width int, message string, mb *MinibufferState, theme Theme, baseBG Color) bool {
+	if row < 0 || width <= 0 {
+		return false
+	}
+	scr.FillRect(0, row, width, 1, theme.FG, baseBG, AttrNone)
+	if mb != nil && mb.Active {
+		promptCols := scr.SetText(0, row, width, mb.Prompt, theme.Pink, baseBG, AttrBold)
+		avail := width - promptCols
+		if avail <= 0 {
+			scr.SetCursor(width-1, row, true)
+			return true
+		}
+		curByte := clampOffset(mb.Cursor, len(mb.Input))
+		cursorCol := stringDisplayWidth(mb.Input[:curByte])
+		inputCols := stringDisplayWidth(mb.Input)
+		scroll := 0
+		if cursorCol >= avail {
+			scroll = cursorCol - avail + 1
+		}
+		renderClippedString(scr, promptCols, row, avail, scroll, mb.Input, theme.FG, baseBG, AttrNone)
+
+		// Render rich ido suffix or candidates immediately after Input, leaving cursor at end of Input.
+		afterX := promptCols + (inputCols - scroll)
+		if afterX < width {
+			rem := width - afterX
+			if mb.Suffix != "" {
+				renderStyledSuffix(scr, afterX, row, rem, mb.Suffix, mb.SuffixSpans, theme, baseBG)
+			} else if len(mb.Candidates) > 0 {
+				renderIdoCandidates(scr, afterX, row, rem, mb.Candidates, mb.ActiveCandidate, mb.ExactMatch, theme, baseBG)
+			}
+		}
+
+		curX := promptCols + (cursorCol - scroll)
+		if curX < promptCols {
+			curX = promptCols
+		}
+		if curX >= width {
+			curX = width - 1
+		}
+		scr.SetCursor(curX, row, true)
+		return true
+	}
+	if message != "" {
+		scr.SetText(0, row, width, message, theme.Yellow, baseBG, AttrNone)
+	}
+	return false
+}
+
+func renderStyledSuffix(scr *Screen, x, row, maxW int, suffix string, spans []Span, theme Theme, baseBG Color) {
+	if maxW <= 0 || suffix == "" {
+		return
+	}
+	col := 0
 	spanIdx := 0
-
-	resolveStyle := func(relByte int) (Color, Color, Attr) {
-		fg, bg, attr := theme.FG, theme.BG, AttrNone
-		for spanIdx < len(spans) && spans[spanIdx].End <= relByte {
+	for byteOff, r := range suffix {
+		if col >= maxW {
+			break
+		}
+		rw := RuneWidth(r)
+		if rw == 0 {
+			continue
+		}
+		if col+rw > maxW {
+			break
+		}
+		fg, bg, attr := theme.Comment, baseBG, AttrNone
+		for spanIdx < len(spans) && spans[spanIdx].End <= byteOff {
 			spanIdx++
 		}
-		if spanIdx < len(spans) && spans[spanIdx].Start <= relByte && relByte < spans[spanIdx].End {
+		if spanIdx < len(spans) && spans[spanIdx].Start <= byteOff && byteOff < spans[spanIdx].End {
 			sp := spans[spanIdx]
 			if sp.FG.Set {
 				fg = sp.FG
 			}
-			if sp.BG.Set {
+			if sp.BG.Set && !sp.BG.Transparent {
 				bg = sp.BG
 			}
 			attr = sp.Attr
 		}
-		if hasSel {
-			absOff := lineStart + relByte
-			if absOff >= selStart && absOff < selEnd {
-				bg = theme.Selection
-			}
-		}
-		return fg, bg, attr
+		scr.SetCell(x+col, row, Cell{Rune: r, FG: fg, BG: bg, Attr: attr})
+		col += rw
 	}
+}
 
-	emitGlyph := func(r rune, relByte int) bool {
-		fg, bg, attr := resolveStyle(relByte)
-		if r == '\t' {
-			spaces := tw - (visCol % tw)
-			for i := 0; i < spaces; i++ {
-				if visCol >= maxVisCol {
-					return false
-				}
-				if visCol >= f.ScrollCol {
-					scr.SetCell(textX+(visCol-f.ScrollCol), row, Cell{Rune: ' ', FG: fg, BG: bg, Attr: attr})
-				}
-				visCol++
-			}
-			return visCol < maxVisCol
-		}
-		if r < 0x20 || r == 0x7f {
-			glyphs := [2]rune{'^', rune('@' + (r & 0x1f))}
-			if r == 0x7f {
-				glyphs[1] = '?'
-			}
-			for _, g := range glyphs {
-				if visCol >= maxVisCol {
-					return false
-				}
-				if visCol >= f.ScrollCol {
-					scr.SetCell(textX+(visCol-f.ScrollCol), row, Cell{Rune: g, FG: theme.Comment, BG: bg, Attr: attr})
-				}
-				visCol++
-			}
-			return visCol < maxVisCol
-		}
-
-		rw := RuneWidth(r)
-		if rw == 0 {
-			return true
-		}
-		if visCol+rw <= f.ScrollCol {
-			visCol += rw
-			return true
-		}
-		if visCol >= maxVisCol {
+func renderIdoCandidates(scr *Screen, x, row, maxW int, candidates []string, activeIdx int, exact bool, theme Theme, baseBG Color) {
+	if maxW <= 0 || len(candidates) == 0 {
+		return
+	}
+	if activeIdx < 0 || activeIdx >= len(candidates) {
+		activeIdx = 0
+	}
+	col := 0
+	writePart := func(text string, fg Color, attr Attr) bool {
+		if col >= maxW {
 			return false
 		}
-		if rw == 2 {
-			if visCol < f.ScrollCol {
-				// Right half of a wide rune crosses left viewport edge: pad with space.
-				scr.SetCell(textX, row, Cell{Rune: ' ', FG: fg, BG: bg, Attr: attr})
-				visCol += 2
-				return visCol < maxVisCol
-			}
-			if visCol+2 > maxVisCol {
-				// Wide rune doesn't fit in final viewport column: pad with space.
-				scr.SetCell(textX+(visCol-f.ScrollCol), row, Cell{Rune: ' ', FG: fg, BG: bg, Attr: attr})
-				visCol = maxVisCol
-				return false
-			}
-		}
-		scr.SetCell(textX+(visCol-f.ScrollCol), row, Cell{Rune: r, FG: fg, BG: bg, Attr: attr})
-		visCol += rw
-		return visCol < maxVisCol
+		n := scr.SetText(x+col, row, maxW-col, text, fg, baseBG, attr)
+		col += n
+		return col < maxW
 	}
 
-	var tail [utf8.UTFMax]byte
-	tailLen := 0
-	tailStartByte := 0
-
-	buf.ForEachChunk(lineStart, lineEnd, func(chunk []byte) bool {
-		if tailLen > 0 {
-			for len(chunk) > 0 && tailLen < utf8.UTFMax {
-				tail[tailLen] = chunk[0]
-				tailLen++
-				byteOff++
-				chunk = chunk[1:]
-				if utf8.FullRune(tail[:tailLen]) {
-					r, sz := utf8.DecodeRune(tail[:tailLen])
-					if !emitGlyph(r, tailStartByte) {
-						return false
-					}
-					rem := tailLen - sz
-					tailStartByte += sz
-					if rem > 0 {
-						copy(tail[:], tail[sz:tailLen])
-					}
-					tailLen = rem
-					if tailLen == 0 {
-						break
-					}
-				}
+	if !writePart(" ", theme.Comment, AttrNone) {
+		return
+	}
+	if exact {
+		if !writePart("[exact] ", theme.Green, AttrBold) {
+			return
+		}
+	}
+	if !writePart("{", theme.Comment, AttrNone) {
+		return
+	}
+	n := len(candidates)
+	for i := 0; i < n; i++ {
+		cand := candidates[(activeIdx+i)%n]
+		if i > 0 {
+			if !writePart(" | ", theme.Comment, AttrNone) {
+				return
 			}
 		}
-		for len(chunk) > 0 {
-			if chunk[0] < utf8.RuneSelf {
-				r := rune(chunk[0])
-				if !emitGlyph(r, byteOff) {
-					return false
-				}
-				byteOff++
-				chunk = chunk[1:]
-				continue
-			}
-			if !utf8.FullRune(chunk) {
-				tailStartByte = byteOff
-				tailLen = copy(tail[:], chunk)
-				byteOff += tailLen
-				break
-			}
-			r, sz := utf8.DecodeRune(chunk)
-			if !emitGlyph(r, byteOff) {
-				return false
-			}
-			byteOff += sz
-			chunk = chunk[sz:]
+		fg := theme.FG
+		attr := AttrNone
+		if i == 0 {
+			fg = theme.Cyan
+			attr = AttrBold
 		}
-		return visCol < maxVisCol
-	})
+		if !writePart(cand, fg, attr) {
+			return
+		}
+	}
+	writePart("}", theme.Comment, AttrNone)
 }
 
 func stringDisplayWidth(s string) int {
@@ -531,9 +423,9 @@ func renderClippedString(scr *Screen, x, y, maxW, scroll int, s string, fg, bg C
 	}
 }
 
-// Session is the high-level editor controller holding active buffers, viewport Frame,
-// double-buffered Screen, minibuffer state, status/echo text, and pluggable hooks
-// (OnKey and HighlightLine) for Step 3's Scheme layer.
+// Session is the high-level editor controller holding active buffers, multi-window
+// split tree, viewport Frame, double-buffered Screen, minibuffer state, status/echo text,
+// display modes, overlays, and pluggable hooks for the Scheme/Emacs layer.
 type Session struct {
 	buffers    []*Buffer
 	activeIdx  int
@@ -546,10 +438,48 @@ type Session struct {
 	modeName   string
 	running    bool
 	killRing   string
+	prefixKey  string
 
-	// OnKey is invoked for every decoded key string (e.g. "C-x", "M-x", "a").
+	// Multi-window binary split tree.
+	winRoot       *windowNode
+	activeWinNode *windowNode
+	nextWinID     int
+	dividers      []verticalDivider
+
+	// Display options (also configurable via Set* methods).
+	PagerMode       bool
+	ShowModeLine    bool
+	ShowLineNumbers bool
+	TruncateLines   bool
+	WordWrap        bool
+	TabWidth        int
+	MouseMode       int
+
+	syncedShowLineNumbers bool
+	syncedTruncateLines   bool
+	syncedWordWrap        bool
+	syncedTabWidth        int
+
+	// Overlays & search highlights.
+	searchSpans map[int][]Span
+	overlays    []OverlayCell
+
+	// Mouse drag tracking for built-in mouse selection.
+	mouseDragging   bool
+	mouseDragAnchor int
+	mouseDragWin    *Window
+
+	// OnKey is invoked for every decoded non-mouse key string (e.g. "C-x", "M-x", "a").
 	// Returning true indicates the hook consumed the key and suppresses default handling.
 	OnKey func(key string) bool
+
+	// OnMouse is invoked for every decoded SGR MouseEvent.
+	// Returning true indicates the hook consumed the mouse event and suppresses default handling.
+	OnMouse func(MouseEvent) bool
+
+	// OnClipboard is invoked when built-in kill/mouse-selection copies text, allowing
+	// callers (e.g. Wave 2) to wire OSC 52 clipboard synchronization automatically.
+	OnClipboard func(text string)
 
 	// HighlightLine returns syntax/diagnostic spans for a visible line.
 	HighlightLine HighlightFunc
@@ -566,14 +496,112 @@ func NewSession(width, height int, initial *Buffer) *Session {
 	if initial == nil {
 		initial = NewBuffer("*scratch*", "")
 	}
-	return &Session{
-		buffers:  []*Buffer{initial},
-		frame:    NewFrame(width, height),
-		screen:   NewScreen(width, height),
-		decoder:  NewKeyDecoder(),
-		modeName: "Text",
-		running:  true,
+	s := &Session{
+		buffers:               []*Buffer{initial},
+		frame:                 NewFrame(width, height),
+		screen:                NewScreen(width, height),
+		decoder:               NewKeyDecoder(),
+		modeName:              "Text",
+		running:               true,
+		ShowModeLine:          true,
+		ShowLineNumbers:       true,
+		TruncateLines:         true,
+		WordWrap:              false,
+		TabWidth:              4,
+		syncedShowLineNumbers: true,
+		syncedTruncateLines:   true,
+		syncedWordWrap:        false,
+		syncedTabWidth:        4,
 	}
+	s.initWindowTree(initial)
+	return s
+}
+
+// SetPagerMode enables or disables Kitty pager mode (transparent bg, hidden mode-line/linum, SCROLL MODE badge).
+func (s *Session) SetPagerMode(v bool) {
+	s.PagerMode = v
+	s.frame.PagerMode = v
+	s.layoutWindows()
+	s.screen.Invalidate()
+}
+
+// SetShowModeLine toggles per-window mode-line display (C-c m).
+func (s *Session) SetShowModeLine(v bool) {
+	s.ShowModeLine = v
+	s.frame.ShowModeLine = v
+	s.layoutWindows()
+}
+
+// SetShowLineNumbers toggles line-number gutter display on the session and active window (C-c l).
+func (s *Session) SetShowLineNumbers(v bool) {
+	s.ShowLineNumbers = v
+	s.syncedShowLineNumbers = v
+	s.frame.ShowLineNumbers = v
+	if w := s.ActiveWindow(); w != nil {
+		w.ShowLineNumbers = v
+	}
+}
+
+// SetTruncateLines toggles line truncation vs soft-wrapping on the session and active window (C-c t).
+func (s *Session) SetTruncateLines(v bool) {
+	s.TruncateLines = v
+	s.syncedTruncateLines = v
+	s.frame.TruncateLines = v
+	if w := s.ActiveWindow(); w != nil {
+		w.TruncateLines = v
+		if !v {
+			w.ScrollLeft = 0
+		}
+	}
+}
+
+// SetWordWrap toggles word-boundary soft wrapping (used when TruncateLines is false).
+func (s *Session) SetWordWrap(v bool) {
+	s.WordWrap = v
+	s.syncedWordWrap = v
+	s.frame.WordWrap = v
+	if w := s.ActiveWindow(); w != nil {
+		w.WordWrap = v
+	}
+}
+
+// SetTabWidth configures tab-stop width on the session, Frame, and active window.
+func (s *Session) SetTabWidth(width int) {
+	if width <= 0 {
+		width = 4
+	}
+	s.TabWidth = width
+	s.syncedTabWidth = width
+	s.frame.TabWidth = width
+	if w := s.ActiveWindow(); w != nil {
+		w.TabWidth = width
+	}
+}
+
+// SetMouseMode configures SGR mouse tracking mode used by Session.Run (0=off, 1=button-drag, 2=all-motion).
+func (s *Session) SetMouseMode(mode int) {
+	if mode < MouseModeOff {
+		mode = MouseModeOff
+	}
+	s.MouseMode = mode
+}
+
+// SearchSpans returns the currently active per-line search highlight spans.
+func (s *Session) SearchSpans() map[int][]Span { return s.searchSpans }
+
+// SetSearchSpans sets per-line search match highlight spans rendered on top of syntax/ANSI/region.
+func (s *Session) SetSearchSpans(spans map[int][]Span) {
+	s.searchSpans = spans
+	s.frame.SearchSpans = spans
+}
+
+// Overlays returns the currently active overlay cells (e.g. Flash jump labels).
+func (s *Session) Overlays() []OverlayCell { return s.overlays }
+
+// SetOverlays sets overlay cells rendered on top of all other highlights.
+func (s *Session) SetOverlays(cells []OverlayCell) {
+	s.overlays = cells
+	s.frame.Overlays = cells
 }
 
 // Frame returns the session's viewport Frame.
@@ -587,22 +615,36 @@ func (s *Session) Buffers() []*Buffer { return s.buffers }
 
 // ActiveBuffer returns the currently active Buffer (or nil if none).
 func (s *Session) ActiveBuffer() *Buffer {
+	if w := s.ActiveWindow(); w != nil && w.Buffer != nil {
+		return w.Buffer
+	}
 	if s.activeIdx < 0 || s.activeIdx >= len(s.buffers) {
 		return nil
 	}
 	return s.buffers[s.activeIdx]
 }
 
-// AddBuffer registers buf and makes it the active buffer.
+// AddBuffer registers buf and makes it the active buffer in the active window.
 func (s *Session) AddBuffer(buf *Buffer) {
 	if buf == nil {
 		return
 	}
+	s.syncActiveToWindow()
 	s.buffers = append(s.buffers, buf)
 	s.activeIdx = len(s.buffers) - 1
-	s.frame.ScrollLine = 0
-	s.frame.ScrollCol = 0
-	s.frame.EnsureCursorVisible(buf)
+	if w := s.ActiveWindow(); w != nil {
+		w.Buffer = buf
+		w.Point = buf.Point()
+		w.ScrollTop = 0
+		w.ScrollLeft = 0
+		w.EnsureCursorVisible(s.ShowModeLine, s.PagerMode)
+		s.frame.ScrollLine = w.ScrollTop
+		s.frame.ScrollCol = w.ScrollLeft
+	} else {
+		s.frame.ScrollLine = 0
+		s.frame.ScrollCol = 0
+		s.frame.EnsureCursorVisible(buf)
+	}
 }
 
 // FindBuffer returns the first buffer matching name, or nil.
@@ -615,29 +657,38 @@ func (s *Session) FindBuffer(name string) *Buffer {
 	return nil
 }
 
-// SwitchBuffer activates the first buffer with the given name.
+// SwitchBuffer activates the first buffer with the given name in the active window.
 func (s *Session) SwitchBuffer(name string) bool {
 	for i, b := range s.buffers {
 		if b.Name() == name {
-			s.activeIdx = i
-			s.frame.EnsureCursorVisible(b)
-			return true
+			return s.SwitchBufferByIndex(i)
 		}
 	}
 	return false
 }
 
-// SwitchBufferByIndex activates the buffer at index idx.
+// SwitchBufferByIndex activates the buffer at index idx in the active window.
 func (s *Session) SwitchBufferByIndex(idx int) bool {
 	if idx < 0 || idx >= len(s.buffers) {
 		return false
 	}
+	s.syncActiveToWindow()
 	s.activeIdx = idx
-	s.frame.EnsureCursorVisible(s.buffers[idx])
+	buf := s.buffers[idx]
+	if w := s.ActiveWindow(); w != nil {
+		w.Buffer = buf
+		w.Point = buf.Point()
+		w.EnsureCursorVisible(s.ShowModeLine, s.PagerMode)
+		s.frame.ScrollLine = w.ScrollTop
+		s.frame.ScrollCol = w.ScrollLeft
+	} else {
+		s.frame.EnsureCursorVisible(buf)
+	}
 	return true
 }
 
-// KillBuffer removes the named buffer. Always keeps at least one *scratch* buffer.
+// KillBuffer removes the named buffer. Always keeps at least one *scratch* buffer,
+// and updates any windows that were viewing the killed buffer.
 func (s *Session) KillBuffer(name string) bool {
 	idx := -1
 	for i, b := range s.buffers {
@@ -649,15 +700,24 @@ func (s *Session) KillBuffer(name string) bool {
 	if idx < 0 {
 		return false
 	}
+	killed := s.buffers[idx]
 	s.buffers = append(s.buffers[:idx], s.buffers[idx+1:]...)
 	if len(s.buffers) == 0 {
 		s.buffers = []*Buffer{NewBuffer("*scratch*", "")}
 		s.activeIdx = 0
-		return true
-	}
-	if s.activeIdx >= len(s.buffers) {
+	} else if s.activeIdx >= len(s.buffers) {
 		s.activeIdx = len(s.buffers) - 1
 	}
+	replacement := s.buffers[s.activeIdx]
+	for _, w := range s.Windows() {
+		if w.Buffer == killed {
+			w.Buffer = replacement
+			w.Point = replacement.Point()
+			w.ScrollTop = 0
+			w.ScrollLeft = 0
+		}
+	}
+	s.syncWindowToActive()
 	return true
 }
 
@@ -665,8 +725,7 @@ func (s *Session) KillBuffer(name string) bool {
 func (s *Session) OpenFile(path string) (*Buffer, error) {
 	for i, b := range s.buffers {
 		if b.Path() == path && path != "" {
-			s.activeIdx = i
-			s.frame.EnsureCursorVisible(b)
+			s.SwitchBufferByIndex(i)
 			return b, nil
 		}
 	}
@@ -738,7 +797,7 @@ func (s *Session) Quit() { s.running = false }
 // KillRing returns the last killed text (e.g. from KillLine).
 func (s *Session) KillRing() string { return s.killRing }
 
-// Resize updates both Frame and Screen dimensions.
+// Resize updates Frame, Screen, and window split-tree layout dimensions.
 func (s *Session) Resize(width, height int) {
 	if width <= 0 || height <= 0 {
 		return
@@ -746,35 +805,106 @@ func (s *Session) Resize(width, height int) {
 	s.frame.Width = width
 	s.frame.Height = height
 	s.screen.Resize(width, height)
-	s.frame.EnsureCursorVisible(s.ActiveBuffer())
+	s.layoutWindows()
+	s.syncActiveToWindow()
+	for _, w := range s.Windows() {
+		w.EnsureCursorVisible(s.ShowModeLine, s.PagerMode)
+	}
+	if w := s.ActiveWindow(); w != nil {
+		s.frame.ScrollLine = w.ScrollTop
+		s.frame.ScrollCol = w.ScrollLeft
+	}
 }
 
-// FormatStatusLine builds the left and right segments of the mode line.
+// FormatStatusLine builds the left and right segments of the active window's mode line.
 func (s *Session) FormatStatusLine() (left, right string) {
-	if s.statusText != "" {
-		return s.statusText, ""
-	}
-	buf := s.ActiveBuffer()
-	if buf == nil {
-		return " [no buffer]", ""
-	}
-	dirty := "-"
-	if buf.Dirty() {
-		dirty = "*"
-	}
-	line, col := buf.OffsetToLineCol(buf.Point())
-	totalLines := buf.LineCount()
-	left = fmt.Sprintf(" %s %s  (%s)", dirty, buf.Name(), s.modeName)
-	right = fmt.Sprintf("L%d:%d  %dL ", line+1, col+1, totalLines)
-	return left, right
+	return s.FormatWindowStatusLine(s.ActiveWindow())
 }
 
-// Render updates the back buffer of Screen without writing ANSI output.
+// Render updates the back buffer of Screen across all split windows without writing ANSI output.
 func (s *Session) Render() {
-	buf := s.ActiveBuffer()
-	s.frame.EnsureCursorVisible(buf)
-	left, right := s.FormatStatusLine()
-	s.frame.Render(s.screen, buf, left, right, s.message, &s.minibuffer, s.HighlightLine)
+	w, h := s.frame.Width, s.frame.Height
+	if w <= 0 || h <= 0 {
+		return
+	}
+	sw, sh := s.screen.Size()
+	if sw != w || sh != h {
+		s.screen.Resize(w, h)
+	}
+
+	s.syncDisplayFlags()
+	s.syncActiveToWindow()
+	s.layoutWindows()
+
+	theme := s.frame.Theme
+	baseBG := theme.BG
+	if s.PagerMode {
+		baseBG = TransparentColor
+	}
+	s.screen.Clear(theme.FG, baseBG)
+
+	cfg := renderConfig{
+		theme:         theme,
+		pagerMode:     s.PagerMode,
+		showModeLine:  s.ShowModeLine,
+		maxHLBytes:    s.frame.MaxHighlightLineBytes,
+		highlight:     s.HighlightLine,
+		searchSpans:   s.searchSpans,
+		overlayByLine: indexOverlays(s.overlays),
+	}
+
+	activeWin := s.ActiveWindow()
+	var cursorX, cursorY int
+	var cursorVis bool
+
+	for _, win := range s.Windows() {
+		isActive := (win == activeWin)
+		if isActive {
+			win.EnsureCursorVisible(s.ShowModeLine, s.PagerMode)
+			s.frame.ScrollLine = win.ScrollTop
+			s.frame.ScrollCol = win.ScrollLeft
+		} else if win.Buffer != nil {
+			win.Point = clampOffset(win.Point, win.Buffer.Len())
+			if win.ScrollTop >= win.Buffer.LineCount() {
+				win.ScrollTop = max(0, win.Buffer.LineCount()-1)
+			}
+		}
+		left, right := s.FormatWindowStatusLine(win)
+		cx, cy, cvis := renderWindowPane(s.screen, win, isActive, left, right, &cfg)
+		if isActive {
+			cursorX, cursorY, cursorVis = cx, cy, cvis
+		}
+	}
+
+	// Draw vertical '│' dividers between side-by-side windows.
+	for _, div := range s.dividers {
+		for row := div.Y; row < div.Y+div.Height; row++ {
+			s.screen.SetCell(div.X, row, Cell{
+				Rune: '│',
+				FG:   theme.Comment,
+				BG:   baseBG,
+			})
+		}
+	}
+
+	// Draw PagerMode bottom-right SCROLL MODE badge.
+	showMB := (!s.PagerMode && h >= 3) || (s.PagerMode && (s.minibuffer.Active || s.message != "") && h >= 2)
+	if s.PagerMode {
+		drawPagerBadge(s.screen, w, h, showMB, theme)
+	}
+
+	// Draw minibuffer / echo row when visible.
+	if showMB {
+		if renderMinibufferRow(s.screen, h-1, w, s.message, &s.minibuffer, theme, baseBG) {
+			return
+		}
+	}
+
+	if cursorVis {
+		s.screen.SetCursor(cursorX, cursorY, true)
+	} else if activeWin != nil {
+		s.screen.SetCursor(activeWin.X+activeWin.GutterWidth(s.PagerMode), activeWin.Y, false)
+	}
 }
 
 // RenderTo renders the current session frame and flushes minimal ANSI diffs to w.
@@ -802,19 +932,154 @@ func (s *Session) FlushKeys() int {
 	return len(events)
 }
 
-// HandleKey dispatches one KeyEvent through OnKey first, falling back to built-in
-// minibuffer or Emacs-style buffer editing commands.
+func (s *Session) notifyClipboard(text string) {
+	if text == "" {
+		return
+	}
+	s.killRing = text
+	if s.OnClipboard != nil {
+		s.OnClipboard(text)
+	}
+}
+
+// HandleKey dispatches one KeyEvent through OnMouse/OnKey first, falling back to built-in
+// mouse, minibuffer, or Emacs-style buffer/window commands.
 func (s *Session) HandleKey(ev KeyEvent) bool {
+	if ev.Mouse != nil {
+		if s.OnMouse != nil && s.OnMouse(*ev.Mouse) {
+			s.syncActiveToWindow()
+			if w := s.ActiveWindow(); w != nil {
+				w.EnsureCursorVisible(s.ShowModeLine, s.PagerMode)
+				s.frame.ScrollLine = w.ScrollTop
+				s.frame.ScrollCol = w.ScrollLeft
+			}
+			return true
+		}
+		return s.handleMouse(*ev.Mouse)
+	}
 	if s.OnKey != nil && s.OnKey(ev.Key) {
-		s.frame.EnsureCursorVisible(s.ActiveBuffer())
+		s.syncActiveToWindow()
+		if w := s.ActiveWindow(); w != nil {
+			w.EnsureCursorVisible(s.ShowModeLine, s.PagerMode)
+			s.frame.ScrollLine = w.ScrollTop
+			s.frame.ScrollCol = w.ScrollLeft
+		}
 		return true
 	}
 	if s.minibuffer.Active {
 		return s.handleMinibufferKey(ev)
 	}
 	handled := s.handleBufferKey(ev)
-	s.frame.EnsureCursorVisible(s.ActiveBuffer())
+	s.syncActiveToWindow()
+	if w := s.ActiveWindow(); w != nil {
+		w.EnsureCursorVisible(s.ShowModeLine, s.PagerMode)
+		s.frame.ScrollLine = w.ScrollTop
+		s.frame.ScrollCol = w.ScrollLeft
+	}
 	return handled
+}
+
+func (s *Session) handleMouse(me MouseEvent) bool {
+	w := s.WindowAt(me.Col, me.Row)
+	if w == nil && me.Drag && s.mouseDragWin != nil {
+		w = s.mouseDragWin
+	}
+	if w == nil || w.Buffer == nil {
+		if me.Release {
+			s.mouseDragging = false
+			s.mouseDragWin = nil
+		}
+		return false
+	}
+
+	if me.WheelUp || me.WheelDown {
+		const scrollLines = 3
+		delta := scrollLines
+		if me.WheelUp {
+			delta = -scrollLines
+		}
+		buf := w.Buffer
+		maxLine := max(0, buf.LineCount()-1)
+		newTop := w.ScrollTop + delta
+		if newTop < 0 {
+			newTop = 0
+		}
+		if newTop > maxLine {
+			newTop = maxLine
+		}
+		w.ScrollTop = newTop
+
+		// Keep cursor inside the scrolled viewport so EnsureCursorVisible doesn't snap back.
+		vh := w.ViewportHeight(s.ShowModeLine && !s.PagerMode)
+		if vh < 1 {
+			vh = 1
+		}
+		pt := w.Point
+		if w == s.ActiveWindow() {
+			pt = buf.Point()
+		}
+		curLine, curCol := buf.OffsetToLineCol(pt)
+		if curLine < w.ScrollTop {
+			curLine = w.ScrollTop
+		} else if curLine >= w.ScrollTop+vh {
+			curLine = min(maxLine, w.ScrollTop+vh-1)
+		}
+		newPt := buf.LineColToOffset(curLine, curCol)
+		w.Point = newPt
+		if w == s.ActiveWindow() {
+			buf.SetPoint(newPt)
+			s.frame.ScrollLine = w.ScrollTop
+		}
+		return true
+	}
+
+	if me.Press && me.Button == 0 {
+		s.SetActiveWindow(w)
+		if off, ok := w.PosToOffset(me.Col, me.Row, s.ShowModeLine, s.PagerMode); ok {
+			w.Buffer.ClearMark()
+			w.Buffer.SetPoint(off)
+			w.Point = off
+			s.mouseDragging = true
+			s.mouseDragAnchor = off
+			s.mouseDragWin = w
+		}
+		return true
+	}
+
+	if me.Drag && me.Button == 0 {
+		if s.mouseDragWin != nil {
+			w = s.mouseDragWin
+		}
+		s.SetActiveWindow(w)
+		if off, ok := w.PosToOffset(me.Col, me.Row, s.ShowModeLine, s.PagerMode); ok {
+			if !w.Buffer.MarkActive() {
+				anchor := s.mouseDragAnchor
+				if !s.mouseDragging {
+					anchor = w.Buffer.Point()
+					s.mouseDragAnchor = anchor
+					s.mouseDragging = true
+					s.mouseDragWin = w
+				}
+				w.Buffer.SetMark(anchor)
+			}
+			w.Buffer.SetPoint(off)
+			w.Point = off
+		}
+		return true
+	}
+
+	if me.Release {
+		if s.mouseDragging && s.mouseDragWin != nil && s.mouseDragWin.Buffer != nil {
+			if text := s.mouseDragWin.Buffer.RegionText(); text != "" {
+				s.notifyClipboard(text)
+			}
+		}
+		s.mouseDragging = false
+		s.mouseDragWin = nil
+		return true
+	}
+
+	return false
 }
 
 func (s *Session) handleMinibufferKey(ev KeyEvent) bool {
@@ -878,16 +1143,78 @@ func (s *Session) handleMinibufferKey(ev KeyEvent) bool {
 }
 
 func (s *Session) handleBufferKey(ev KeyEvent) bool {
+	if s.prefixKey != "" {
+		prefix := s.prefixKey
+		s.prefixKey = ""
+		if ev.Key == "C-g" {
+			s.SetMessage("Quit")
+			return true
+		}
+		switch prefix {
+		case "C-x":
+			switch ev.Key {
+			case "0":
+				if !s.DeleteWindow() {
+					s.SetMessage("Attempt to delete sole ordinary window")
+				}
+				return true
+			case "1":
+				s.DeleteOtherWindows()
+				return true
+			case "2":
+				s.SplitWindowBelow()
+				return true
+			case "3":
+				s.SplitWindowRight()
+				return true
+			case "o", "n":
+				s.OtherWindow(1)
+				return true
+			case "p":
+				s.OtherWindow(-1)
+				return true
+			case "/":
+				s.SwapWindows()
+				return true
+			}
+		case "C-c":
+			switch ev.Key {
+			case "m":
+				s.SetShowModeLine(!s.ShowModeLine)
+				return true
+			case "l":
+				s.SetShowLineNumbers(!s.ShowLineNumbers)
+				return true
+			case "t":
+				s.SetTruncateLines(!s.TruncateLines)
+				return true
+			}
+		}
+		return false
+	}
+
 	buf := s.ActiveBuffer()
 	if buf == nil {
 		return false
 	}
 	switch ev.Key {
+	case "C-x":
+		s.prefixKey = "C-x"
+		return true
+	case "C-c":
+		s.prefixKey = "C-c"
+		return true
 	case "C-f", "RIGHT":
 		buf.MoveChar(1)
 		return true
 	case "C-b", "LEFT":
 		buf.MoveChar(-1)
+		return true
+	case "M-f", "C-RIGHT", "M-RIGHT":
+		buf.ForwardWord()
+		return true
+	case "M-b", "C-LEFT", "M-LEFT":
+		buf.BackwardWord()
 		return true
 	case "C-n", "DOWN":
 		buf.MoveLine(1)
@@ -901,23 +1228,36 @@ func (s *Session) handleBufferKey(ev KeyEvent) bool {
 	case "C-e", "END":
 		buf.LineEnd()
 		return true
+	case "M-m":
+		buf.BackToIndentation()
+		return true
+	case "M-<", "C-HOME":
+		buf.BufferStart()
+		return true
+	case "M->", "C-END":
+		buf.BufferEnd()
+		return true
 	case "PGDN", "C-v":
-		vh := s.frame.ViewportHeight()
-		if vh < 1 {
-			vh = 1
-		}
+		vh := s.activeViewportHeight()
 		buf.MoveLine(vh)
 		return true
 	case "PGUP", "M-v":
-		vh := s.frame.ViewportHeight()
-		if vh < 1 {
-			vh = 1
-		}
+		vh := s.activeViewportHeight()
 		buf.MoveLine(-vh)
 		return true
 	case "C-k":
 		if killed := buf.KillLine(); killed != "" {
-			s.killRing = killed
+			s.notifyClipboard(killed)
+		}
+		return true
+	case "M-d":
+		if killed := buf.KillWord(); killed != "" {
+			s.notifyClipboard(killed)
+		}
+		return true
+	case "M-DEL":
+		if killed := buf.BackwardKillWord(); killed != "" {
+			s.notifyClipboard(killed)
 		}
 		return true
 	case "C-y":
@@ -952,11 +1292,24 @@ func (s *Session) handleBufferKey(ev KeyEvent) bool {
 		return true
 	default:
 		if ev.Rune != 0 {
-			buf.Insert(buf.Point(), string(ev.Rune))
+			buf.InsertChar(ev.Rune)
 			return true
 		}
 	}
 	return false
+}
+
+func (s *Session) activeViewportHeight() int {
+	if w := s.ActiveWindow(); w != nil {
+		if vh := w.ViewportHeight(s.ShowModeLine && !s.PagerMode); vh > 0 {
+			return vh
+		}
+	}
+	vh := s.frame.ViewportHeight()
+	if vh < 1 {
+		return 1
+	}
+	return vh
 }
 
 // Run starts the interactive TUI event loop on tty until Quit() is called or EOF occurs.
@@ -973,6 +1326,13 @@ func (s *Session) Run(tty *TTY) error {
 		return err
 	}
 	defer tty.ExitAltScreen()
+
+	if s.MouseMode > MouseModeOff {
+		if err := tty.EnableMouse(s.MouseMode); err != nil {
+			return err
+		}
+		defer tty.DisableMouse()
+	}
 
 	if w, h, err := tty.Size(); err == nil && w > 0 && h > 0 {
 		s.Resize(w, h)
