@@ -44,6 +44,14 @@ func loadLibrary(builtins *Environment) (*Environment, error) {
 	return NewEnvironment(env), nil
 }
 
+func editorLibrarySource() (string, error) {
+	data, err := library.ReadFile("stdlib/editor.scm")
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
 func loadSources(env *Environment, paths ...string) error {
 	for _, path := range paths {
 		data, err := library.ReadFile(path)

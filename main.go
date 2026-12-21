@@ -5,6 +5,8 @@ package main
 import (
 	"fmt"
 	"os"
+
+	"calculator/editor"
 )
 
 func main() {
@@ -25,7 +27,7 @@ flags:
 			bootstrap = true
 		case "--vm":
 			useVM = true
-		case "--typed", "--check":
+		case "--typed", "--check", "--edit":
 			i++
 			continue
 		default:
@@ -43,6 +45,17 @@ flags:
 		}
 	}
 	environment.parent.compiler.opt = opt
+	if len(os.Args) > 1 && os.Args[1] == "--edit" {
+		path := ""
+		if len(os.Args) > 2 {
+			path = os.Args[2]
+		}
+		if err := runEditorCLI(path, opt, bootstrap); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && (os.Args[1] == "--check" || os.Args[1] == "--typed") {
 		if err := typedCLI(os.Args[1:], environment, os.Stdin, os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -71,6 +84,38 @@ flags:
 	}
 }
 
+func runEditorCLI(path string, opt, bootstrap bool) error {
+	var initial *editor.Buffer
+	if path == "" {
+		initial = editor.NewBuffer("*scratch*", DefaultScratchContent)
+	}
+	tty := editor.NewTTY(os.Stdin, os.Stdout)
+	w, h, err := tty.Size()
+	if err != nil || w <= 0 || h <= 0 {
+		w, h = 80, 24
+	}
+	var app *EditorApp
+	if bootstrap {
+		app, err = NewEditorAppWithEnv(environment, w, h, initial)
+	} else {
+		app, err = NewEditorApp(w, h, initial)
+		if err == nil && opt {
+			if std := findCompilerEnv(app.Env()); std != nil && std.compiler != nil {
+				std.compiler.opt = true
+			}
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if path != "" {
+		if err := app.OpenInitialFile(path); err != nil {
+			return err
+		}
+	}
+	return app.Session().Run(tty)
+}
+
 func getExpression() string {
 	input := ""
 	var err error
@@ -79,6 +124,7 @@ func getExpression() string {
 			"        -r/--repl to enter repl\n",
 			"        -f/--file to read code from file\n",
 			"        -e/--eval to read from arguments\n",
+			"        --edit [file] to launch the Scheme-hosted TUI editor\n",
 			"        --check or --typed before -e, -f or -r\n",
 			"        --opt enables the Scheme optimizer\n",
 			"        --vm compiles to Core bytecode and runs on the bytecode VM\n",
@@ -103,6 +149,7 @@ func getExpression() string {
 			"        -r/--repl to enter repl\n",
 			"        -f/--file to read code from file\n",
 			"        -e/--eval to read from arguments\n",
+			"        --edit [file] to launch the Scheme-hosted TUI editor\n",
 			"        --check or --typed before -e, -f or -r\n",
 			"        --opt enables the Scheme optimizer\n",
 			"        --vm compiles to Core bytecode and runs on the bytecode VM\n",
