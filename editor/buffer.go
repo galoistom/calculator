@@ -1499,13 +1499,41 @@ func (b *Buffer) BackwardKillWord() string {
 	return killed
 }
 
-// MarkWord sets Mark at the end of the next Unicode word without moving Point (M-@),
+// MarkWord sets or extends Mark forward by one Unicode word without moving Point (M-e / M-@),
 // returning the ordered byte range [start, end).
 func (b *Buffer) MarkWord() (start, end int) {
-	start = b.point
-	end = b.forwardWordOffset(start)
-	b.SetMark(end)
-	return start, end
+	return b.MarkWordN(1, false)
+}
+
+// MarkWordN sets or extends Mark by n Unicode words without moving Point,
+// returning the ordered byte range [start, end). When Mark is already active and
+// either forceExtend is true or Mark is already on the same side of Point as n,
+// it extends from the current Mark position instead of restarting from Point.
+func (b *Buffer) MarkWordN(n int, forceExtend bool) (start, end int) {
+	if n == 0 {
+		if !b.markActive {
+			b.SetMark(b.point)
+		}
+		s, e, _ := b.Region()
+		return s, e
+	}
+	extend := b.markActive && (forceExtend || (n > 0 && b.mark >= b.point) || (n < 0 && b.mark <= b.point))
+	pos := b.point
+	if extend {
+		pos = b.mark
+	}
+	if n > 0 {
+		for i := 0; i < n; i++ {
+			pos = b.forwardWordOffset(pos)
+		}
+	} else {
+		for i := 0; i < -n; i++ {
+			pos = b.backwardWordOffset(pos)
+		}
+	}
+	b.SetMark(pos)
+	s, e, _ := b.Region()
+	return s, e
 }
 
 // KillWholeLine deletes the entire current line including its trailing newline if present.

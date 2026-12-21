@@ -1941,3 +1941,41 @@ func TestEditorMultiWindowIndependentHighlighting(t *testing.T) {
 		t.Fatal("expected killed buffer removed from app.fileStamps")
 	}
 }
+
+func TestEditorMarkWordRepeatExtend(t *testing.T) {
+	app := newTestEditorApp(t, "*scratch*", "alpha beta gamma delta")
+	sess := app.Session()
+	buf := sess.ActiveBuffer()
+	buf.SetPoint(0)
+
+	sendKeys(app, "M-e")
+	if buf.Point() != 0 || buf.RegionText() != "alpha" {
+		t.Fatalf("after 1st M-e: point=%d region=%q, want 0 %q", buf.Point(), buf.RegionText(), "alpha")
+	}
+	sendKeys(app, "M-e")
+	if buf.Point() != 0 || buf.RegionText() != "alpha beta" {
+		t.Fatalf("after 2nd M-e: point=%d region=%q, want 0 %q", buf.Point(), buf.RegionText(), "alpha beta")
+	}
+	sendKeys(app, "M-e")
+	if buf.Point() != 0 || buf.RegionText() != "alpha beta gamma" {
+		t.Fatalf("after 3rd M-e: point=%d region=%q, want 0 %q", buf.Point(), buf.RegionText(), "alpha beta gamma")
+	}
+
+	// M-- M-e shrinks back one word from the active mark.
+	sendKeys(app, "M--", "M-e")
+	if buf.Point() != 0 || buf.RegionText() != "alpha beta " {
+		t.Fatalf("after M-- M-e: point=%d region=%q, want 0 %q", buf.Point(), buf.RegionText(), "alpha beta ")
+	}
+
+	// C-u 2 M-e extends two more words forward from the active mark.
+	sendKeys(app, "C-u", "2", "M-e")
+	if buf.Point() != 0 || buf.RegionText() != "alpha beta gamma delta" {
+		t.Fatalf("after C-u 2 M-e: point=%d region=%q, want 0 %q", buf.Point(), buf.RegionText(), "alpha beta gamma delta")
+	}
+
+	// M-w copies the extended region to the kill ring.
+	sendKeys(app, "M-w")
+	if len(app.killRing) == 0 || app.killRing[len(app.killRing)-1] != "alpha beta gamma delta" {
+		t.Fatalf("kill ring top after M-w = %v, want %q", app.killRing, "alpha beta gamma delta")
+	}
+}

@@ -518,14 +518,31 @@ func TestBufferWordOperations(t *testing.T) {
 		t.Fatalf("BackwardWord #2 slice = %q, want %q", got, "café-")
 	}
 
-	// MarkWord sets mark at end of next word without moving point.
+	// MarkWord sets mark at end of next word without moving point, and repeats extend.
 	b.SetPoint(0)
 	ms, me := b.MarkWord()
 	if ms != 0 || b.Point() != 0 || b.ReadAt(ms, me-ms) != "  hello" {
-		t.Fatalf("MarkWord = (%d,%d) text=%q point=%d", ms, me, b.ReadAt(ms, me-ms), b.Point())
+		t.Fatalf("MarkWord #1 = (%d,%d) text=%q point=%d", ms, me, b.ReadAt(ms, me-ms), b.Point())
 	}
 	if b.RegionText() != "  hello" {
-		t.Fatalf("RegionText after MarkWord = %q", b.RegionText())
+		t.Fatalf("RegionText after MarkWord #1 = %q", b.RegionText())
+	}
+	ms2, me2 := b.MarkWord()
+	if ms2 != 0 || b.Point() != 0 || b.RegionText() != "  hello_world123" || b.ReadAt(ms2, me2-ms2) != "  hello_world123" {
+		t.Fatalf("MarkWord #2 = (%d,%d) region=%q point=%d", ms2, me2, b.RegionText(), b.Point())
+	}
+	ms3, me3 := b.MarkWord()
+	if ms3 != 0 || b.Point() != 0 || b.RegionText() != "  hello_world123, 你好世界" || b.ReadAt(ms3, me3-ms3) != "  hello_world123, 你好世界" {
+		t.Fatalf("MarkWord #3 = (%d,%d) region=%q point=%d", ms3, me3, b.RegionText(), b.Point())
+	}
+	// MarkWordN(-1, true) shrinks back one word from the active mark.
+	if _, _ = b.MarkWordN(-1, true); b.Point() != 0 || b.RegionText() != "  hello_world123, " {
+		t.Fatalf("RegionText after MarkWordN(-1, true) = %q, point=%d", b.RegionText(), b.Point())
+	}
+	// After ClearMark, MarkWord starts fresh from point.
+	b.ClearMark()
+	if ms, me := b.MarkWord(); ms != 0 || b.ReadAt(ms, me-ms) != "  hello" || b.RegionText() != "  hello" {
+		t.Fatalf("MarkWord after ClearMark = (%d,%d) region=%q", ms, me, b.RegionText())
 	}
 
 	// KillWord and BackwardKillWord.

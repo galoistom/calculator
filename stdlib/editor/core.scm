@@ -775,11 +775,16 @@
     (editor-buffer-start!)
     (editor-message! "Mark set")))
 
-(define-command 'mark-word "Set mark at the end of the next word."
+(define-command 'mark-word "Set or extend mark forward N words."
   (lambda ()
-    (set! editor-shift-selecting #f)
-    (editor-mark-word!)
-    (editor-message! "Mark set")))
+    (let* ((n (current-prefix-arg))
+           (was-active (editor-mark-active?))
+           (force-extend (equal? editor-last-command "mark-word")))
+      (set! editor-shift-selecting #f)
+      (editor-mark-word! n force-extend)
+      (editor-message! (if (and was-active force-extend)
+                           "Mark extended"
+                           "Mark set")))))
 
 (define-command 'newline "Insert newline(s) with auto-indent in code modes."
   (lambda ()

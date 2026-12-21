@@ -1527,9 +1527,24 @@ func (a *EditorApp) registerPrimitives() {
 		}
 		return newString(""), nil
 	})
-	primitive(env, "editor-mark-word!", 0, func(_ []Expr) (Expr, error) {
+	varPrim("editor-mark-word!", func(args []Expr) (Expr, error) {
+		n := 1
+		forceExtend := false
+		if len(args) > 2 {
+			return nil, fmt.Errorf("editor-mark-word! expects 0 to 2 arguments")
+		}
+		if len(args) >= 1 {
+			v, err := expectInt("editor-mark-word!", args[0])
+			if err != nil {
+				return nil, err
+			}
+			n = v
+		}
+		if len(args) == 2 {
+			forceExtend = isTrue(args[1])
+		}
 		if b := a.session.ActiveBuffer(); b != nil {
-			s, e := b.MarkWord()
+			s, e := b.MarkWordN(n, forceExtend)
 			return &Pair{car: integer(s), cdr: integer(e)}, nil
 		}
 		return Boolean(false), nil
