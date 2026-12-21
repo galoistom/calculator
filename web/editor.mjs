@@ -9,10 +9,12 @@ import {tags} from "@lezer/highlight"
 import {searchKeymap, highlightSelectionMatches} from "@codemirror/search"
 
 const colors = HighlightStyle.define([
-  {tag: [tags.keyword, tags.standard(tags.variableName), tags.special(tags.variableName)], color: "var(--keyword)"},
-  {tag: [tags.number, tags.bool, tags.atom], color: "var(--number)"},
-  {tag: [tags.string, tags.character], color: "var(--accent)"},
-  {tag: tags.comment, color: "var(--muted)", fontStyle: "italic"},
+  {tag: [tags.keyword, tags.standard(tags.variableName)], color: "var(--pink)"},
+  {tag: [tags.special(tags.variableName), tags.labelName, tags.definition(tags.variableName)], color: "var(--cyan)"},
+  {tag: [tags.number, tags.bool, tags.atom], color: "var(--purple)"},
+  {tag: [tags.string, tags.character], color: "var(--yellow)"},
+  {tag: [tags.bracket, tags.paren, tags.squareBracket], color: "var(--bracket)"},
+  {tag: tags.comment, color: "var(--comment)", fontStyle: "italic"},
 ])
 
 export function createEditor(parent, actions) {
