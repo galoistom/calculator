@@ -747,6 +747,18 @@ func TestSyntaxHighlightAllOtherModes(t *testing.T) {
 	if sp, ok := findSpanForSubstr(diredHeader, diredHdrSpans, "/tmp/project:"); !ok || sp.FG != st.Color("dir") || sp.Attr&AttrBold == 0 {
 		t.Errorf("dired header = %+v, ok=%v", sp, ok)
 	}
+	diredSymlinkDir := `  Lrwxrwxrwx 12 2026-12-21 14:00 linkdir/`
+	diredSymSpans := diredH.HighlightLine(nil, 5, diredSymlinkDir)
+	assertValidSpans(t, "dired-mode", diredSymlinkDir, diredSymSpans)
+	if sp, ok := findSpanForSubstr(diredSymlinkDir, diredSymSpans, "Lrwxrwxrwx"); !ok || sp.FG != st.Color("comment") {
+		t.Errorf("dired Lrwxrwxrwx perms = %+v, ok=%v", sp, ok)
+	}
+	if sp, ok := findSpanForSubstr(diredSymlinkDir, diredSymSpans, "12"); !ok || sp.FG != st.Color("number") {
+		t.Errorf("dired symlink size = %+v, ok=%v", sp, ok)
+	}
+	if sp, ok := findSpanForSubstr(diredSymlinkDir, diredSymSpans, "linkdir/"); !ok || sp.FG != st.Color("dir") || sp.Attr&AttrBold == 0 {
+		t.Errorf("dired symlink dir = %+v, ok=%v", sp, ok)
+	}
 
 	// Eshell mode
 	eshellH := NewSyntaxHighlighter("eshell-mode", st)
@@ -869,6 +881,24 @@ func TestSyntaxHighlightHugeBufferBoundedJump(t *testing.T) {
 	spansAfter := h.HighlightLine(buf, 99997, buf.Line(99997))
 	if sp, ok := findSpanForSubstr(buf.Line(99997), spansAfter, "var"); !ok || sp.FG != st.Color("keyword") {
 		t.Errorf("line 99997 after comment end expected keyword, got %+v", spansAfter)
+	}
+
+	// InvalidateFrom at or before windowBase must reset windowBase so lookback re-anchors cleanly.
+	prevBase := h.windowBase
+	if prevBase == 0 {
+		t.Fatalf("expected non-zero windowBase after huge jump")
+	}
+	// Insert an open block comment before prevBase and invalidate from before prevBase.
+	editLine := prevBase - 10
+	buf.Insert(buf.LineStartOffset(editLine), "/* ")
+	h.InvalidateFrom(editLine)
+	if h.windowBase != 0 || len(h.endStates) != 0 {
+		t.Fatalf("InvalidateFrom(%d <= %d) expected windowBase=0 and empty endStates, got base=%d len=%d", editLine, prevBase, h.windowBase, len(h.endStates))
+	}
+	spansReanchored := h.HighlightLine(buf, prevBase, buf.Line(prevBase))
+	assertValidSpans(t, "go-mode", buf.Line(prevBase), spansReanchored)
+	if len(spansReanchored) != 1 || spansReanchored[0].FG != st.Color("comment") {
+		t.Errorf("line %d after InvalidateFrom before windowBase expected comment span, got %+v", prevBase, spansReanchored)
 	}
 
 	// Jumping back to line 5 works cleanly.

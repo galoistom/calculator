@@ -368,12 +368,8 @@ func (h *SyntaxHighlighter) InvalidateFrom(line int) {
 	if h == nil {
 		return
 	}
-	if line <= 0 {
+	if line <= 0 || line <= h.windowBase {
 		h.windowBase = 0
-		h.endStates = h.endStates[:0]
-		return
-	}
-	if line <= h.windowBase {
 		h.endStates = h.endStates[:0]
 		return
 	}
@@ -3068,7 +3064,7 @@ func langIsUnixPerms(s string) bool {
 		return false
 	}
 	switch s[0] {
-	case '-', 'd', 'l', 'b', 'c', 'p', 's':
+	case '-', 'd', 'l', 'L', 'b', 'c', 'p', 's', 'S', 'D':
 	default:
 		return false
 	}
