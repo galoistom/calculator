@@ -692,6 +692,7 @@ type renderConfig struct {
 	showModeLine  bool
 	maxHLBytes    int
 	highlight     HighlightFunc
+	highlightBuf  func(buf *Buffer, line int, text string) []Span
 	parenSpans    map[int][]Span
 	searchSpans   map[int][]Span
 	overlayByLine map[int]map[int]OverlayCell
@@ -929,8 +930,12 @@ func renderLineSlice(
 	if maxHL <= 0 {
 		maxHL = DefaultMaxHighlightLineBytes
 	}
-	if cfg.highlight != nil && lineLen > 0 && lineLen <= maxHL {
-		hlSpans = cfg.highlight(lineIdx, buf.ReadAt(lineStart, lineLen))
+	if lineLen > 0 && lineLen <= maxHL {
+		if cfg.highlightBuf != nil {
+			hlSpans = cfg.highlightBuf(buf, lineIdx, buf.ReadAt(lineStart, lineLen))
+		} else if cfg.highlight != nil {
+			hlSpans = cfg.highlight(lineIdx, buf.ReadAt(lineStart, lineLen))
+		}
 	}
 
 	var parenSpans []Span

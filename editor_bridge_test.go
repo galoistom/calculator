@@ -1876,3 +1876,68 @@ func TestEditorPrefixTreeHooksIdoPopupAndOrg(t *testing.T) {
 		t.Fatalf("after C-c C-p line = %d, want 2", oLine2)
 	}
 }
+
+func TestEditorMultiWindowIndependentHighlighting(t *testing.T) {
+	goSrc := "package main\nfunc main() {\n\treturn\n}\n"
+	app := newTestEditorApp(t, "main.go", goSrc)
+	sess := app.Session()
+
+	// Split right and open a text-mode buffer containing an unclosed "/*" in the right pane.
+	sendKeys(app, "C-x", "3", "C-x", "o")
+	sendKeys(app, "M-:")
+	sendText(app, `(editor-new-buffer! "notes.txt" "/* unclosed comment marker\nsecond line\n") (editor-init-mode!)`+"\r")
+	if sess.ActiveBuffer().Name() != "notes.txt" || sess.ModeName() != "Text" {
+		t.Fatalf("expected active notes.txt in Text mode, got name=%q mode=%q", sess.ActiveBuffer().Name(), sess.ModeName())
+	}
+
+	// Render while notes.txt (text-mode) is active: left pane (main.go) MUST keep Go highlighting!
+	sess.Render()
+	wins := sess.Windows()
+	if len(wins) != 2 {
+		t.Fatalf("expected 2 split windows, got %d", len(wins))
+	}
+	leftWin, rightWin := wins[0], wins[1]
+	leftGW := leftWin.GutterWidth(false)
+	rightGW := rightWin.GutterWidth(false)
+
+	// Check 'f' of "func" on row 1 in left pane (main.go): must be Dracula Pink + Bold.
+	funcCell := sess.Screen().CellAt(leftWin.X+leftGW, 1)
+	if funcCell.Rune != 'f' || funcCell.FG != editor.DraculaTheme.Pink || funcCell.Attr != editor.AttrBold {
+		t.Fatalf("left Go pane lost syntax highlight when Text pane active: got %+v", funcCell)
+	}
+	// Check '/' of "/*" on row 0 in right pane (notes.txt): must be plain default FG, NOT comment italic.
+	txtCell := sess.Screen().CellAt(rightWin.X+rightGW, 0)
+	if txtCell.Rune != '/' || txtCell.FG != editor.DraculaTheme.FG || txtCell.Attr != editor.AttrNone {
+		t.Fatalf("right Text pane got unexpected highlight: got %+v", txtCell)
+	}
+
+	// Now switch focus back to left pane (main.go) and render:
+	// notes.txt's "/*" must NOT corrupt main.go's stateful SyntaxHighlighter!
+	sendKeys(app, "C-x", "o")
+	if sess.ActiveBuffer().Name() != "main.go" || sess.ModeName() != "Go" {
+		t.Fatalf("expected active main.go in Go mode, got name=%q mode=%q", sess.ActiveBuffer().Name(), sess.ModeName())
+	}
+	sess.Render()
+	funcCell2 := sess.Screen().CellAt(leftWin.X+leftGW, 1)
+	if funcCell2.Rune != 'f' || funcCell2.FG != editor.DraculaTheme.Pink || funcCell2.Attr != editor.AttrBold {
+		t.Fatalf("left Go pane corrupted by inactive pane's '/*': got %+v", funcCell2)
+	}
+	txtCell2 := sess.Screen().CellAt(rightWin.X+rightGW, 0)
+	if txtCell2.Rune != '/' || txtCell2.FG != editor.DraculaTheme.FG || txtCell2.Attr != editor.AttrNone {
+		t.Fatalf("right Text pane highlighted with Go mode when Go pane active: got %+v", txtCell2)
+	}
+
+	// Verify killing a buffer cleans up its highlighter, fileStamp, and eshell session state.
+	notesBuf := sess.FindBuffer("notes.txt")
+	if notesBuf == nil {
+		t.Fatal("expected notes.txt buffer to exist")
+	}
+	sendKeys(app, "M-:")
+	sendText(app, `(editor-kill-buffer! "notes.txt")`+"\r")
+	if _, ok := app.highlighters[notesBuf]; ok {
+		t.Fatal("expected killed buffer removed from app.highlighters")
+	}
+	if _, ok := app.fileStamps[notesBuf]; ok {
+		t.Fatal("expected killed buffer removed from app.fileStamps")
+	}
+}

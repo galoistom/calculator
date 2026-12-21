@@ -578,8 +578,12 @@ type Session struct {
 	// callers (e.g. Wave 2) to wire OSC 52 clipboard synchronization automatically.
 	OnClipboard func(text string)
 
-	// HighlightLine returns syntax/diagnostic spans for a visible line.
+	// HighlightLine returns syntax/diagnostic spans for a visible line of the active buffer.
 	HighlightLine HighlightFunc
+
+	// HighlightBufferLine returns syntax/diagnostic spans for a visible line of a specific buffer.
+	// When set, Session.Render prefers this over HighlightLine so split panes highlight independently.
+	HighlightBufferLine func(buf *Buffer, line int, text string) []Span
 }
 
 // NewSession initializes an editor Session with an initial buffer (or *scratch* if nil).
@@ -1003,6 +1007,7 @@ func (s *Session) Render() {
 		showModeLine:  s.ShowModeLine,
 		maxHLBytes:    s.frame.MaxHighlightLineBytes,
 		highlight:     s.HighlightLine,
+		highlightBuf:  s.HighlightBufferLine,
 		parenSpans:    s.parenSpans,
 		searchSpans:   s.searchSpans,
 		overlayByLine: indexOverlays(s.overlays),

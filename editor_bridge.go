@@ -299,6 +299,7 @@ func newEditorApp(baseEnv *Environment, evalOut *bytes.Buffer, width, height int
 		app.session.SetPagerMode(true)
 	}
 	app.session.OnClipboard = app.copyToClipboard
+	app.session.HighlightBufferLine = app.highlightBufferLine
 
 	app.registerPrimitives()
 
@@ -404,8 +405,7 @@ func (a *EditorApp) setBufferSyntaxMode(buf *editor.Buffer, mode string) {
 	}
 }
 
-func (a *EditorApp) highlightActiveLine(line int, text string) []editor.Span {
-	buf := a.session.ActiveBuffer()
+func (a *EditorApp) highlightBufferLine(buf *editor.Buffer, line int, text string) []editor.Span {
 	if buf == nil {
 		return nil
 	}
@@ -418,6 +418,27 @@ func (a *EditorApp) highlightActiveLine(line int, text string) []editor.Span {
 		bh.rev = rev
 	}
 	return bh.hl.HighlightLine(buf, line, text)
+}
+
+func (a *EditorApp) highlightActiveLine(line int, text string) []editor.Span {
+	return a.highlightBufferLine(a.session.ActiveBuffer(), line, text)
+}
+
+func (a *EditorApp) cleanupBufferState(buf *editor.Buffer) {
+	if buf == nil {
+		return
+	}
+	a.eshellMu.Lock()
+	es, ok := a.eshellSessions[buf]
+	if ok {
+		delete(a.eshellSessions, buf)
+	}
+	a.eshellMu.Unlock()
+	if ok && es != nil {
+		es.Interrupt()
+	}
+	delete(a.highlighters, buf)
+	delete(a.fileStamps, buf)
 }
 
 func (a *EditorApp) refreshParenHighlights() {
@@ -508,7 +529,8 @@ func (a *EditorApp) startCompileOrGrep(bufName, title, cmd, dir string) error {
 			}
 		}
 	}
-	if a.session.FindBuffer(bufName) != nil {
+	if old := a.session.FindBuffer(bufName); old != nil {
+		a.cleanupBufferState(old)
 		a.session.KillBuffer(bufName)
 	}
 	header := fmt.Sprintf("-*- mode: compilation; default-directory: %q -*-\n%s started: %s\n\n", dir, title, cmd)
@@ -1311,6 +1333,9 @@ func (a *EditorApp) registerPrimitives() {
 		}
 		if name == "" {
 			return Boolean(false), nil
+		}
+		if target := a.session.FindBuffer(name); target != nil {
+			a.cleanupBufferState(target)
 		}
 		return truth(a.session.KillBuffer(name)), nil
 	})
