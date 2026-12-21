@@ -23,7 +23,7 @@ flags:
 			bootstrap = true
 		case "--vm":
 			useVM = true
-		case "--typed", "--check", "--edit":
+		case "--typed", "--check", "--edit", "--gui":
 			i++
 			continue
 		default:
@@ -33,6 +33,13 @@ flags:
 	}
 	if !bootstrap && len(os.Args) > 1 && os.Args[1] == "--edit" {
 		if err := runEditorCLI(os.Args[2:], opt, false); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if !bootstrap && len(os.Args) > 1 && os.Args[1] == "--gui" {
+		if err := runEditorGUI(os.Args[2:], opt, false); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -56,6 +63,13 @@ flags:
 	environment.parent.compiler.opt = opt
 	if len(os.Args) > 1 && os.Args[1] == "--edit" {
 		if err := runEditorCLI(os.Args[2:], opt, bootstrap); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--gui" {
+		if err := runEditorGUI(os.Args[2:], opt, bootstrap); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -174,6 +188,8 @@ func getExpression() string {
 			"        -e/--eval to read from arguments\n",
 			"        --edit [opts] [+line[:col]] [file] to launch the Scheme-hosted TUI editor\n",
 			"               (--input-line, --cursor-line, --cursor-column, --clipboard 0|1|2, --mouse 0|1|2, -q/--no-init-file)\n",
+			"        --gui  [opts] [+line[:col]] [file] to launch the SDL3 GUI editor (requires -tags gui)\n",
+			"               (--font, --cjk-font, --font-size, --mac-cmd-meta, -q/--no-init-file)\n",
 			"        --check or --typed before -e, -f or -r\n",
 			"        --opt enables the Scheme optimizer\n",
 			"        --vm compiles to Core bytecode and runs on the bytecode VM\n",
@@ -200,6 +216,8 @@ func getExpression() string {
 			"        -e/--eval to read from arguments\n",
 			"        --edit [opts] [+line[:col]] [file] to launch the Scheme-hosted TUI editor\n",
 			"               (--input-line, --cursor-line, --cursor-column, --clipboard 0|1|2, --mouse 0|1|2, -q/--no-init-file)\n",
+			"        --gui  [opts] [+line[:col]] [file] to launch the SDL3 GUI editor (requires -tags gui)\n",
+			"               (--font, --cjk-font, --font-size, --mac-cmd-meta, -q/--no-init-file)\n",
 			"        --check or --typed before -e, -f or -r\n",
 			"        --opt enables the Scheme optimizer\n",
 			"        --vm compiles to Core bytecode and runs on the bytecode VM\n",

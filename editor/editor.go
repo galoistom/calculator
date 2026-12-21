@@ -698,6 +698,17 @@ func (s *Session) SetParenSpans(spans map[int][]Span) {
 	s.frame.ParenSpans = spans
 }
 
+// EventNotify returns a channel signaled whenever PostEvent enqueues work.
+func (s *Session) EventNotify() <-chan struct{} {
+	s.eventMu.Lock()
+	if s.eventNotify == nil {
+		s.eventNotify = make(chan struct{}, 1)
+	}
+	ch := s.eventNotify
+	s.eventMu.Unlock()
+	return ch
+}
+
 // PostEvent enqueues fn for execution on the UI goroutine and wakes Run(tty) immediately.
 // Safe to call concurrently from background goroutines without blocking or dropping events.
 func (s *Session) PostEvent(fn func()) {
@@ -948,6 +959,9 @@ func (s *Session) CancelMinibuffer() {
 
 // Running reports whether the interactive session loop should keep running.
 func (s *Session) Running() bool { return s.running }
+
+// SetRunning updates whether the interactive session loop should keep running.
+func (s *Session) SetRunning(v bool) { s.running = v }
 
 // Quit marks the session to exit its Run loop.
 func (s *Session) Quit() { s.running = false }

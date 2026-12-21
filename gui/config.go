@@ -1,0 +1,32 @@
+//go:build gui && (!js || !wasm)
+
+package gui
+
+// Options configures the zero-CGO SDL3 GUI frontend.
+type Options struct {
+	Title            string
+	Width            int
+	Height           int
+	FontPath         string
+	CJKFontPath      string
+	FontSize         int
+	MacCmdAsMeta     bool
+	OnOpenFile       func(path string) error
+	OnClipboardReady func(setter func(text string))
+}
+
+func (o Options) withDefaults() Options {
+	if o.Title == "" {
+		o.Title = "Calculator Emacs"
+	}
+	if o.Width <= 0 {
+		o.Width = 1280
+	}
+	if o.Height <= 0 {
+		o.Height = 800
+	}
+	if o.FontSize <= 0 {
+		o.FontSize = 15
+	}
+	return o
+}

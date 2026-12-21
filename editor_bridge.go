@@ -48,7 +48,12 @@ type EditorOptions struct {
 	PagerMode       bool
 	Opt             bool
 	Bootstrap       bool
+	FontPath        string
+	CJKFontPath     string
+	FontSize        int
+	MacCmdAsMeta    bool
 	ClipboardWriter io.Writer
+	OnClipboardSet  func(string)
 }
 
 // DefaultEditorOptions returns the standard interactive defaults for `--edit`.
@@ -152,6 +157,40 @@ func parseEditorCLIArgs(args []string) (EditorOptions, error) {
 				opts.MouseMode = n
 				i = nextI
 				continue
+			case arg == "--font" || strings.HasPrefix(arg, "--font="):
+				val, nextI, err := extractFlagValue(args, i, "--font")
+				if err != nil {
+					return opts, err
+				}
+				opts.FontPath = val
+				i = nextI
+				continue
+			case arg == "--cjk-font" || strings.HasPrefix(arg, "--cjk-font="):
+				val, nextI, err := extractFlagValue(args, i, "--cjk-font")
+				if err != nil {
+					return opts, err
+				}
+				opts.CJKFontPath = val
+				i = nextI
+				continue
+			case arg == "--font-size" || strings.HasPrefix(arg, "--font-size="):
+				val, nextI, err := extractFlagValue(args, i, "--font-size")
+				if err != nil {
+					return opts, err
+				}
+				n, err := parseIntArg("--font-size", val)
+				if err != nil {
+					return opts, err
+				}
+				if n <= 0 {
+					return opts, fmt.Errorf("--font-size expects a positive integer, got %d", n)
+				}
+				opts.FontSize = n
+				i = nextI
+				continue
+			case arg == "--mac-cmd-meta":
+				opts.MacCmdAsMeta = true
+				continue
 			case len(arg) > 1 && arg[0] == '+':
 				line, col, ok := parsePlusLineCol(arg[1:])
 				if !ok {
@@ -225,6 +264,7 @@ type EditorApp struct {
 	stepBudget       int
 	clipboardMode    int
 	clipboardWriter  io.Writer
+	onClipboardSet   func(string)
 	lastClipboard    string
 	lastClipboardSeq string
 	noInitFile       bool
@@ -287,6 +327,7 @@ func newEditorApp(baseEnv *Environment, evalOut *bytes.Buffer, width, height int
 		stepBudget:      DefaultEditorStepBudget,
 		clipboardMode:   opts.ClipboardMode,
 		clipboardWriter: opts.ClipboardWriter,
+		onClipboardSet:  opts.OnClipboardSet,
 		noInitFile:      opts.NoInitFile,
 		styles:          editor.DefaultStyleTable(),
 		highlighters:    make(map[*editor.Buffer]*bufHighlighter),
@@ -636,13 +677,23 @@ func (a *EditorApp) LastClipboard() string { return a.lastClipboard }
 // LastClipboardSequence returns the most recent OSC 52 escape sequence generated.
 func (a *EditorApp) LastClipboardSequence() string { return a.lastClipboardSeq }
 
+// SetClipboardHandler registers a frontend callback invoked whenever the editor copies text.
+func (a *EditorApp) SetClipboardHandler(fn func(string)) {
+	a.onClipboardSet = fn
+}
+
 func (a *EditorApp) copyToClipboard(text string) {
 	if text == "" {
 		return
 	}
 	a.lastClipboard = text
-	a.lastClipboardSeq = editor.OSC52Sequence(text, a.clipboardMode)
-	_ = editor.WriteOSC52(a.clipboardWriter, text, a.clipboardMode)
+	if a.onClipboardSet != nil {
+		a.onClipboardSet(text)
+	}
+	if a.clipboardWriter != nil {
+		a.lastClipboardSeq = editor.OSC52Sequence(text, a.clipboardMode)
+		_ = editor.WriteOSC52(a.clipboardWriter, text, a.clipboardMode)
+	}
 }
 
 func defaultInitFilePath() string {

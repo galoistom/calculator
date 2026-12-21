@@ -1,0 +1,681 @@
+//go:build gui && (linux || darwin || freebsd)
+
+package gui
+
+import (
+	"fmt"
+	"math"
+	"runtime"
+	"strings"
+	"unsafe"
+
+	"calculator/editor"
+)
+
+const atlasSheetSize = 2048
+
+type guiState struct {
+	session  *editor.Session
+	opts     Options
+	window   *sdlWindow
+	renderer *sdlRenderer
+	fonts    *FontSet
+	atlas    *GlyphAtlas
+	atlasTex *sdlTexture
+
+	baseFontSize float64
+	pixelDensity float32
+	pixW         int
+	pixH         int
+	cols         int
+	rows         int
+
+	preedit       string
+	preeditCursor int32
+	chordAscii    byte
+
+	lastIMEArea sdlRect
+	hasIMEArea  bool
+}
+
+// Run starts the event-driven SDL3 GUI loop for session using minimal zero-CGO purego bindings
+// and a pure Go OpenType glyph atlas.
+func Run(session *editor.Session, opts Options) error {
+	runtime.LockOSThread()
+	opts = opts.withDefaults()
+
+	if err := loadSDL3(); err != nil {
+		return err
+	}
+	sdlSetHint(sdlHintRenderVSync, "1")
+	if !sdlInit(sdlInitVideo) {
+		return fmt.Errorf("sdl init: %w", sdlLastErr())
+	}
+	defer sdlQuit()
+
+	var window *sdlWindow
+	var renderer *sdlRenderer
+	if !sdlCreateWindowAndRenderer(
+		opts.Title,
+		int32(opts.Width),
+		int32(opts.Height),
+		sdlWindowResizable|sdlWindowHighPixelDensity,
+		&window,
+		&renderer,
+	) {
+		return fmt.Errorf("create SDL3 window: %w", sdlLastErr())
+	}
+	defer sdlDestroyWindow(window)
+	defer sdlDestroyRenderer(renderer)
+
+	sdlSetRenderVSync(renderer, 1)
+	sdlSetRenderDrawBlendMode(renderer, sdlBlendModeBlend)
+	sdlStartTextInput(window)
+	defer sdlStopTextInput(window)
+
+	primaryFont, boldFont, cjkFont := DiscoverFonts(opts.FontPath, opts.CJKFontPath)
+	fonts, err := NewFontSet(primaryFont, boldFont, cjkFont, float64(opts.FontSize))
+	if err != nil {
+		return err
+	}
+	defer fonts.Close()
+
+	st := &guiState{
+		session:      session,
+		opts:         opts,
+		window:       window,
+		renderer:     renderer,
+		fonts:        fonts,
+		baseFontSize: float64(opts.FontSize),
+		pixelDensity: 1,
+	}
+	if err := st.recreateAtlas(); err != nil {
+		return err
+	}
+	defer func() {
+		if st.atlasTex != nil {
+			sdlDestroyTexture(st.atlasTex)
+		}
+	}()
+
+	st.syncMetrics(true)
+
+	if opts.OnClipboardReady != nil {
+		opts.OnClipboardReady(func(text string) {
+			if text != "" {
+				sdlSetClipboardText(text)
+			}
+		})
+	}
+
+	// Bridge async session.PostEvent notifications into SDL_WaitEvent for ~0% idle CPU.
+	doneCh := make(chan struct{})
+	eventNotify := session.EventNotify()
+	go func() {
+		for {
+			select {
+			case <-doneCh:
+				return
+			case <-eventNotify:
+				wake := sdlEvent{Type: sdlEventUser}
+				sdlPushEvent(&wake)
+			}
+		}
+	}()
+	defer close(doneCh)
+
+	session.DrainEvents()
+	session.SetRunning(true)
+	if err := st.render(); err != nil {
+		return err
+	}
+
+	isMac := runtime.GOOS == "darwin"
+	var ev sdlEvent
+	for session.Running() {
+		if !sdlWaitEvent(&ev) {
+			continue
+		}
+		dirty := st.handleEvent(&ev, isMac)
+		// Drain queued events before presenting to coalesce burst input/output.
+		for session.Running() && sdlPollEvent(&ev) {
+			if st.handleEvent(&ev, isMac) {
+				dirty = true
+			}
+		}
+		if session.DrainEvents() > 0 {
+			dirty = true
+		}
+		if dirty && session.Running() {
+			if err := st.render(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (st *guiState) recreateAtlas() error {
+	if st.atlasTex != nil {
+		sdlDestroyTexture(st.atlasTex)
+		st.atlasTex = nil
+	}
+	tex := sdlCreateTexture(st.renderer, sdlPixelFormatRGBA32, sdlTextureAccessStatic, atlasSheetSize, atlasSheetSize)
+	if tex == nil {
+		return fmt.Errorf("create glyph atlas texture: %w", sdlLastErr())
+	}
+	sdlSetTextureBlendMode(tex, sdlBlendModeBlend)
+	sdlSetTextureScaleMode(tex, sdlScaleModeNearest)
+	st.atlasTex = tex
+	st.atlas = NewGlyphAtlas(atlasSheetSize, atlasSheetSize, st.fonts, func(x, y, w, h int, rgba []byte, pitch int) error {
+		rect := sdlRect{X: int32(x), Y: int32(y), W: int32(w), H: int32(h)}
+		if !sdlUpdateTexture(st.atlasTex, &rect, unsafe.Pointer(&rgba[0]), int32(pitch)) {
+			return sdlLastErr()
+		}
+		return nil
+	})
+	return nil
+}
+
+func (st *guiState) syncMetrics(forceFont bool) bool {
+	var pw, ph int32
+	if !sdlGetWindowSizeInPixels(st.window, &pw, &ph) || pw <= 0 || ph <= 0 {
+		var ww, wh int32
+		if sdlGetWindowSize(st.window, &ww, &wh) && ww > 0 && wh > 0 {
+			pw, ph = ww, wh
+		} else {
+			return false
+		}
+	}
+	density := float32(1)
+	var ww, wh int32
+	if sdlGetWindowSize(st.window, &ww, &wh) && ww > 0 {
+		density = float32(pw) / float32(ww)
+	} else if d := sdlGetWindowPixelDensity(st.window); d > 0 {
+		density = d
+	}
+	if density < 0.5 {
+		density = 1
+	}
+
+	changed := false
+	densityChanged := math.Abs(float64(density-st.pixelDensity)) > 0.01
+	if forceFont || densityChanged {
+		st.pixelDensity = density
+		pxSize := st.baseFontSize * float64(density)
+		if err := st.fonts.SetSize(pxSize); err == nil {
+			st.atlas.Reset()
+			changed = true
+		}
+	}
+
+	cellW, cellH := st.fonts.CellSize()
+	cols := int(pw) / cellW
+	rows := int(ph) / cellH
+	if cols < 10 {
+		cols = 10
+	}
+	if rows < 3 {
+		rows = 3
+	}
+
+	if int(pw) != st.pixW || int(ph) != st.pixH || cols != st.cols || rows != st.rows {
+		st.pixW = int(pw)
+		st.pixH = int(ph)
+		st.cols = cols
+		st.rows = rows
+		st.session.Resize(cols, rows)
+		changed = true
+	}
+	return changed
+}
+
+func (st *guiState) adjustFontSize(delta float64, reset bool) {
+	if reset {
+		st.baseFontSize = float64(st.opts.FontSize)
+	} else {
+		st.baseFontSize += delta
+	}
+	if st.baseFontSize < 8 {
+		st.baseFontSize = 8
+	}
+	if st.baseFontSize > 42 {
+		st.baseFontSize = 42
+	}
+	st.syncMetrics(true)
+}
+
+func (st *guiState) handleEvent(ev *sdlEvent, isMac bool) bool {
+	switch ev.Type {
+	case sdlEventQuit, sdlEventWindowCloseRequested:
+		st.session.Quit()
+		return false
+
+	case sdlEventUser:
+		return st.session.DrainEvents() > 0
+
+	case sdlEventWindowResized, sdlEventWindowPixelSizeChanged, sdlEventWindowDisplayScaleChanged:
+		return st.syncMetrics(false)
+
+	case sdlEventRenderDeviceReset, sdlEventRenderTargetsReset:
+		_ = st.recreateAtlas()
+		return true
+
+	case sdlEventWindowFocusLost:
+		if st.preedit != "" {
+			st.preedit = ""
+			st.preeditCursor = 0
+			return true
+		}
+		return false
+
+	case sdlEventTextEditing:
+		te := ev.textEditing()
+		st.preedit = te.Text
+		st.preeditCursor = te.Start
+		st.chordAscii = 0
+		return true
+
+	case sdlEventTextInput:
+		text := ev.textInput()
+		if text == "" {
+			st.chordAscii = 0
+			return false
+		}
+		// Deduplicate single ASCII byte emitted alongside a Ctrl/Meta chord; never drop Unicode/IME commits.
+		if st.preedit == "" && len(text) == 1 && st.chordAscii != 0 && text[0] == st.chordAscii {
+			st.chordAscii = 0
+			return false
+		}
+		st.chordAscii = 0
+		st.preedit = ""
+		st.preeditCursor = 0
+		handled := false
+		for _, r := range text {
+			st.session.HandleKey(editor.KeyEvent{Key: string(r), Rune: r})
+			handled = true
+		}
+		return handled
+
+	case sdlEventKeyDown:
+		ke := ev.keyboard()
+		if !ke.Down {
+			return false
+		}
+		st.chordAscii = 0
+		evKey, chordAscii, action := TranslateKey(ke.Scancode, ke.Key, ke.Mod, isMac, st.opts.MacCmdAsMeta)
+		if action != ActionNone {
+			st.preedit = ""
+			st.preeditCursor = 0
+			return st.handleSpecialAction(action)
+		}
+		// While IME composition is active, let plain keys (Enter, Backspace, arrows) belong to the IME.
+		if st.preedit != "" && !evKey.Ctrl && !evKey.Meta {
+			return false
+		}
+		if evKey.Ctrl || evKey.Meta {
+			st.preedit = ""
+			st.preeditCursor = 0
+		}
+		if evKey.Key == "" {
+			return false
+		}
+		st.chordAscii = chordAscii
+		st.session.HandleKey(evKey)
+		return true
+
+	case sdlEventMouseButtonDown, sdlEventMouseButtonUp:
+		mb := ev.mouseButton()
+		btn := -1
+		switch sdlMouseButtonFlags(mb.Button) {
+		case sdlButtonLeft:
+			btn = 0
+		case sdlButtonMiddle:
+			btn = 1
+		case sdlButtonRight:
+			btn = 2
+		default:
+			return false
+		}
+		if ev.Type == sdlEventMouseButtonDown {
+			st.preedit = ""
+			st.preeditCursor = 0
+		}
+		col, row := st.winPosToCell(mb.X, mb.Y)
+		st.session.HandleKey(editor.KeyEvent{
+			Key: "MOUSE",
+			Mouse: &editor.MouseEvent{
+				Button:  btn,
+				Col:     col,
+				Row:     row,
+				Press:   ev.Type == sdlEventMouseButtonDown,
+				Release: ev.Type == sdlEventMouseButtonUp,
+			},
+		})
+		return true
+
+	case sdlEventMouseMotion:
+		mm := ev.mouseMotion()
+		if (mm.State & sdlButtonLMask) == 0 {
+			return false
+		}
+		col, row := st.winPosToCell(mm.X, mm.Y)
+		st.session.HandleKey(editor.KeyEvent{
+			Key: "MOUSE",
+			Mouse: &editor.MouseEvent{
+				Button: 0,
+				Col:    col,
+				Row:    row,
+				Drag:   true,
+			},
+		})
+		return true
+
+	case sdlEventMouseWheel:
+		mw := ev.mouseWheel()
+		if mw.Y == 0 {
+			return false
+		}
+		y := mw.Y
+		if mw.Direction == sdlMouseWheelFlipped {
+			y = -y
+		}
+		steps := int(math.Round(math.Abs(float64(y))))
+		if steps < 1 {
+			steps = 1
+		}
+		mods := sdlGetModState()
+		if (mods&(KmodCtrl|KmodGUI)) != 0 && (mods&KmodAlt) == 0 {
+			if y > 0 {
+				st.adjustFontSize(float64(steps), false)
+			} else {
+				st.adjustFontSize(-float64(steps), false)
+			}
+			return true
+		}
+		col, row := st.winPosToCell(mw.MouseX, mw.MouseY)
+		for i := 0; i < steps; i++ {
+			st.session.HandleKey(editor.KeyEvent{
+				Key: "MOUSE",
+				Mouse: &editor.MouseEvent{
+					Button:    64,
+					Col:       col,
+					Row:       row,
+					Press:     true,
+					WheelUp:   y > 0,
+					WheelDown: y < 0,
+				},
+			})
+		}
+		return true
+
+	case sdlEventDropFile:
+		path := ev.dropFile()
+		if path == "" {
+			return false
+		}
+		if st.opts.OnOpenFile != nil {
+			if err := st.opts.OnOpenFile(path); err != nil {
+				st.session.SetMessage("Open error: " + err.Error())
+			}
+		} else {
+			if _, err := st.session.OpenFile(path); err != nil {
+				st.session.SetMessage("Open error: " + err.Error())
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func (st *guiState) handleSpecialAction(action SpecialAction) bool {
+	switch action {
+	case ActionQuit:
+		st.session.Quit()
+		return false
+	case ActionCopy:
+		if buf := st.session.ActiveBuffer(); buf != nil {
+			if text := buf.RegionText(); text != "" {
+				sdlSetClipboardText(text)
+				st.session.SetMessage("Copied to clipboard")
+				return true
+			}
+		}
+		return false
+	case ActionPaste:
+		text, err := sdlGetClipboardText()
+		if err != nil || text == "" {
+			return false
+		}
+		text = strings.ReplaceAll(text, "\r\n", "\n")
+		text = strings.ReplaceAll(text, "\r", "\n")
+		if st.session.Minibuffer().Active {
+			for _, r := range text {
+				if r == '\n' {
+					continue
+				}
+				st.session.HandleKey(editor.KeyEvent{Key: string(r), Rune: r})
+			}
+			return true
+		}
+		if buf := st.session.ActiveBuffer(); buf != nil && !buf.ReadOnly() {
+			buf.BreakUndoBoundary()
+			buf.Insert(buf.Point(), text)
+			buf.BreakUndoBoundary()
+			return true
+		}
+		return false
+	case ActionZoomIn:
+		st.adjustFontSize(1, false)
+		return true
+	case ActionZoomOut:
+		st.adjustFontSize(-1, false)
+		return true
+	case ActionZoomReset:
+		st.adjustFontSize(0, true)
+		return true
+	}
+	return false
+}
+
+func (st *guiState) winPosToCell(wx, wy float32) (col, row int) {
+	cellW, cellH := st.fonts.CellSize()
+	px := int(math.Round(float64(wx * st.pixelDensity)))
+	py := int(math.Round(float64(wy * st.pixelDensity)))
+	return PixelToCell(px, py, cellW, cellH, st.cols, st.rows)
+}
+
+func resolveColor(c editor.Color, fallback editor.Color) (r, g, b uint8) {
+	if c.Set && !c.Transparent {
+		return c.R, c.G, c.B
+	}
+	return fallback.R, fallback.G, fallback.B
+}
+
+func (st *guiState) render() error {
+	st.session.Render()
+	scr := st.session.Screen()
+	w, h := scr.Size()
+	cellW, cellH := st.fonts.CellSize()
+
+	bgR, bgG, bgB := resolveColor(editor.DraculaTheme.BG, editor.DraculaTheme.BG)
+	sdlSetRenderDrawColor(st.renderer, bgR, bgG, bgB, 255)
+	sdlRenderClear(st.renderer)
+
+	// Pass 1: Coalesced horizontal background runs.
+	for row := 0; row < h; row++ {
+		y := float32(row * cellH)
+		col := 0
+		for col < w {
+			c := scr.CellAt(col, row)
+			cr, cg, cb := resolveColor(c.BG, editor.DraculaTheme.BG)
+			if (c.Attr & editor.AttrReverse) != 0 {
+				cr, cg, cb = resolveColor(c.FG, editor.DraculaTheme.FG)
+			}
+			end := col + 1
+			for end < w {
+				nc := scr.CellAt(end, row)
+				nr, ng, nb := resolveColor(nc.BG, editor.DraculaTheme.BG)
+				if (nc.Attr & editor.AttrReverse) != 0 {
+					nr, ng, nb = resolveColor(nc.FG, editor.DraculaTheme.FG)
+				}
+				if nr != cr || ng != cg || nb != cb {
+					break
+				}
+				end++
+			}
+			if cr != bgR || cg != bgG || cb != bgB {
+				sdlSetRenderDrawColor(st.renderer, cr, cg, cb, 255)
+				rect := sdlFRect{
+					X: float32(col * cellW),
+					Y: y,
+					W: float32((end - col) * cellW),
+					H: float32(cellH),
+				}
+				sdlRenderFillRect(st.renderer, &rect)
+			}
+			col = end
+		}
+	}
+
+	// Pass 2: Glyphs, split dividers, and underlines.
+	for row := 0; row < h; row++ {
+		y := float32(row * cellH)
+		for col := 0; col < w; col++ {
+			c := scr.CellAt(col, row)
+			if c.Rune == 0 {
+				continue
+			}
+			fgR, fgG, fgB := resolveColor(c.FG, editor.DraculaTheme.FG)
+			if (c.Attr & editor.AttrReverse) != 0 {
+				fgR, fgG, fgB = resolveColor(c.BG, editor.DraculaTheme.BG)
+			}
+			alpha := uint8(255)
+			if (c.Attr & editor.AttrDim) != 0 {
+				alpha = 165
+			}
+
+			if c.Rune == '│' {
+				sdlSetRenderDrawColor(st.renderer, fgR, fgG, fgB, alpha)
+				rect := sdlFRect{X: float32(col*cellW + cellW/2), Y: y, W: 1, H: float32(cellH)}
+				sdlRenderFillRect(st.renderer, &rect)
+				continue
+			}
+
+			if c.Rune != ' ' {
+				bold := (c.Attr & editor.AttrBold) != 0
+				slot, err := st.atlas.Lookup(c.Rune, bold)
+				if err == nil && !slot.Empty {
+					sdlSetTextureColorMod(st.atlasTex, fgR, fgG, fgB)
+					sdlSetTextureAlphaMod(st.atlasTex, alpha)
+					src := sdlFRect{X: float32(slot.X), Y: float32(slot.Y), W: float32(slot.W), H: float32(slot.H)}
+					dst := sdlFRect{X: float32(col * cellW), Y: y, W: float32(slot.W), H: float32(slot.H)}
+					sdlRenderTexture(st.renderer, st.atlasTex, &src, &dst)
+				}
+			}
+
+			if (c.Attr & editor.AttrUnderline) != 0 {
+				spanW := cellW
+				if editor.RuneWidth(c.Rune) == 2 {
+					spanW = cellW * 2
+				}
+				sdlSetRenderDrawColor(st.renderer, fgR, fgG, fgB, alpha)
+				rect := sdlFRect{X: float32(col * cellW), Y: y + float32(cellH-2), W: float32(spanW), H: 1}
+				sdlRenderFillRect(st.renderer, &rect)
+			}
+		}
+	}
+
+	// Pass 3: Cursor block and inline IME preedit overlay.
+	cx, cy, visible := scr.Cursor()
+	imeX := cx * cellW
+	imeY := cy * cellH
+	if visible && cx >= 0 && cy >= 0 && cx < w && cy < h {
+		curCell := scr.CellAt(cx, cy)
+		curW := cellW
+		if editor.RuneWidth(curCell.Rune) == 2 {
+			curW = cellW * 2
+		}
+		fg := editor.DraculaTheme.FG
+		sdlSetRenderDrawColor(st.renderer, fg.R, fg.G, fg.B, 210)
+		rect := sdlFRect{X: float32(cx * cellW), Y: float32(cy * cellH), W: float32(curW), H: float32(cellH)}
+		sdlRenderFillRect(st.renderer, &rect)
+
+		if curCell.Rune != 0 && curCell.Rune != ' ' {
+			if slot, err := st.atlas.Lookup(curCell.Rune, (curCell.Attr&editor.AttrBold) != 0); err == nil && !slot.Empty {
+				bg := editor.DraculaTheme.BG
+				sdlSetTextureColorMod(st.atlasTex, bg.R, bg.G, bg.B)
+				sdlSetTextureAlphaMod(st.atlasTex, 255)
+				src := sdlFRect{X: float32(slot.X), Y: float32(slot.Y), W: float32(slot.W), H: float32(slot.H)}
+				dst := sdlFRect{X: float32(cx * cellW), Y: float32(cy * cellH), W: float32(slot.W), H: float32(slot.H)}
+				sdlRenderTexture(st.renderer, st.atlasTex, &src, &dst)
+			}
+		}
+	}
+
+	if st.preedit != "" && cy >= 0 && cy < h {
+		drawX := cx * cellW
+		drawY := cy * cellH
+		bg := editor.DraculaTheme.Selection
+		fg := editor.DraculaTheme.Yellow
+		runes := []rune(st.preedit)
+		totalW := 0
+		for _, r := range runes {
+			rw := editor.RuneWidth(r)
+			if rw < 1 {
+				rw = 1
+			}
+			totalW += rw * cellW
+		}
+		bgRect := sdlFRect{X: float32(drawX), Y: float32(drawY), W: float32(totalW), H: float32(cellH)}
+		sdlSetRenderDrawColor(st.renderer, bg.R, bg.G, bg.B, 255)
+		sdlRenderFillRect(st.renderer, &bgRect)
+		sdlSetRenderDrawColor(st.renderer, fg.R, fg.G, fg.B, 255)
+		ulRect := sdlFRect{X: float32(drawX), Y: float32(drawY + cellH - 2), W: float32(totalW), H: 2}
+		sdlRenderFillRect(st.renderer, &ulRect)
+
+		curPx := drawX
+		for idx, r := range runes {
+			rw := editor.RuneWidth(r)
+			if rw < 1 {
+				rw = 1
+			}
+			if int32(idx) == st.preeditCursor {
+				imeX = curPx
+			}
+			if slot, err := st.atlas.Lookup(r, false); err == nil && !slot.Empty {
+				sdlSetTextureColorMod(st.atlasTex, fg.R, fg.G, fg.B)
+				sdlSetTextureAlphaMod(st.atlasTex, 255)
+				src := sdlFRect{X: float32(slot.X), Y: float32(slot.Y), W: float32(slot.W), H: float32(slot.H)}
+				dst := sdlFRect{X: float32(curPx), Y: float32(drawY), W: float32(slot.W), H: float32(slot.H)}
+				sdlRenderTexture(st.renderer, st.atlasTex, &src, &dst)
+			}
+			curPx += rw * cellW
+		}
+		if st.preeditCursor >= int32(len(runes)) {
+			imeX = curPx
+		}
+	}
+
+	// Keep OS IME candidate popup anchored to cursor in logical window coordinates.
+	inv := float32(1)
+	if st.pixelDensity > 0 {
+		inv = 1 / st.pixelDensity
+	}
+	imeRect := sdlRect{
+		X: int32(math.Round(float64(float32(imeX) * inv))),
+		Y: int32(math.Round(float64(float32(imeY) * inv))),
+		W: int32(math.Round(float64(float32(cellW) * inv))),
+		H: int32(math.Round(float64(float32(cellH) * inv))),
+	}
+	if !st.hasIMEArea || imeRect != st.lastIMEArea {
+		st.lastIMEArea = imeRect
+		st.hasIMEArea = true
+		sdlSetTextInputArea(st.window, &imeRect, 0)
+	}
+
+	if !sdlRenderPresent(st.renderer) {
+		return sdlLastErr()
+	}
+	return nil
+}
