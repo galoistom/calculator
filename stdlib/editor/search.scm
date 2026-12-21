@@ -68,35 +68,44 @@
         (set! isearch-flash-labels null))))
 
 (define (isearch-run-from! from-off wrap?)
-  (if (= (string-length isearch-query) 0)
-      (begin
-        (set! isearch-match-start #f)
-        (set! isearch-match-end #f)
-        (set! isearch-wrapped? #f)
-        (set! isearch-failed? #f)
-        (editor-set-point! isearch-origin-point)
-        (isearch-refresh-ui!))
-      (let ((res (if isearch-forward?
-                     (editor-search-forward
-                      isearch-query from-off isearch-case-fold? isearch-regexp? isearch-whole-word? wrap?)
-                     (editor-search-backward
-                      isearch-query from-off isearch-case-fold? isearch-regexp? isearch-whole-word? wrap?))))
-        (if res
-            (let ((s (car res))
-                  (e (cadr res))
-                  (wrapped (car (cddddr res))))
-              (set! isearch-match-start s)
-              (set! isearch-match-end e)
-              (set! isearch-wrapped? wrapped)
-              (set! isearch-failed? #f)
-              ;; Position point at match start (backward) or match end (forward) like Emacs
-              (editor-set-point! (if isearch-forward? e s))
-              (isearch-refresh-ui!))
-            (begin
-              (set! isearch-failed? #t)
-              (isearch-refresh-ui!))))))
+  (cond
+   ((= (string-length isearch-query) 0)
+    (set! isearch-match-start #f)
+    (set! isearch-match-end #f)
+    (set! isearch-wrapped? #f)
+    (set! isearch-failed? #f)
+    (editor-set-point! isearch-origin-point)
+    (isearch-refresh-ui!))
+   ;; In Flash mode, restrict strictly to the visible viewport and never scroll/move point.
+   (isearch-flash?
+    (set! isearch-match-start #f)
+    (set! isearch-match-end #f)
+    (set! isearch-wrapped? #f)
+    (isearch-refresh-ui!)
+    (set! isearch-failed? (null? isearch-flash-labels))
+    (editor-minibuffer-set-prompt! (isearch-prompt-string)))
+   (else
+    (let ((res (if isearch-forward?
+                   (editor-search-forward
+                    isearch-query from-off isearch-case-fold? isearch-regexp? isearch-whole-word? wrap?)
+                   (editor-search-backward
+                    isearch-query from-off isearch-case-fold? isearch-regexp? isearch-whole-word? wrap?))))
+      (if res
+          (let ((s (car res))
+                (e (cadr res))
+                (wrapped (car (cddddr res))))
+            (set! isearch-match-start s)
+            (set! isearch-match-end e)
+            (set! isearch-wrapped? wrapped)
+            (set! isearch-failed? #f)
+            ;; Position point at match start (backward) or match end (forward) like Emacs
+            (editor-set-point! (if isearch-forward? e s))
+            (isearch-refresh-ui!))
+          (begin
+            (set! isearch-failed? #t)
+            (isearch-refresh-ui!)))))))
 
-(define (isearch-start! forward?)
+(define (isearch-start-with-flash! forward? flash?)
   (set! isearch-active #t)
   (set! isearch-forward? forward?)
   (set! isearch-query "")
@@ -105,12 +114,15 @@
   (set! isearch-match-end #f)
   (set! isearch-wrapped? #f)
   (set! isearch-failed? #f)
-  (set! isearch-flash? #f)
+  (set! isearch-flash? flash?)
   (set! isearch-flash-labels null)
   (set! isearch-stack null)
   (set! isearch-hist-idx -1)
   (editor-minibuffer-start! (isearch-prompt-string) "")
   (editor-search-clear-overlays!))
+
+(define (isearch-start! forward?)
+  (isearch-start-with-flash! forward? #f))
 
 (define (isearch-finish! keep-point? msg)
   (if (> (string-length isearch-query) 0)
@@ -201,8 +213,8 @@
    ((string=? key "M-w")
     (set! isearch-whole-word? (not isearch-whole-word?))
     (isearch-run-from! (if isearch-match-start isearch-match-start isearch-origin-point) #t))
-   ;; Toggle Flash jump labels (M-j)
-   ((string=? key "M-j")
+   ;; Toggle Flash jump labels (M-j / C-o)
+   ((or (string=? key "M-j") (string=? key "C-o"))
     (set! isearch-flash? (not isearch-flash?))
     (isearch-refresh-ui!))
    ;; Recenter viewport during isearch (C-l)
@@ -253,11 +265,17 @@
 
 (register-special-handler! 'isearch (lambda () isearch-active) isearch-handle-key)
 
-(define-command 'isearch-forward "Incremental search forward (C-s). M-j toggles Flash jump labels."
+(define-command 'isearch-forward "Incremental search forward (C-s). M-j / C-o toggles Flash jump labels."
   (lambda () (isearch-start! #t)))
 
-(define-command 'isearch-backward "Incremental search backward (C-r). M-j toggles Flash jump labels."
+(define-command 'isearch-backward "Incremental search backward (C-r). M-j / C-o toggles Flash jump labels."
   (lambda () (isearch-start! #f)))
+
+(define-command 'isearch-jchar "Start incremental search with Flash jump labels enabled (C-o)."
+  (lambda () (isearch-start-with-flash! #t #t)))
+
+(define-command 'flash-jump "Alias for isearch-jchar (C-o)."
+  (lambda () (isearch-start-with-flash! #t #t)))
 
 ;; ---------------------------------------------------------------------------
 ;; Query Replace (M-%) & Replace String
@@ -484,6 +502,7 @@
 ;; Search keybindings
 (global-set-key! "C-s" 'isearch-forward)
 (global-set-key! "C-r" 'isearch-backward)
+(global-set-key! "C-o" 'isearch-jchar)
 (global-set-key! "M-%" 'query-replace)
 (global-set-key! "M-S" 'search-forward)
 (global-set-key! "M-R" 'search-backward)

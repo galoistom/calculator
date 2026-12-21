@@ -14,6 +14,9 @@ type typeSession struct {
 }
 
 func (c *schemeCompiler) typedStep(code Expr, caller *Environment, expected Expr, session *typeSession, execute bool) evalStep {
+	if _, err := c.ensureTypes(); err != nil {
+		return finish(nil, err)
+	}
 	return c.ready(func() evalStep {
 		prev := typeSession{scope: caller, entries: Nil{}, written: Nil{}, aliases: Nil{}}
 		if session != nil && session.scope != nil {

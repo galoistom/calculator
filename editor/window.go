@@ -210,6 +210,80 @@ func (w *Window) TextWidth(pagerMode bool) int {
 	return tw
 }
 
+// VisibleLineRange returns the half-open logical line range [topLine, endLine)
+// currently visible inside w's viewport, accounting for soft wrap when active.
+func (w *Window) VisibleLineRange(showModeLine, pagerMode bool) (topLine, endLine int) {
+	if w == nil || w.Buffer == nil {
+		return 0, 0
+	}
+	vh := w.ViewportHeight(showModeLine && !pagerMode)
+	if vh <= 0 {
+		return 0, 0
+	}
+	topLine = w.ScrollTop
+	if topLine < 0 {
+		topLine = 0
+	}
+	lc := w.Buffer.LineCount()
+	if topLine >= lc {
+		return lc, lc
+	}
+	if w.TruncateLines {
+		endLine = topLine + vh
+		if endLine > lc {
+			endLine = lc
+		}
+		return topLine, endLine
+	}
+	tw := w.TextWidth(pagerMode)
+	used := 0
+	ln := topLine
+	for ln < lc && used < vh {
+		segs := computeWrapSegments(w.Buffer, ln, tw, w.TabWidth, w.WordWrap, vh-used)
+		used += len(segs)
+		ln++
+	}
+	return topLine, ln
+}
+
+// IsOffsetVisible reports whether offset on logical line is visible inside w's
+// current viewport (both vertically and horizontally / within visible wrapped rows).
+func (w *Window) IsOffsetVisible(line, offset int, showModeLine, pagerMode bool) bool {
+	if w == nil || w.Buffer == nil {
+		return false
+	}
+	topLine, endLine := w.VisibleLineRange(showModeLine, pagerMode)
+	if line < topLine || line >= endLine {
+		return false
+	}
+	tw := w.TextWidth(pagerMode)
+	if w.TruncateLines {
+		visCol := visualColAt(w.Buffer, line, offset, w.TabWidth)
+		return visCol >= w.ScrollLeft && visCol < w.ScrollLeft+tw
+	}
+	vh := w.ViewportHeight(showModeLine && !pagerMode)
+	used := 0
+	for ln := topLine; ln < line; ln++ {
+		segs := computeWrapSegments(w.Buffer, ln, tw, w.TabWidth, w.WordWrap, vh-used)
+		used += len(segs)
+		if used >= vh {
+			return false
+		}
+	}
+	lineStart, lineEnd := w.Buffer.LineBounds(line)
+	relByte := offset - lineStart
+	if relByte < 0 {
+		relByte = 0
+	}
+	segs := computeWrapSegments(w.Buffer, line, tw, w.TabWidth, w.WordWrap, vh-used)
+	if len(segs) == 0 {
+		return false
+	}
+	last := segs[len(segs)-1]
+	lineLen := lineEnd - lineStart
+	return relByte < last.endByte || (last.endByte == lineLen && relByte <= lineLen)
+}
+
 type wrapSegment struct {
 	startByte    int // relative to line start
 	endByte      int // relative to line start

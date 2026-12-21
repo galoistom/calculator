@@ -164,11 +164,15 @@ func initEnvironment(ioState *ports) (*Environment, error) {
 }
 
 func sessionEnvironment(ioState *ports, standard bool) (*Environment, error) {
+	return sessionEnvironmentOptions(ioState, standard, true)
+}
+
+func sessionEnvironmentOptions(ioState *ports, standard, eagerTypes bool) (*Environment, error) {
 	env := primitiveEnvironment(ioState)
 	var interaction *Environment
 	if standard {
 		var err error
-		interaction, err = loadLibrary(env)
+		interaction, err = loadLibraryWithTypes(env, eagerTypes)
 		if err != nil {
 			return nil, err
 		}

@@ -247,7 +247,8 @@ func TestFindMatchesInLinesViewportScoped(t *testing.T) {
 func TestComputeFlashLabelsAndCollisionAvoidance(t *testing.T) {
 	// Successors are 'a', 'S' (-> 's'), 'd', and EOL.
 	// FlashAlphabet starts with "asdghkl...", so 'a', 's', 'd' MUST be skipped!
-	// Assigned labels must start with 'g', 'h', 'k', 'l'.
+	// With cursor at offset 0, matches at 0, 5, 10, 15 are prioritized farthest-first:
+	// 15 -> 'g', 10 -> 'h', 5 -> 'k', 0 -> 'l'.
 	buf := NewBuffer("flash", "fooa fooS food foo")
 	matches, err := FindMatchesInLines(buf, "foo", 0, 1, SearchOptions{})
 	if err != nil {
@@ -262,30 +263,37 @@ func TestComputeFlashLabelsAndCollisionAvoidance(t *testing.T) {
 		t.Fatalf("len(labels) = %d, want 4", len(labels))
 	}
 
-	wantLabels := []rune{'g', 'h', 'k', 'l'}
-	for i, want := range wantLabels {
-		if labels[i].Label != want {
-			t.Fatalf("label[%d] = %q, want %q (all=%+v)", i, labels[i].Label, want, labels)
+	wantOrder := []struct {
+		label rune
+		match SearchMatch
+		col   int
+	}{
+		{'g', matches[3], 15},
+		{'h', matches[2], 10},
+		{'k', matches[1], 5},
+		{'l', matches[0], 0},
+	}
+	for i, w := range wantOrder {
+		if labels[i].Label != w.label {
+			t.Fatalf("label[%d] = %q, want %q (all=%+v)", i, labels[i].Label, w.label, labels)
 		}
-		if labels[i].Match != matches[i] {
-			t.Fatalf("label[%d].Match = %+v, want %+v", i, labels[i].Match, matches[i])
+		if labels[i].Match != w.match {
+			t.Fatalf("label[%d].Match = %+v, want %+v", i, labels[i].Match, w.match)
+		}
+		if labels[i].ReplaceByteCol != w.col || labels[i].VisualCol != w.col {
+			t.Fatalf("label[%d] pos = %+v, want byteCol=%d visCol=%d", i, labels[i], w.col, w.col)
 		}
 	}
 
-	// First 3 matches have successor chars at match.End; 4th is at EOF so label sits on last rune ('o' at offset 17).
-	if labels[0].ReplaceByteCol != 3 || labels[0].VisualCol != 3 {
-		t.Fatalf("label[0] pos = %+v, want byteCol=3 visCol=3", labels[0])
-	}
-	if labels[1].ReplaceByteCol != 8 || labels[1].VisualCol != 8 {
-		t.Fatalf("label[1] pos = %+v, want byteCol=8 visCol=8", labels[1])
-	}
-	if labels[3].ReplaceByteCol != 17 || labels[3].VisualCol != 17 {
-		t.Fatalf("label[3] at EOL/EOF should sit on last rune of match (17), got %+v", labels[3])
+	// From cursor at offset 15, offset 0 is farthest so it gets 'g'.
+	fromEnd := ComputeFlashLabelsFrom(buf, matches, 15)
+	if len(fromEnd) != 4 || fromEnd[0].Label != 'g' || fromEnd[0].Match.Start != 0 {
+		t.Fatalf("fromEnd[0] = %+v, want label 'g' at Start=0", fromEnd[0])
 	}
 
 	// LookupFlashLabel works and returns false for skipped/unassigned runes.
 	fl, ok := LookupFlashLabel(labels, 'g')
-	if !ok || fl.Match.Start != 0 {
+	if !ok || fl.Match.Start != 15 {
 		t.Fatalf("LookupFlashLabel('g') = %+v, %v", fl, ok)
 	}
 	if _, ok := LookupFlashLabel(labels, 'a'); ok {
@@ -294,9 +302,8 @@ func TestComputeFlashLabelsAndCollisionAvoidance(t *testing.T) {
 }
 
 func TestComputeFlashLabelsCJKAndEOL(t *testing.T) {
-	// Line 0: "你好世界" (each CJK rune is 3 bytes, width 2). Match "你好" at [0,6):
-	// successor is '世' at byte 6, visual col 4.
-	// Line 1: "\t你好" (tab width 4, "你好" ends at EOL -> label on '好' at byte 4, visual col 6).
+	// Line 0: "你好世界" (byte 0, visual col 0).
+	// Line 1: "\t你好" (byte 1, visual col 4) — farther from Point()=0, so allocated first.
 	buf := NewBuffer("cjk", "你好世界\n\t你好")
 	matches, err := FindMatchesInLines(buf, "你好", 0, 2, SearchOptions{})
 	if err != nil {
@@ -306,16 +313,16 @@ func TestComputeFlashLabelsCJKAndEOL(t *testing.T) {
 	if len(labels) != 2 {
 		t.Fatalf("len(labels) = %d, want 2", len(labels))
 	}
-	if labels[0].Line != 0 || labels[0].ReplaceByteCol != 6 || labels[0].VisualCol != 4 {
-		t.Fatalf("label[0] = %+v, want Line=0 ReplaceByteCol=6 VisualCol=4", labels[0])
+	if labels[0].Line != 1 || labels[0].ReplaceByteCol != 1 || labels[0].VisualCol != 4 {
+		t.Fatalf("label[0] = %+v, want Line=1 ReplaceByteCol=1 VisualCol=4", labels[0])
 	}
-	if labels[1].Line != 1 || labels[1].ReplaceByteCol != 4 || labels[1].VisualCol != 6 {
-		t.Fatalf("label[1] = %+v, want Line=1 ReplaceByteCol=4 VisualCol=6", labels[1])
+	if labels[1].Line != 0 || labels[1].ReplaceByteCol != 0 || labels[1].VisualCol != 0 {
+		t.Fatalf("label[1] = %+v, want Line=0 ReplaceByteCol=0 VisualCol=0", labels[1])
 	}
 }
 
 func TestComputeFlashLabelsExhaustion(t *testing.T) {
-	// More than 26 matches should cap cleanly at len(FlashAlphabet) without panic.
+	// More than 26 matches should cap cleanly at len(FlashAlphabet) and assign to the 26 farthest matches.
 	buf := NewBuffer("many", strings.Repeat("1 ", 40))
 	matches, err := FindMatchesInLines(buf, "1", 0, 1, SearchOptions{})
 	if err != nil {
@@ -324,6 +331,15 @@ func TestComputeFlashLabelsExhaustion(t *testing.T) {
 	labels := ComputeFlashLabels(buf, matches)
 	if len(labels) != len(FlashAlphabet) {
 		t.Fatalf("len(labels) = %d, want %d", len(labels), len(FlashAlphabet))
+	}
+	if labels[0].Match != matches[39] {
+		t.Fatalf("expected farthest match (index 39) to get first label, got %+v", labels[0])
+	}
+	// Closest matches (0..13) were beyond the 26-label budget.
+	for _, fl := range labels {
+		if fl.Match.Start < matches[14].Start {
+			t.Fatalf("close match %+v should not steal budget from farther matches", fl)
+		}
 	}
 }
 

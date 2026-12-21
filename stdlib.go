@@ -21,6 +21,10 @@ var editorSources = []string{
 }
 
 func loadLibrary(builtins *Environment) (*Environment, error) {
+	return loadLibraryWithTypes(builtins, true)
+}
+
+func loadLibraryWithTypes(builtins *Environment, eagerTypes bool) (*Environment, error) {
 	env := NewEnvironment(builtins)
 	// Keep the dependency order explicit. Control macros use list searches.
 	if err := loadSources(env,
@@ -34,19 +38,28 @@ func loadLibrary(builtins *Environment) (*Environment, error) {
 	); err != nil {
 		return nil, err
 	}
-	types, err := newTypeLibrary(env)
-	if err != nil {
+	if err := registerCore(builtins, env); err != nil {
 		return nil, err
 	}
-	for _, name := range typeExports {
-		value, err := types.Lookup(name)
-		if err != nil {
+	if eagerTypes {
+		if _, err := env.compiler.ensureTypes(); err != nil {
 			return nil, err
 		}
-		env.Define(name, value)
+		return NewEnvironment(env), nil
 	}
-	if err := registerCore(builtins, env, types); err != nil {
-		return nil, err
+	for _, exportName := range typeExports {
+		name := exportName
+		env.Define(name, contextualAction{name, func(args []Expr, caller *Environment) evalStep {
+			types, err := env.compiler.ensureTypes()
+			if err != nil {
+				return finish(nil, err)
+			}
+			proc, err := types.Lookup(name)
+			if err != nil {
+				return finish(nil, err)
+			}
+			return tailCall(proc, args, caller)
+		}})
 	}
 	return NewEnvironment(env), nil
 }

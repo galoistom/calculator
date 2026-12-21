@@ -710,7 +710,7 @@ func TestEditorIsearchAndFlashJump(t *testing.T) {
 	}
 	// Verify successor-character avoidance: neither 'p' nor 'r' may be assigned as a Flash label!
 	apricotOff := strings.Index(content, "apricot")
-	apricotCol := apricotOff + len("ap") // label placed on successor rune 'r'
+	apricotCol := apricotOff // label placed at start of match ("apricot")
 	var apricotLabel rune
 	for _, ov := range overlays {
 		if ov.Rune == 'p' || ov.Rune == 'r' {
@@ -746,6 +746,105 @@ func TestEditorIsearchAndFlashJump(t *testing.T) {
 	}
 	if len(sess.Overlays()) != 0 || len(sess.SearchSpans()) != 0 {
 		t.Fatal("expected overlays and search spans cleared after Flash jump")
+	}
+
+	// Direct C-o (isearch-jchar): immediately starts isearch with [Flash] active (no M-j needed!).
+	buf.SetPoint(0)
+	sendKeys(app, "C-o")
+	if !sess.Minibuffer().Active || !strings.Contains(sess.Minibuffer().Prompt, "[Flash]") {
+		t.Fatalf("expected C-o to start isearch with [Flash] prompt immediately, got active=%v prompt=%q",
+			sess.Minibuffer().Active, sess.Minibuffer().Prompt)
+	}
+	sendText(app, "ap")
+	directOverlays := sess.Overlays()
+	if len(directOverlays) < 2 {
+		t.Fatalf("expected C-o + 'ap' to populate Flash overlays immediately, got %d", len(directOverlays))
+	}
+	var directLabel rune
+	for _, ov := range directOverlays {
+		if ov.Line == 0 && ov.Col == apricotCol {
+			directLabel = ov.Rune
+		}
+	}
+	if directLabel == 0 {
+		t.Fatalf("could not locate C-o Flash overlay for 'apricot' at col %d", apricotCol)
+	}
+	sendKeys(app, string(directLabel))
+	if buf.Point() != apricotOff || sess.Minibuffer().Active {
+		t.Fatalf("after C-o Flash jump point=%d (want %d), minibuffer=%v", buf.Point(), apricotOff, sess.Minibuffer().Active)
+	}
+}
+
+func TestEditorFlashViewportAndFarthestPriority(t *testing.T) {
+	// 80x24 window -> 22 visible buffer rows (lines 0..21).
+	// Put target "hit" on line 0 (near cursor), line 2 (horizontally off-screen at col 100),
+	// line 20 (farthest visible), and line 50 (vertically off-screen), plus an off-screen-only word "faraway" on line 50.
+	var lines []string
+	for i := 0; i < 60; i++ {
+		switch i {
+		case 0:
+			lines = append(lines, "hit near cursor")
+		case 2:
+			lines = append(lines, strings.Repeat("x", 100)+"hit_hidden")
+		case 20:
+			lines = append(lines, "bottom visible hit target")
+		case 50:
+			lines = append(lines, "offscreen hit and faraway")
+		default:
+			lines = append(lines, "plain line content")
+		}
+	}
+	app := newTestEditorApp(t, "viewport.txt", strings.Join(lines, "\n"))
+	sess := app.Session()
+	buf := sess.ActiveBuffer()
+	buf.SetPoint(0)
+
+	// 1. Typing a query that exists ONLY off-screen (line 50) in C-o Flash mode must NOT scroll!
+	sendKeys(app, "C-o")
+	sendText(app, "faraway")
+	if sess.ActiveWindow().ScrollTop != 0 || buf.Point() != 0 {
+		t.Fatalf("C-o Flash scrolled off-screen: ScrollTop=%d Point=%d", sess.ActiveWindow().ScrollTop, buf.Point())
+	}
+	if !strings.Contains(sess.Minibuffer().Prompt, "Failing") {
+		t.Fatalf("expected Failing in prompt for off-screen-only query, got %q", sess.Minibuffer().Prompt)
+	}
+	if len(sess.Overlays()) != 0 {
+		t.Fatalf("expected 0 overlays for off-screen-only query, got %+v", sess.Overlays())
+	}
+	sendKeys(app, "C-g")
+
+	// 2. Typing "hit" in C-o Flash mode:
+	// - Off-screen line 50 and horizontally off-screen col 100 (line 2) must NOT get overlays.
+	// - Farthest visible match (line 20) MUST get the first Flash alphabet rune ('a') before line 0!
+	sendKeys(app, "C-o")
+	sendText(app, "hit")
+	if sess.ActiveWindow().ScrollTop != 0 || buf.Point() != 0 {
+		t.Fatalf("C-o Flash moved viewport/point: ScrollTop=%d Point=%d", sess.ActiveWindow().ScrollTop, buf.Point())
+	}
+	ovs := sess.Overlays()
+	if len(ovs) != 2 {
+		t.Fatalf("expected exactly 2 visible Flash overlays (line 0 and line 20), got %d: %+v", len(ovs), ovs)
+	}
+	var line0Lbl, line20Lbl rune
+	for _, ov := range ovs {
+		if ov.Line == 2 || ov.Line == 50 {
+			t.Fatalf("off-screen match got Flash overlay: %+v", ov)
+		}
+		if ov.Line == 0 {
+			line0Lbl = ov.Rune
+		}
+		if ov.Line == 20 {
+			line20Lbl = ov.Rune
+		}
+	}
+	if line20Lbl != 'a' {
+		t.Fatalf("expected farthest visible match (line 20) to get first Flash label 'a', got %q (line0=%q)", line20Lbl, line0Lbl)
+	}
+	// Jumping with 'a' lands on line 20's "hit"!
+	sendKeys(app, string(line20Lbl))
+	gotLine, _ := buf.OffsetToLineCol(buf.Point())
+	if gotLine != 20 {
+		t.Fatalf("after jumping with %q expected line 20, got line %d", line20Lbl, gotLine)
 	}
 }
 
@@ -1127,5 +1226,28 @@ func TestEditorUniversalArgKbdMacroCaseHelpDisplayAndInitFile(t *testing.T) {
 	sendText(skipApp, "my-custom-greeting\r")
 	if skipApp.Session().ActiveBuffer().Text() != "HELLO-FROM-INIT" {
 		t.Fatalf("after M-x load-init-file custom command did not run: %q", skipApp.Session().ActiveBuffer().Text())
+	}
+}
+
+func TestEditorFastStartupNoCompilerBootstrap(t *testing.T) {
+	app := newTestEditorApp(t, "test.scm", "(: inc (-> Integer Integer))\n(define (inc x) (+ x 1))\n(inc 41)")
+	comp := findCompiler(app.Env())
+	if comp == nil {
+		t.Fatal("missing schemeCompiler")
+	}
+	if comp.active.env != nil {
+		t.Fatal("expected stdlib/compiler.scm NOT to bootstrap during editor startup")
+	}
+	if comp.infer != nil || comp.typesEnv != nil {
+		t.Fatal("expected stdlib/types/*.scm NOT to load eagerly during editor startup")
+	}
+
+	// Triggering C-c C-t lazily loads the type checker and works cleanly.
+	sendKeys(app, "C-c", "C-t")
+	if comp.infer == nil || comp.typesEnv == nil {
+		t.Fatal("expected C-c C-t to lazily load the type library")
+	}
+	if !strings.Contains(app.Session().Message(), "Integer") {
+		t.Fatalf("expected inferred type Integer after C-c C-t, got %q", app.Session().Message())
 	}
 }

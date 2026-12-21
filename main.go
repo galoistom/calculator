@@ -13,12 +13,6 @@ import (
 
 func main() {
 	show = true
-	var err error
-	environment, err = InitEnvironment()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
 	var opt, bootstrap, useVM bool
 flags:
 	for i := 1; i < len(os.Args); {
@@ -36,6 +30,19 @@ flags:
 			break flags
 		}
 		os.Args = append(os.Args[:i], os.Args[i+1:]...)
+	}
+	if !bootstrap && len(os.Args) > 1 && os.Args[1] == "--edit" {
+		if err := runEditorCLI(os.Args[2:], opt, false); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	var err error
+	environment, err = InitEnvironment()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 	if bootstrap {
 		if err := bootstrapTyped(environment, os.Stderr); err != nil {

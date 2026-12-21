@@ -73,6 +73,9 @@ func bindingTypes(env *Environment, session *typeSession) map[string]string {
 	if env.parent.compiler == nil {
 		return out
 	}
+	if env.parent.compiler.infer == nil {
+		_, _ = env.parent.compiler.ensureTypes()
+	}
 	infer, ok := env.parent.compiler.infer.(Procedure)
 	if !ok {
 		return out

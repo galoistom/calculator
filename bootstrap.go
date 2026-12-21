@@ -73,6 +73,11 @@ func readInterface(name string) (*moduleInterface, error) {
 // Each generation expands and checks the next one before installing any
 // of its procedures. No user environment supplies private host operations.
 func (c *schemeCompiler) checkedModule(name string, source Expr, host *Environment) (*Environment, error) {
+	if c.infer == nil {
+		if _, err := c.ensureTypes(); err != nil {
+			return nil, err
+		}
+	}
 	m, err := readInterface(name)
 	if err != nil {
 		return nil, err
@@ -153,6 +158,9 @@ func (c schemeCompiler) verifyGeneration() error {
 func bootstrapTyped(env *Environment, out io.Writer) error {
 	standard := env.parent
 	c := standard.compiler
+	if _, err := c.ensureTypes(); err != nil {
+		return err
+	}
 	if _, err := run(c.ready(func() evalStep { return returned(Boolean(true)) })); err != nil {
 		return err
 	}
@@ -222,6 +230,7 @@ func bootstrapTyped(env *Environment, out io.Writer) error {
 		exports[name] = proc
 	}
 	// registerCore closures retain the original compiler pointer.
+	c.typesEnv = types
 	*standard.compiler = *c
 	standard.expander = c.expander
 	for name, proc := range exports {

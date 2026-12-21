@@ -235,7 +235,7 @@ func NewEditorAppWithOptions(width, height int, initial *editor.Buffer, opts Edi
 		in:  &Port{reader: bufio.NewReader(strings.NewReader("")), ready: true},
 		out: &Port{writer: evalOut},
 	}
-	baseEnv, err := sessionEnvironment(ioState, true)
+	baseEnv, err := sessionEnvironmentOptions(ioState, true, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1732,21 +1732,14 @@ func (a *EditorApp) registerPrimitives() {
 			a.session.SetOverlays(nil)
 			return Nil{}, nil
 		}
-		// Ensure cursor is visible first so ScrollTop reflects the viewport that will render.
-		w.Point = buf.Point()
-		w.EnsureCursorVisible(a.session.ShowModeLine, a.session.PagerMode)
-		a.session.Frame().ScrollLine = w.ScrollTop
-
-		vh := a.activeViewportHeight()
-		topLine := w.ScrollTop
-		if topLine < 0 {
-			topLine = 0
-		}
-		endLine := topLine + vh
-		if lc := buf.LineCount(); endLine > lc {
-			endLine = lc
+		// In Flash mode, stay locked to the current viewport instead of scrolling away.
+		if !flash {
+			w.Point = buf.Point()
+			w.EnsureCursorVisible(a.session.ShowModeLine, a.session.PagerMode)
+			a.session.Frame().ScrollLine = w.ScrollTop
 		}
 
+		topLine, endLine := w.VisibleLineRange(a.session.ShowModeLine, a.session.PagerMode)
 		matches, err := editor.FindMatchesInLines(buf, query, topLine, endLine, opts)
 		if err != nil {
 			a.session.SetSearchSpans(nil)
@@ -1754,10 +1747,17 @@ func (a *EditorApp) registerPrimitives() {
 			return Nil{}, nil
 		}
 
+		visibleMatches := make([]editor.SearchMatch, 0, len(matches))
+		for _, m := range matches {
+			if w.IsOffsetVisible(m.Line, m.Start, a.session.ShowModeLine, a.session.PagerMode) {
+				visibleMatches = append(visibleMatches, m)
+			}
+		}
+
 		theme := editor.DraculaTheme
 		curMatchBG := editor.Hex(0xffb86c) // Dracula orange for active match
 		spansByLine := make(map[int][]editor.Span)
-		for _, m := range matches {
+		for _, m := range visibleMatches {
 			isCur := m.Start == curStart && m.End == curEnd
 			bg := theme.Yellow
 			if isCur {
@@ -1787,12 +1787,12 @@ func (a *EditorApp) registerPrimitives() {
 		}
 		a.session.SetSearchSpans(spansByLine)
 
-		if !flash || len(matches) == 0 {
+		if !flash || len(visibleMatches) == 0 {
 			a.session.SetOverlays(nil)
 			return Nil{}, nil
 		}
 
-		flashLabels := editor.ComputeFlashLabels(buf, matches)
+		flashLabels := editor.ComputeFlashLabelsFrom(buf, visibleMatches, buf.Point())
 		overlays := make([]editor.OverlayCell, 0, len(flashLabels))
 		pairs := make([]Expr, 0, len(flashLabels))
 		for _, fl := range flashLabels {

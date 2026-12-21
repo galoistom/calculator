@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"regexp"
 	"regexp/syntax"
+	"sort"
 	"unicode"
 	"unicode/utf8"
 )
@@ -1562,27 +1563,48 @@ func searchVisualColAt(buf *Buffer, lineStart, targetOffset int) int {
 }
 
 // ComputeFlashLabels allocates single-key Flash jump labels for visible matches
-// using the kitty-qemacs successor-character collision-avoidance algorithm.
+// relative to buf.Point() using ComputeFlashLabelsFrom.
+func ComputeFlashLabels(buf *Buffer, matches []SearchMatch) []FlashLabel {
+	if buf == nil {
+		return nil
+	}
+	return ComputeFlashLabelsFrom(buf, matches, buf.Point())
+}
+
+// ComputeFlashLabelsFrom allocates single-key Flash jump labels for visible matches
+// using the kitty-qemacs successor-character collision-avoidance algorithm,
+// prioritizing matches farther from cursorOffset first so distant targets receive
+// the primary jump keys and the 26-label budget.
 //
 // Pass A collects the lowercased rune immediately following each visible match
 // (at match.End) into a collision set so typing a valid continuation of the
 // search query never accidentally triggers a Flash jump.
 //
-// Pass B assigns each match the next unused rune from FlashAlphabet not in the
-// collision set, placing the label on the rune immediately after match.End (or
-// on the match's last rune if match.End is at EOL/EOF).
-func ComputeFlashLabels(buf *Buffer, matches []SearchMatch) []FlashLabel {
+// Pass B sorts matches by descending distance from cursorOffset and assigns each
+// match the next unused rune from FlashAlphabet not in the collision set, placing
+// the label on the first rune of the match (match.Start).
+func ComputeFlashLabelsFrom(buf *Buffer, matches []SearchMatch, cursorOffset int) []FlashLabel {
 	if buf == nil || len(matches) == 0 {
 		return nil
 	}
 	total := buf.Len()
+	if cursorOffset < 0 {
+		cursorOffset = 0
+	}
+	if cursorOffset > total {
+		cursorOffset = total
+	}
+	cursorLine := buf.OffsetToLine(cursorOffset)
 
-	// Pass A: gather lowercased successor runes immediately following visible matches.
+	// Pass A: gather lowercased successor runes immediately following visible matches,
+	// and collect valid matches to prioritize farthest-first from cursorOffset.
 	var succSet [256]bool
+	ordered := make([]SearchMatch, 0, len(matches))
 	for _, m := range matches {
 		if m.Start < 0 || m.End <= m.Start || m.End > total {
 			continue
 		}
+		ordered = append(ordered, m)
 		if m.End < total {
 			r, sz := searchRuneAt(buf, m.End)
 			if sz > 0 {
@@ -1593,14 +1615,34 @@ func ComputeFlashLabels(buf *Buffer, matches []SearchMatch) []FlashLabel {
 			}
 		}
 	}
+	if len(ordered) == 0 {
+		return nil
+	}
+
+	absInt := func(x int) int {
+		if x < 0 {
+			return -x
+		}
+		return x
+	}
+	sort.SliceStable(ordered, func(i, j int) bool {
+		di := absInt(ordered[i].Start - cursorOffset)
+		dj := absInt(ordered[j].Start - cursorOffset)
+		if di != dj {
+			return di > dj
+		}
+		li := absInt(ordered[i].Line - cursorLine)
+		lj := absInt(ordered[j].Line - cursorLine)
+		if li != lj {
+			return li > lj
+		}
+		return ordered[i].Start < ordered[j].Start
+	})
 
 	// Pass B: assign next non-colliding FlashAlphabet rune and compute label position.
-	labels := make([]FlashLabel, 0, len(matches))
+	labels := make([]FlashLabel, 0, len(ordered))
 	alphaIdx := 0
-	for _, m := range matches {
-		if m.Start < 0 || m.End <= m.Start || m.End > total {
-			continue
-		}
+	for _, m := range ordered {
 		for alphaIdx < len(FlashAlphabet) && succSet[FlashAlphabet[alphaIdx]] {
 			alphaIdx++
 		}
@@ -1610,25 +1652,7 @@ func ComputeFlashLabels(buf *Buffer, matches []SearchMatch) []FlashLabel {
 		lbl := rune(FlashAlphabet[alphaIdx])
 		alphaIdx++
 
-		labelOff := m.End
-		atEOL := m.End >= total
-		if !atEOL {
-			if b, ok := searchByteAt(buf, m.End); !ok || b == '\n' {
-				atEOL = true
-			}
-		}
-		if atEOL {
-			labelOff = searchPrevRuneOffset(buf, m.End)
-			if labelOff < m.Start {
-				labelOff = m.Start
-			}
-			if b, ok := searchByteAt(buf, labelOff); ok && b == '\n' && labelOff > m.Start {
-				prev := searchPrevRuneOffset(buf, labelOff)
-				if prev >= m.Start {
-					labelOff = prev
-				}
-			}
-		}
+		labelOff := m.Start
 
 		line := buf.OffsetToLine(labelOff)
 		lineStart, _ := buf.LineBounds(line)

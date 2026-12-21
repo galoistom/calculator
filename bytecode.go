@@ -243,11 +243,17 @@ func ExpandCore(expr Expr, env *Environment) (Expr, error) {
 // CompileExpr expands surface Scheme code to Core (optionally optimizing if enabled on env)
 // and compiles it into a VMChunk.
 func CompileExpr(expr Expr, env *Environment) (*VMChunk, error) {
+	c := findCompiler(env)
+	if c == nil || !c.opt {
+		if core, ok := fastLowerToCore(expr, env); ok {
+			return CompileCore(core, env)
+		}
+	}
 	core, err := ExpandCore(expr, env)
 	if err != nil {
 		return nil, err
 	}
-	if c := findCompiler(env); c != nil && c.opt {
+	if c != nil && c.opt {
 		core, err = run(c.rewrite(core, env, false, false))
 		if err != nil {
 			return nil, err
