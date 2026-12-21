@@ -248,6 +248,11 @@ func DiredCopy(src, dst string) error {
 	if info.IsDir() && diredIsSubpath(absSrc, absDst) {
 		return errors.New("dired: cannot copy directory into itself")
 	}
+	if !info.IsDir() && info.Mode()&fs.ModeSymlink == 0 {
+		if dstInfo, statErr := os.Stat(absDst); statErr == nil && os.SameFile(info, dstInfo) {
+			return errors.New("dired: source and destination are the same file")
+		}
+	}
 	return diredCopyEntry(absSrc, absDst, info)
 }
 
@@ -262,15 +267,36 @@ func diredCopyEntry(src, dst string, info fs.FileInfo) error {
 		if err := os.Symlink(target, dst); err == nil {
 			return nil
 		} else {
-			// Fall back to copying target content on platforms without symlink permission.
+			if errors.Is(err, os.ErrExist) {
+				return err
+			}
+			// Only fall back to copying target content on permission/unsupported errors
+			// (e.g., platforms without symlink creation privilege).
+			if !errors.Is(err, os.ErrPermission) && !errors.Is(err, errors.ErrUnsupported) {
+				return err
+			}
 			targetInfo, statErr := os.Stat(src)
 			if statErr != nil {
 				return err
 			}
-			if targetInfo.IsDir() && diredIsSubpath(src, dst) {
+			resolvedSrc, evalErr := filepath.EvalSymlinks(src)
+			if evalErr != nil {
 				return err
 			}
-			return diredCopyEntry(src, dst, targetInfo)
+			resolvedSrc, absErr := filepath.Abs(resolvedSrc)
+			if absErr != nil {
+				return err
+			}
+			if targetInfo.IsDir() {
+				checkDst := dst
+				if parentResolved, pErr := filepath.EvalSymlinks(filepath.Dir(dst)); pErr == nil {
+					checkDst = filepath.Join(parentResolved, filepath.Base(dst))
+				}
+				if diredIsSubpath(resolvedSrc, checkDst) {
+					return errors.New("dired: cannot copy directory into itself")
+				}
+			}
+			return diredCopyEntry(resolvedSrc, dst, targetInfo)
 		}
 	case info.IsDir():
 		perm := mode.Perm()

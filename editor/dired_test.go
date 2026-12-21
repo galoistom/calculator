@@ -307,7 +307,8 @@ func TestDiredFileOperations(t *testing.T) {
 		}
 	}
 
-	// Copy symlink preserves link target when supported.
+	// Copy symlink preserves link target when supported, and fails without
+	// overwriting/truncating existing destinations or targets.
 	srcLink := filepath.Join(root, "link-src")
 	dstLink := filepath.Join(root, "link-dst")
 	if err := os.Symlink(srcFile, srcLink); err == nil {
@@ -320,6 +321,29 @@ func TestDiredFileOperations(t *testing.T) {
 		}
 		if gotTarget != srcFile {
 			t.Errorf("copied symlink target = %q, want %q", gotTarget, srcFile)
+		}
+
+		// Copying symlink over an existing regular file must fail and leave both files intact.
+		existingFile := filepath.Join(root, "existing.txt")
+		if err := os.WriteFile(existingFile, []byte("keep-me"), 0o644); err != nil {
+			t.Fatalf("write existing.txt: %v", err)
+		}
+		if err := DiredCopy(srcLink, existingFile); err == nil {
+			t.Error("DiredCopy(symlink, existingFile) should return an error")
+		}
+		if got, err := os.ReadFile(existingFile); err != nil || string(got) != "keep-me" {
+			t.Errorf("existingFile modified: got %q, err=%v", string(got), err)
+		}
+		if got, err := os.ReadFile(srcFile); err != nil || string(got) != "hello dired" {
+			t.Errorf("symlink target modified: got %q, err=%v", string(got), err)
+		}
+
+		// Copying symlink over another symlink to the same target must fail and NOT truncate target.
+		if err := DiredCopy(srcLink, dstLink); err == nil {
+			t.Error("DiredCopy(symlink, existingSymlink) should return an error")
+		}
+		if got, err := os.ReadFile(srcFile); err != nil || string(got) != "hello dired" {
+			t.Errorf("symlink target truncated/modified: got %q, err=%v", string(got), err)
 		}
 	}
 
