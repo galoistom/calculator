@@ -134,6 +134,55 @@ func TestSearchRegexpAndAnchors(t *testing.T) {
 	}
 }
 
+func TestSearchRegexpAnchoredProbeRegressions(t *testing.T) {
+	// 1. SearchForward with a+\b starting mid-run.
+	m, ok, err := SearchForward(NewBuffer("t", "aa"), `a+\b`, 1, SearchOptions{Regexp: true})
+	if err != nil || !ok || m.Start != 1 || m.End != 2 {
+		t.Fatalf(`a+\b from offset 1: m=%+v ok=%v err=%v, want [1,2)`, m, ok, err)
+	}
+
+	// 2. SearchForward with .+\b starting after prefix.
+	m, ok, err = SearchForward(NewBuffer("t", "a b"), `.+\b`, 2, SearchOptions{Regexp: true})
+	if err != nil || !ok || m.Start != 2 || m.End != 3 {
+		t.Fatalf(`.+\b from offset 2: m=%+v ok=%v err=%v, want [2,3)`, m, ok, err)
+	}
+
+	// 3. ReplaceAll with (a+)\b starting at offset 1, checking both $0 and $1.
+	b3 := NewBuffer("t", "aa")
+	n, err := ReplaceAll(b3, `(a+)\b`, "[$1|$0]", 1, SearchOptions{Regexp: true})
+	if err != nil || n != 1 || b3.Text() != "a[a|a]" {
+		t.Fatalf(`ReplaceAll (a+)\b: n=%d err=%v text=%q, want 1 / "a[a|a]"`, n, err, b3.Text())
+	}
+
+	// 4. OccurLines with ^a|.+\b must find both "a" [0,1) and "b" [1,2).
+	entries, err := OccurLines(NewBuffer("t", "ab"), `^a|.+\b`, SearchOptions{Regexp: true})
+	if err != nil || len(entries) != 1 || len(entries[0].Matches) != 2 {
+		t.Fatalf(`OccurLines ^a|.+\b: entries=%+v err=%v`, entries, err)
+	}
+	if entries[0].Matches[0].Start != 0 || entries[0].Matches[0].End != 1 ||
+		entries[0].Matches[1].Start != 1 || entries[0].Matches[1].End != 2 {
+		t.Fatalf(`OccurLines ^a|.+\b matches=%+v, want [0,1) and [1,2)`, entries[0].Matches)
+	}
+
+	// 5. Combined start+end boundary: ^foo\B on "x\nfoobar" from offset 2 must match [2,5),
+	//    while on "xxfoobar" from offset 2 must NOT match.
+	m, ok, err = SearchForward(NewBuffer("t", "x\nfoobar"), `^foo\B`, 2, SearchOptions{Regexp: true})
+	if err != nil || !ok || m.Start != 2 || m.End != 5 {
+		t.Fatalf(`^foo\B on "x\nfoobar": m=%+v ok=%v err=%v, want [2,5)`, m, ok, err)
+	}
+	_, ok, err = SearchForward(NewBuffer("t", "xxfoobar"), `^foo\B`, 2, SearchOptions{Regexp: true})
+	if err != nil || ok {
+		t.Fatalf(`^foo\B on "xxfoobar" should not match: ok=%v err=%v`, ok, err)
+	}
+
+	// 6. OccurLines with trailing \B anchor (a|foo\B on "afoob").
+	entries, err = OccurLines(NewBuffer("t", "afoob"), `a|foo\B`, SearchOptions{Regexp: true})
+	if err != nil || len(entries) != 1 || len(entries[0].Matches) != 2 ||
+		entries[0].Matches[1].Start != 1 || entries[0].Matches[1].End != 4 {
+		t.Fatalf(`OccurLines a|foo\B: entries=%+v err=%v`, entries, err)
+	}
+}
+
 func TestSearchUTF8CJKPositions(t *testing.T) {
 	buf := NewBuffer("cjk", "前缀 你好世界 后缀\n第二行 你好 结束")
 	matches, err := FindMatchesInLines(buf, "你好", 0, 2, SearchOptions{})

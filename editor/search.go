@@ -55,6 +55,9 @@ type searchMatcher struct {
 	firstHi        byte
 	queryRunes     []rune
 	re             *regexp.Regexp
+	reProbePrev    *regexp.Regexp
+	reProbeNext    *regexp.Regexp
+	reProbeBoth    *regexp.Regexp
 	hasStartAnchor bool
 	hasEndAnchor   bool
 }
@@ -101,6 +104,22 @@ func compileSearchMatcher(query string, opts SearchOptions) (*searchMatcher, err
 		} else {
 			m.hasStartAnchor = true
 			m.hasEndAnchor = true
+		}
+		if m.hasStartAnchor || m.hasEndAnchor {
+			groupFlags := "m"
+			if opts.CaseFold {
+				groupFlags = "mi"
+			}
+			inner := "(?" + groupFlags + ":" + query + ")"
+			if m.reProbePrev, err = regexp.Compile(`(?s:\A..)` + inner + `\z`); err != nil {
+				return nil, err
+			}
+			if m.reProbeNext, err = regexp.Compile(`\A` + inner + `(?s:..\z)`); err != nil {
+				return nil, err
+			}
+			if m.reProbeBoth, err = regexp.Compile(`(?s:\A..)` + inner + `(?s:..\z)`); err != nil {
+				return nil, err
+			}
 		}
 		return m, nil
 	}
@@ -301,63 +320,70 @@ func searchCheckWordBoundariesSlice(data []byte, start, end int, prevOutside run
 	return true
 }
 
-// searchVerifyRegexBoundary verifies that a regexp match touching an artificial
-// chunk boundary still holds under the true preceding/following buffer runes
-// (protecting ^, \A, $, \z, \b, \B).
-func searchVerifyRegexBoundary(re *regexp.Regexp, buf *Buffer, absStart, absEnd int, checkPrev, checkNext bool) bool {
-	if !checkPrev && !checkNext {
-		return true
-	}
-	total := buf.Len()
-	needPrev := checkPrev && absStart > 0
-	needNext := checkNext && absEnd < total
+// verifyRegexMatchInContext checks whether the exact match bytes still match m.re
+// under the real preceding and/or following runes (protecting ^, \A, $, \z, \b, \B)
+// using anchored probe regexps so the match cannot start on the prefix or spill into
+// the suffix.
+func (m *searchMatcher) verifyRegexMatchInContext(matchBytes []byte, prevR rune, hasPrev bool, nextR rune, hasNext bool) bool {
+	needPrev := m.hasStartAnchor && hasPrev
+	needNext := m.hasEndAnchor && hasNext
 	if !needPrev && !needNext {
 		return true
 	}
 
-	var probe []byte
 	var prevBytes [utf8.UTFMax]byte
 	var nextBytes [utf8.UTFMax]byte
-	prefixLen := 0
-	matchLen := absEnd - absStart
+	var probe []byte
+	var probeRe *regexp.Regexp
 
-	if needPrev {
-		prevR, sz := searchPrevRune(buf, absStart)
-		if sz <= 0 {
-			needPrev = false
-		} else {
-			n := utf8.EncodeRune(prevBytes[:], prevR)
-			probe = make([]byte, 0, 1+n+matchLen+utf8.UTFMax+1)
-			// Leading NUL prevents ^/\A from matching at prevR itself while
-			// preserving ^ after prevR=='\n' and exact \b/\B around prevR.
-			probe = append(probe, 0)
-			probe = append(probe, prevBytes[:n]...)
-			prefixLen = 1 + n
-		}
+	switch {
+	case needPrev && needNext:
+		pn := utf8.EncodeRune(prevBytes[:], prevR)
+		nn := utf8.EncodeRune(nextBytes[:], nextR)
+		probe = make([]byte, 0, 1+pn+len(matchBytes)+nn+1)
+		probe = append(probe, 0)
+		probe = append(probe, prevBytes[:pn]...)
+		probe = append(probe, matchBytes...)
+		probe = append(probe, nextBytes[:nn]...)
+		probe = append(probe, 0)
+		probeRe = m.reProbeBoth
+	case needPrev:
+		pn := utf8.EncodeRune(prevBytes[:], prevR)
+		probe = make([]byte, 0, 1+pn+len(matchBytes))
+		probe = append(probe, 0)
+		probe = append(probe, prevBytes[:pn]...)
+		probe = append(probe, matchBytes...)
+		probeRe = m.reProbePrev
+	default:
+		nn := utf8.EncodeRune(nextBytes[:], nextR)
+		probe = make([]byte, 0, len(matchBytes)+nn+1)
+		probe = append(probe, matchBytes...)
+		probe = append(probe, nextBytes[:nn]...)
+		probe = append(probe, 0)
+		probeRe = m.reProbeNext
 	}
-	if probe == nil {
-		probe = make([]byte, 0, matchLen+utf8.UTFMax+1)
-	}
-	probe = buf.ReadBytes(absStart, matchLen, probe)
-	matchEndInProbe := prefixLen + matchLen
-	if needNext {
-		nextR, sz := searchRuneAt(buf, absEnd)
-		if sz > 0 {
-			n := utf8.EncodeRune(nextBytes[:], nextR)
-			probe = append(probe, nextBytes[:n]...)
-			// Trailing NUL prevents $/\z from matching after nextR itself while
-			// preserving $ before nextR=='\n' and exact \b/\B around nextR.
-			probe = append(probe, 0)
-		}
-	}
+	return probeRe.Match(probe)
+}
 
-	locs := re.FindAllIndex(probe, -1)
-	for _, loc := range locs {
-		if loc[0] == prefixLen && loc[1] == matchEndInProbe {
-			return true
+func (m *searchMatcher) verifyRegexBoundaryBuf(buf *Buffer, absStart, absEnd int) bool {
+	total := buf.Len()
+	var prevR, nextR rune
+	var hasPrev, hasNext bool
+	if m.hasStartAnchor && absStart > 0 {
+		if r, sz := searchPrevRune(buf, absStart); sz > 0 {
+			prevR, hasPrev = r, true
 		}
 	}
-	return false
+	if m.hasEndAnchor && absEnd < total {
+		if r, sz := searchRuneAt(buf, absEnd); sz > 0 {
+			nextR, hasNext = r, true
+		}
+	}
+	if !hasPrev && !hasNext {
+		return true
+	}
+	matchBytes := buf.ReadBytes(absStart, absEnd-absStart, nil)
+	return m.verifyRegexMatchInContext(matchBytes, prevR, hasPrev, nextR, hasNext)
 }
 
 // findNextLiteralInSlice finds the first literal match starting at or after pos in data.
@@ -667,7 +693,7 @@ func (m *searchMatcher) searchForwardRegexRaw(buf *Buffer, fromOffset, endLimit 
 			if valid {
 				checkPrev := m.hasStartAnchor && relStart == pos && absStart > 0
 				checkNext := m.hasEndAnchor && relEnd == len(scratch) && absEnd < total
-				if !searchVerifyRegexBoundary(m.re, buf, absStart, absEnd, checkPrev, checkNext) {
+				if (checkPrev || checkNext) && !m.verifyRegexBoundaryBuf(buf, absStart, absEnd) {
 					valid = false
 				}
 			}
@@ -815,7 +841,7 @@ func (m *searchMatcher) searchBackwardRegexRaw(buf *Buffer, fromOffset int) (sta
 			if valid {
 				checkPrev := m.hasStartAnchor && relStart == pos && absStart > 0
 				checkNext := m.hasEndAnchor && relEnd == len(scratch) && absEnd < total
-				if !searchVerifyRegexBoundary(m.re, buf, absStart, absEnd, checkPrev, checkNext) {
+				if (checkPrev || checkNext) && !m.verifyRegexBoundaryBuf(buf, absStart, absEnd) {
 					valid = false
 				}
 			}
@@ -1067,7 +1093,7 @@ func FindMatchesInLines(buf *Buffer, query string, startLine, endLine int, opts 
 		if valid && m.opts.Regexp {
 			checkPrev := m.hasStartAnchor && relStart == pos && absStart > 0
 			checkNext := m.hasEndAnchor && relEnd == len(data) && absEnd < total
-			if !searchVerifyRegexBoundary(m.re, buf, absStart, absEnd, checkPrev, checkNext) {
+			if (checkPrev || checkNext) && !m.verifyRegexBoundaryBuf(buf, absStart, absEnd) {
 				valid = false
 			}
 		}
@@ -1179,24 +1205,16 @@ func (m *searchMatcher) findMatchesInSingleLine(lineBytes []byte, lineIdx, lineS
 			valid = false
 		}
 		if valid && m.opts.Regexp && m.hasStartAnchor && relStart == pos && pos > 0 {
-			// Prevent ^ or \b from falsely matching after slicing lineBytes[pos:].
-			prevR, _ := utf8.DecodeLastRune(lineBytes[:relStart])
-			var pb [utf8.UTFMax]byte
-			pn := utf8.EncodeRune(pb[:], prevR)
-			probe := make([]byte, 0, 1+pn+(relEnd-relStart))
-			probe = append(probe, 0)
-			probe = append(probe, pb[:pn]...)
-			probe = append(probe, lineBytes[relStart:relEnd]...)
-			prefixLen := 1 + pn
-			endInProbe := prefixLen + (relEnd - relStart)
-			matched := false
-			for _, loc := range m.re.FindAllIndex(probe, -1) {
-				if loc[0] == prefixLen && loc[1] == endInProbe {
-					matched = true
-					break
+			prevR, prevSz := utf8.DecodeLastRune(lineBytes[:relStart])
+			var nextR rune
+			hasNext := false
+			if relEnd < len(lineBytes) {
+				r, sz := utf8.DecodeRune(lineBytes[relEnd:])
+				if sz > 0 {
+					nextR, hasNext = r, true
 				}
 			}
-			if !matched {
+			if !m.verifyRegexMatchInContext(lineBytes[relStart:relEnd], prevR, prevSz > 0, nextR, hasNext) {
 				valid = false
 			}
 		}
@@ -1282,42 +1300,69 @@ func OccurLines(buf *Buffer, query string, opts SearchOptions) ([]OccurEntry, er
 
 func (m *searchMatcher) expandRegexReplacement(buf *Buffer, absStart, absEnd int, replacement string) string {
 	matchBytes := buf.ReadBytes(absStart, absEnd-absStart, nil)
-	if !m.hasStartAnchor && !m.hasEndAnchor {
+	total := buf.Len()
+
+	var prevR, nextR rune
+	var hasPrev, hasNext bool
+	if m.hasStartAnchor && absStart > 0 {
+		if r, sz := searchPrevRune(buf, absStart); sz > 0 {
+			prevR, hasPrev = r, true
+		}
+	}
+	if m.hasEndAnchor && absEnd < total {
+		if r, sz := searchRuneAt(buf, absEnd); sz > 0 {
+			nextR, hasNext = r, true
+		}
+	}
+
+	if !hasPrev && !hasNext {
 		if sub := m.re.FindSubmatchIndex(matchBytes); sub != nil {
 			return string(m.re.Expand(nil, []byte(replacement), matchBytes, sub))
 		}
 		return replacement
 	}
 
-	total := buf.Len()
-	var probe []byte
 	var prevBytes, nextBytes [utf8.UTFMax]byte
+	var probe []byte
+	var probeRe *regexp.Regexp
 	prefixLen := 0
-	if absStart > 0 {
-		if prevR, sz := searchPrevRune(buf, absStart); sz > 0 {
-			n := utf8.EncodeRune(prevBytes[:], prevR)
-			probe = make([]byte, 0, 1+n+len(matchBytes)+utf8.UTFMax+1)
-			probe = append(probe, 0)
-			probe = append(probe, prevBytes[:n]...)
-			prefixLen = 1 + n
-		}
+
+	switch {
+	case hasPrev && hasNext:
+		pn := utf8.EncodeRune(prevBytes[:], prevR)
+		nn := utf8.EncodeRune(nextBytes[:], nextR)
+		probe = make([]byte, 0, 1+pn+len(matchBytes)+nn+1)
+		probe = append(probe, 0)
+		probe = append(probe, prevBytes[:pn]...)
+		prefixLen = 1 + pn
+		probe = append(probe, matchBytes...)
+		probe = append(probe, nextBytes[:nn]...)
+		probe = append(probe, 0)
+		probeRe = m.reProbeBoth
+	case hasPrev:
+		pn := utf8.EncodeRune(prevBytes[:], prevR)
+		probe = make([]byte, 0, 1+pn+len(matchBytes))
+		probe = append(probe, 0)
+		probe = append(probe, prevBytes[:pn]...)
+		prefixLen = 1 + pn
+		probe = append(probe, matchBytes...)
+		probeRe = m.reProbePrev
+	default:
+		nn := utf8.EncodeRune(nextBytes[:], nextR)
+		probe = make([]byte, 0, len(matchBytes)+nn+1)
+		probe = append(probe, matchBytes...)
+		probe = append(probe, nextBytes[:nn]...)
+		probe = append(probe, 0)
+		probeRe = m.reProbeNext
 	}
-	if probe == nil {
-		probe = make([]byte, 0, len(matchBytes)+utf8.UTFMax+1)
-	}
-	probe = append(probe, matchBytes...)
+
 	endInProbe := prefixLen + len(matchBytes)
-	if absEnd < total {
-		if nextR, sz := searchRuneAt(buf, absEnd); sz > 0 {
-			n := utf8.EncodeRune(nextBytes[:], nextR)
-			probe = append(probe, nextBytes[:n]...)
-			probe = append(probe, 0)
-		}
-	}
-	for _, sub := range m.re.FindAllSubmatchIndex(probe, -1) {
-		if sub[0] == prefixLen && sub[1] == endInProbe {
-			return string(m.re.Expand(nil, []byte(replacement), probe, sub))
-		}
+	if sub := probeRe.FindSubmatchIndex(probe); sub != nil {
+		// Narrow group 0 to the actual match bytes so $0 expands to the match only
+		// while capture groups $1.. and ${name} remain intact.
+		sub[0] = prefixLen
+		sub[1] = endInProbe
+		return string(m.re.Expand(nil, []byte(replacement), probe, sub))
 	}
 	if sub := m.re.FindSubmatchIndex(matchBytes); sub != nil {
 		return string(m.re.Expand(nil, []byte(replacement), matchBytes, sub))
