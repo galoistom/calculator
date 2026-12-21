@@ -15,7 +15,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	var opt, bootstrap bool
+	var opt, bootstrap, useVM bool
 flags:
 	for i := 1; i < len(os.Args); {
 		switch os.Args[i] {
@@ -23,6 +23,8 @@ flags:
 			opt = true
 		case "--bootstrap":
 			bootstrap = true
+		case "--vm":
+			useVM = true
 		case "--typed", "--check":
 			i++
 			continue
@@ -52,7 +54,13 @@ flags:
 	if input == "" {
 		return
 	}
-	if os.Args[1] == "-f" || os.Args[1] == "--file" {
+	if useVM {
+		if os.Args[1] == "-f" || os.Args[1] == "--file" {
+			_, err = processVMFile(os.Args[2], input)
+		} else {
+			_, err = processVMFile("<input>", input)
+		}
+	} else if os.Args[1] == "-f" || os.Args[1] == "--file" {
 		_, err = processFile(os.Args[2], input)
 	} else {
 		_, err = Process(input)
@@ -73,6 +81,7 @@ func getExpression() string {
 			"        -e/--eval to read from arguments\n",
 			"        --check or --typed before -e, -f or -r\n",
 			"        --opt enables the Scheme optimizer\n",
+			"        --vm compiles to Core bytecode and runs on the bytecode VM\n",
 			"        --bootstrap first builds two checked generations")
 		return ""
 	}
@@ -96,6 +105,7 @@ func getExpression() string {
 			"        -e/--eval to read from arguments\n",
 			"        --check or --typed before -e, -f or -r\n",
 			"        --opt enables the Scheme optimizer\n",
+			"        --vm compiles to Core bytecode and runs on the bytecode VM\n",
 			"        --bootstrap first builds two checked generations")
 		return ""
 	}

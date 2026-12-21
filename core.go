@@ -46,6 +46,25 @@ func processFile(file, code string) (Expr, error) {
 	return res, nil
 }
 
+func processVMFile(file, code string) (Expr, error) {
+	chunk, err := CompileSource(file, code, environment)
+	if err != nil {
+		return nil, err
+	}
+	res, err := NewVM(chunk, environment).Run()
+	if err != nil {
+		return nil, err
+	}
+	if res != nil {
+		text, err := formatValue(res)
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintln(output, text)
+	}
+	return res, nil
+}
+
 func ReadFile(path string) (string, error) {
 	file, err := os.ReadFile(path)
 	if err != nil {

@@ -82,11 +82,12 @@ const (
 )
 
 type Thunk struct {
-	state thunkState
-	exp   Expr
-	env   *Environment
-	value Expr
-	err   error
+	state  thunkState
+	exp    Expr
+	env    *Environment
+	vmProc *VMClosure
+	value  Expr
+	err    error
 }
 
 func (*Thunk) exprNode() {}

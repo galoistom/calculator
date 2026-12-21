@@ -50,13 +50,18 @@ func applyExpressions(proc Expr, args []Expr, env *Environment) evalStep {
 		return applyExpressions(p.Action, args, env)
 	case Action:
 		return arguments(p.name, args, env, func(a []Expr) evalStep { return finish(p.f(a)) })
+	case *VMClosure:
+		return arguments("procedure", args, env, func(a []Expr) evalStep {
+			return finish(runVMClosure(p, a, env))
+		})
 	case Procedure:
-		a := listOfDelayedArgs(args, env)
-		vars, vals, err := bindParameters(p.parameters, a)
-		if err != nil {
-			return finish(nil, err)
-		}
-		return bindBody(p.env, vars, vals, p.body)
+		return arguments("procedure", args, env, func(a []Expr) evalStep {
+			vars, vals, err := bindParameters(p.parameters, a)
+			if err != nil {
+				return finish(nil, err)
+			}
+			return bindBody(p.env, vars, vals, p.body)
+		})
 	}
 	return finish(nil, fmt.Errorf("invalid procedure: %s", Print(proc)))
 }
@@ -133,17 +138,24 @@ func evalFuncApply(args []Expr, env *Environment) evalStep {
 	if len(args) < 2 {
 		return finish(nil, fmt.Errorf("wrong number of arguments of apply, need at least 2, get %d", len(args)))
 	}
-	return await("apply", tailEval(args[0], env), func(proc Expr) evalStep {
-		return await("apply list", tailEval(args[len(args)-1], env), func(argList Expr) evalStep {
-			if t, ok := argList.(*Tuple); ok {
-				return applyMixed(proc, args[1:len(args)-1], t.elements, env)
-			}
-			lst, err := unpack(argList)
+	return arguments("apply", args, env, func(vals []Expr) evalStep {
+		proc := vals[0]
+		argList := vals[len(vals)-1]
+		prefix := vals[1 : len(vals)-1]
+		var tail []Expr
+		if t, ok := argList.(*Tuple); ok {
+			tail = t.elements
+		} else {
+			var err error
+			tail, err = unpack(argList)
 			if err != nil {
 				return finish(nil, fmt.Errorf("apply expects a list as its last argument, got %T", argList))
 			}
-			return applyMixed(proc, args[1:len(args)-1], lst, env)
-		})
+		}
+		all := make([]Expr, 0, len(prefix)+len(tail))
+		all = append(all, prefix...)
+		all = append(all, tail...)
+		return tailValues(proc, all, env)
 	})
 }
 

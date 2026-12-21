@@ -92,7 +92,7 @@ func boundaryKind(v Expr) string {
 		return "Port"
 	case eofObject:
 		return "EOF"
-	case Action, contextualAction, Procedure, *dataProc, *Continuation:
+	case Action, contextualAction, Procedure, *dataProc, *Continuation, *VMClosure, *VMContinuation:
 		return "Procedure"
 	}
 	if t, err := literalType(v); err == nil {

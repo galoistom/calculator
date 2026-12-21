@@ -7,6 +7,9 @@ func registerCorePrimitives(lib *Environment) {
 	// These zero-argument closures transport expressions with their lexical
 	// environments. Running the body directly avoids an extra definition scope.
 	primitive(lib, "make-promise", 1, func(args []Expr) (Expr, error) {
+		if vc, ok := args[0].(*VMClosure); ok && vc.proto.arity == 0 && !vc.proto.hasRest {
+			return &Promise{computation: &Thunk{vmProc: vc}}, nil
+		}
 		p, ok := coreClosure(args[0])
 		if !ok {
 			return nil, fmt.Errorf("invalid delay closure")
@@ -16,6 +19,9 @@ func registerCorePrimitives(lib *Environment) {
 	strictSteps(lib, "core-run", func(args []Expr) evalStep {
 		if len(args) != 1 {
 			return finish(nil, fmt.Errorf("core-run expects one argument"))
+		}
+		if vc, ok := args[0].(*VMClosure); ok && vc.proto.arity == 0 && !vc.proto.hasRest {
+			return tailValues(vc, nil, vc.env)
 		}
 		p, ok := coreClosure(args[0])
 		if !ok {
@@ -47,6 +53,9 @@ func coreClosure(v Expr) (Procedure, bool) {
 
 func registerPromiseConstructor(env *Environment) {
 	primitive(env, "make-promise", 1, func(args []Expr) (Expr, error) {
+		if vc, ok := args[0].(*VMClosure); ok && vc.proto.arity == 0 && !vc.proto.hasRest {
+			return &Promise{computation: &Thunk{vmProc: vc}}, nil
+		}
 		p, ok := args[0].(Procedure)
 		if !ok || len(p.parameters) != 0 {
 			return nil, fmt.Errorf("make-promise expects a zero-argument closure")

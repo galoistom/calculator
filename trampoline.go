@@ -267,7 +267,11 @@ func forceStep(t *Thunk) evalStep {
 		}
 		return nil
 	}}
-	return push(tailEval(t.exp, t.env), frame{name: "force", strict: true, guard: d,
+	child := tailEval(t.exp, t.env)
+	if t.vmProc != nil {
+		child = tailValues(t.vmProc, nil, t.vmProc.env)
+	}
+	return push(child, frame{name: "force", strict: true, guard: d,
 		resume: func(value Expr) evalStep {
 			if t.state != thunkEvaluating {
 				return finish(t.value, t.err)

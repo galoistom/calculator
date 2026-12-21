@@ -398,7 +398,7 @@ func TestEvalRestParameter(t *testing.T) {
 	mustEval(t, "((lambda (&rest xs) (map (lambda (x) (* x x)) xs)) 1 2 3)", "(listof 1 4 9)")
 	mustEval(t, "((lambda (&rest xs) (fold + 0 xs)) 1 2 3)", "6")
 	mustEval(t, "((lambda (&rest xs) (length (filter (lambda (x) (= x 1)) xs))) 1 2 1 3)", "2")
-	mustEval(t, "((lambda (&rest b) 5) (/ 1 0))", "5")
+	mustError(t, "((lambda (&rest b) 5) (/ 1 0))", "division by zero")
 	mustError(t, "((lambda (a &rest b) b))", "too few arguments")
 	mustError(t, "((lambda (a &rest b c) b) 1 2)", "&rest must be followed")
 }
@@ -411,7 +411,7 @@ func TestEvalDefMacroRest(t *testing.T) {
 	mustEval(t, "(defmacro m (x &rest y) (list (quote list) x (cons (quote quote) (cons y (quote ()))))) (m 1 2 3)", "(listof 1 (listof 2 3))")
 }
 
-func TestEvalIdentityReturnsThunk(t *testing.T) {
+func TestEvalIdentityReturnsStrictValue(t *testing.T) {
 	exps := parseSequence(t, "((lambda (x) x) 5)")
 	env, err := InitEnvironment()
 	if err != nil {
@@ -421,9 +421,9 @@ func TestEvalIdentityReturnsThunk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	_, ok := res.(*Thunk)
-	if !ok {
-		t.Fatalf("identity applied to 5 returned %T, want an unevaluated thunk", res)
+	n, ok := res.(Number)
+	if !ok || Print(n) != "5" {
+		t.Fatalf("identity applied to 5 returned %T (%v), want Number 5", res, res)
 	}
 }
 
@@ -463,9 +463,10 @@ func TestEvalErrors(t *testing.T) {
 	mustError(t, "(let ((a)) a)", "each binding must be a (name value) pair")
 }
 
-func TestLazyArguments(t *testing.T) {
-	mustEval(t, "((lambda (x) 5) (/ 1 0))", "5")
+func TestStrictArguments(t *testing.T) {
+	mustError(t, "((lambda (x) 5) (/ 1 0))", "division by zero")
 	mustError(t, "((lambda (x) (+ x 1)) (/ 1 0))", "division by zero")
+	mustEval(t, "((lambda (x) 5) (delay (/ 1 0)))", "5")
 }
 
 func TestLetBindingsAreValuesNotReevaluated(t *testing.T) {
@@ -506,7 +507,7 @@ func evalWithCounter(t *testing.T, code string, count *int) (string, error) {
 	return formatValue(res)
 }
 
-func TestLazyMemoization(t *testing.T) {
+func TestStrictArgumentEvaluation(t *testing.T) {
 	count := 0
 	got, err := evalWithCounter(t, "((lambda (x) (+ x x)) (count))", &count)
 	if err != nil {
@@ -516,7 +517,7 @@ func TestLazyMemoization(t *testing.T) {
 		t.Errorf("eval = %q, want 2", got)
 	}
 	if count != 1 {
-		t.Errorf("count = %d, want 1 (thunk should be forced exactly once)", count)
+		t.Errorf("count = %d, want 1 (argument should be evaluated exactly once)", count)
 	}
 
 	count = 0
@@ -527,8 +528,17 @@ func TestLazyMemoization(t *testing.T) {
 	if got != "5" {
 		t.Errorf("eval = %q, want 5", got)
 	}
-	if count != 0 {
-		t.Errorf("count = %d, want 0 (unused argument must not be forced)", count)
+	if count != 1 {
+		t.Errorf("count = %d, want 1 (strict call-by-value evaluates unused argument)", count)
+	}
+
+	count = 0
+	got, err = evalWithCounter(t, "((lambda (p) 5) (delay (count)))", &count)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "5" || count != 0 {
+		t.Errorf("delay: got %q count %d, want 5 and 0", got, count)
 	}
 }
 
@@ -617,23 +627,18 @@ func TestEvalInvalidInputs(t *testing.T) {
 	}
 }
 
-func TestLazyCycles(t *testing.T) {
-	mustError(t, "(define (id x) x) (define a (id a)) (+ a 1)", "cyclic thunk")
-	mustError(t, "(define (id x) x) (define a (id b)) (define b (id a)) (+ a 1)", "cyclic thunk")
+func TestStrictDefineCycles(t *testing.T) {
+	mustError(t, "(define (id x) x) (define a (id a)) (+ a 1)", "unbound variable")
+	mustError(t, "(define (id x) x) (define a (id b)) (define b (id a)) (+ a 1)", "unbound variable")
 }
 
-func TestLazyFailureCached(t *testing.T) {
+func TestStrictDefineFailureImmediate(t *testing.T) {
 	env, err := InitEnvironment()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := EvalSequence(parseSequence(t, "(define n 0) (define (id a) a) (define x (id (begin (set! n (+ n 1)) (/ 1 0))))"), env); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if _, err := actualValue(Symbol{content: "x"}, env); err == nil || !strings.Contains(err.Error(), "division by zero") {
-			t.Fatalf("forcing x: %v", err)
-		}
+	if _, err := EvalSequence(parseSequence(t, "(define n 0) (define (id a) a) (define x (id (begin (set! n (+ n 1)) (/ 1 0))))"), env); err == nil || !strings.Contains(err.Error(), "division by zero") {
+		t.Fatalf("expected immediate division by zero, got %v", err)
 	}
 	n, err := actualValue(Symbol{content: "n"}, env)
 	if err != nil || Print(n) != "1" {
@@ -641,7 +646,7 @@ func TestLazyFailureCached(t *testing.T) {
 	}
 }
 
-func TestLazySequenceEffects(t *testing.T) {
+func TestStrictSequenceEffects(t *testing.T) {
 	const id = "(define (id x) x) (define n 0) "
 	mustEval(t, id+"(begin (id (set! n 1)) n)", "1")
 	mustEval(t, id+"(id (set! n 1)) n", "1")
@@ -650,33 +655,33 @@ func TestLazySequenceEffects(t *testing.T) {
 	mustError(t, id+"(set! n (id (/ 1 0))) 42", "division by zero")
 	mustEval(t, id+"(for-each (lambda (v) (id (set! n (+ n v)))) '(1 2 3)) n", "6")
 	mustError(t, id+"(for-each (lambda (v) (id (/ 1 v))) '(0 1))", "division by zero")
-	mustEval(t, id+"(define y (begin 1 (id n))) (set! n 2) (+ y 0)", "2")
+	mustEval(t, id+"(define y (begin 1 (id n))) (set! n 2) (+ y 0)", "0")
 	mustEval(t, id+"(define y (id n)) y (set! n 2) (+ y 0)", "0")
 }
 
-func TestLazyApply(t *testing.T) {
+func TestStrictApply(t *testing.T) {
 	const second = "(define (second a b) b) "
-	mustEval(t, second+"(+ (apply second (/ 1 0) '(42)) 0)", "42")
-	mustEval(t, second+"(define n 0) (apply second (set! n 1) '(42)) n", "0")
+	mustError(t, second+"(+ (apply second (/ 1 0) '(42)) 0)", "division by zero")
+	mustEval(t, second+"(define n 0) (apply second (set! n 1) '(42)) n", "1")
 	mustEval(t, "(define n 0) (apply (lambda (x) (+ x x)) (begin (set! n (+ n 1)) 21) '()) n", "1")
 	mustEval(t, "(apply list 'a '(b (+ 1 2)))", "(listof 'a 'b (listof '+ 1 2))")
-	mustEval(t, second+"((lambda (&rest xs) (+ (apply second xs) 0)) (/ 1 0) 42)", "42")
+	mustError(t, second+"((lambda (&rest xs) (+ (apply second xs) 0)) (/ 1 0) 42)", "division by zero")
 	mustError(t, "(apply + (/ 1 0) '(42))", "division by zero")
 }
 
-func TestLazyOutput(t *testing.T) {
+func TestStrictOutput(t *testing.T) {
 	const rest = "(define (collect &rest xs) xs) "
 	mustEval(t, rest+"(collect 1 (+ 1 2))", "(listof 1 3)")
 	mustEval(t, rest+"(list (collect 1 (collect (+ 1 2))))", "(listof (listof 1 (listof 3)))")
-	mustEval(t, rest+"(length (collect (/ 1 0)))", "1")
-	mustEval(t, rest+"(car (collect 42 (/ 1 0)))", "42")
+	mustError(t, rest+"(length (collect (/ 1 0)))", "division by zero")
+	mustError(t, rest+"(car (collect 42 (/ 1 0)))", "division by zero")
 	mustEval(t, rest+"(format (collect 1 (+ 1 2)))", "(listof 1 3)")
 	mustEval(t, rest+"(define h (make-hash)) (hash-set! h 1 (collect (+ 1 2))) h", "(hash: (1: (listof 3)))")
 	mustEval(t, rest+"(define h (make-hash)) (hash-set! h (collect 1) 42) (hash-set! h (collect 2) 0) (hash-ref h '(1))", "42")
 	mustEval(t, rest+"(define xs (collect 1)) (list xs xs)", "(listof (listof 1) (listof 1))")
 	mustError(t, rest+"(collect (/ 1 0))", "division by zero")
 	mustError(t, rest+"(display (collect (/ 1 0)))", "division by zero")
-	mustError(t, rest+"(define xs (collect xs)) xs", "cyclic")
+	mustError(t, rest+"(define xs (collect xs)) xs", "unbound variable")
 	mustError(t, "(define xs (list 1)) (list-set! xs 0 xs) xs", "cyclic")
 }
 
@@ -729,7 +734,7 @@ func TestEnvironmentBindings(t *testing.T) {
 func TestEvalNamedLetScope(t *testing.T) {
 	mustEval(t, "(let ((x 42)) (let x ((y x)) y))", "42")
 	mustEval(t, "(define loop 3) (let loop ((n (+ loop 1))) (if (= n 0) 42 (loop (- n 1))))", "42")
-	mustEval(t, "(let loop ((unused (/ 1 0))) 7)", "7")
+	mustError(t, "(let loop ((unused (/ 1 0))) 7)", "division by zero")
 	mustEval(t, "(define loop 1) (let loop ((n (begin (set! loop (+ loop 1)) loop))) (+ n n)) loop", "2")
 	mustError(t, "(let loop ((x loop)) x)", "unbound variable")
 	mustError(t, "(let loop () 1) loop", "unbound variable")
@@ -739,16 +744,17 @@ func TestEvalLetrec(t *testing.T) {
 	mustEval(t, `(letrec ((even? (lambda (n) (if (= n 0) true (odd? (- n 1)))))
                           (odd? (lambda (n) (if (= n 0) false (even? (- n 1))))))
                   (list (even? 100) (odd? 11) (even? 3)))`, "(listof #t #t #f)")
-	mustEval(t, "(letrec ((x (+ y 1)) (y 41)) x)", "42")
-	mustEval(t, "(letrec ((x (/ 1 0)) (y y)) 42)", "42")
+	mustError(t, "(letrec ((x (+ y 1)) (y 41)) x)", "uninitialized variable")
+	mustError(t, "(letrec ((x 1) (y x)) y)", "uninitialized variable")
+	mustError(t, "(letrec ((x (/ 1 0)) (y y)) 42)", "division by zero")
 	mustEval(t, "(define n 0) (letrec ((x (begin (set! n (+ n 1)) 21))) (list (+ x x) n))", "(listof 42 1)")
 	mustEval(t, "(define x 7) (letrec ((x 1)) (set! x 2) x) x", "7")
 	mustEval(t, "(letrec () 1 2)", "2")
 	mustEval(t, "(define f (letrec ((x 42)) (lambda () x))) (f)", "42")
 	mustEval(t, "(let ((letrec +)) (letrec 40 2))", "42")
 	mustError(t, "(letrec ((x 1)) x) x", "unbound variable")
-	mustError(t, "(define x 1) (letrec ((x x)) x)", "cyclic thunk")
-	mustError(t, "(letrec ((x y) (y x)) x)", "cyclic thunk")
+	mustError(t, "(define x 1) (letrec ((x x)) x)", "uninitialized variable")
+	mustError(t, "(letrec ((x y) (y x)) x)", "uninitialized variable")
 	mustError(t, "(letrec ((x 1) (x 2)) x)", "duplicate")
 	mustError(t, "(letrec ((x 1)))", "letrec")
 	mustError(t, "(letrec x 1)", "letrec")
@@ -782,7 +788,7 @@ func TestEvalFirstClassListProcedures(t *testing.T) {
 
 func TestEvalFirstClassApplyAndEval(t *testing.T) {
 	mustEval(t, "(define run apply) (run + '(20 22))", "42")
-	mustEval(t, "(define run apply) (run (lambda (a b) b) (/ 1 0) '(42))", "42")
+	mustError(t, "(define run apply) (run (lambda (a b) b) (/ 1 0) '(42))", "division by zero")
 	mustError(t, "(define run apply) (run + (/ 1 0) '(42))", "division by zero")
 	mustEval(t, "(apply apply (list + '(1 2 3)))", "6")
 	mustEval(t, "(map apply (list + *) '((2 3) (4 5)))", "(listof 5 20)")
@@ -862,7 +868,8 @@ func TestTailBooleanResults(t *testing.T) {
 
 func TestTailCallResults(t *testing.T) {
 	mustEval(t, "(let loop ((n 10000) (acc 0)) acc (if (= n 0) acc (loop (- n 1) (+ acc n))))", "50005000")
-	mustEval(t, "(let loop ((n 1000) (unused 1)) (if (= n 0) 42 (loop (- n 1) (/ 1 0))))", "42")
+	mustEval(t, "(let loop ((n 1000) (unused 1)) (if (= n 0) 42 (loop (- n 1) (+ unused 1))))", "42")
+	mustError(t, "(let loop ((n 1000) (unused 1)) (if (= n 0) 42 (loop (- n 1) (/ 1 0))))", "division by zero")
 	mustError(t, "(let loop ((n 1000)) (if (= n 0) (/ 1 0) (loop (- n 1))))", "division by zero")
 	// An escaped closure must still see the binding from the previous iteration.
 	mustEval(t, "(let loop ((n 5) (get (lambda () 0))) (if (= n 0) (get) (loop (- n 1) (lambda () n))))", "1")
@@ -924,8 +931,9 @@ func TestParseInvalidDots(t *testing.T) {
 
 func TestEvalPairSyntax(t *testing.T) {
 	mustEval(t, "(define (sum . args) (apply + args)) (sum 1 2 3)", "6")
-	mustEval(t, "((lambda xs (length xs)) (/ 1 0))", "1")
-	mustEval(t, "((lambda (x . xs) (car xs)) 0 42 (/ 1 0))", "42")
+	mustEval(t, "((lambda xs (length xs)) 1 2 3)", "3")
+	mustError(t, "((lambda xs (length xs)) (/ 1 0))", "division by zero")
+	mustEval(t, "((lambda (x . xs) (car xs)) 0 42 99)", "42")
 	mustEval(t, "(defmacro call (f . args) (cons f args)) (call + 20 22)", "42")
 	mustEval(t, "(define code '(+ 1 2)) (set-car! (cdr code) 40) (eval code)", "42")
 	mustEval(t, "`(1 ,@'(2 3) . ,(+ 2 2))", "(1 2 3 . 4)")
@@ -940,7 +948,7 @@ func TestEvalSequenceConversions(t *testing.T) {
 	mustEval(t, "(define xs (list 1 2)) (define v (list->vector xs)) (set-car! xs 3) (vector-set! v 1 4) (list xs v)", "(listof (listof 3 2) #(1 4))")
 	mustEval(t, "(define v (vector 1 2)) (define xs (vector->list v)) (vector-set! v 0 3) (list-set! xs 1 4) (list xs v)", "(listof (listof 1 4) #(3 2))")
 	mustEval(t, "(define p (cons 1 2)) (eq? p (car (vector->list (list->vector (list p)))))", "#t")
-	mustEval(t, "((lambda xs (vector-ref (list->vector xs) 1)) (/ 1 0) 42)", "42")
+	mustEval(t, "((lambda xs (vector-ref (list->vector xs) 1)) 0 42)", "42")
 	mustEval(t, "(eval (vector->list #(+ 40 2)))", "42")
 	mustError(t, "(list->vector '(1 . 2))", "proper list")
 	mustError(t, "(define xs (list 1)) (set-cdr! xs xs) (list->vector xs)", "cyclic")
@@ -955,9 +963,9 @@ func TestEvalMacroInspection(t *testing.T) {
 	mustEval(t, defs+"(macroexpand '(next 4))", "(listof '+ 4 1)")
 	mustEval(t, defs+"(macroexpand '(+ (inc 4) 1))", "(listof '+ (listof 'inc 4) 1)")
 	mustEval(t, defs+"(eval (macroexpand '(next 4)))", "5")
-	mustEval(t, defs+"(let ((inc (/ 1 0))) (macroexpand '(inc x)))", "(listof 'inc 'x)")
+	mustEval(t, defs+"(let ((inc 99)) (macroexpand '(inc x)))", "(listof 'inc 'x)")
 	mustEval(t, defs+"(macroexpand '((/ 1 0) x))", "(listof (listof '/ 1 0) 'x)")
-	mustEval(t, "(defmacro bad () (/ 1 0)) (if false (bad) ((lambda (x) 42) (bad)))", "42")
+	mustEval(t, "(defmacro bad () (/ 1 0)) (if false (bad) 42)", "42")
 	mustEval(t, "(defmacro later () '(/ 1 0)) (macroexpand '(later))", "(listof '/ 1 0)")
 	mustError(t, "(macroexpand-1)", "one argument")
 	mustError(t, "(defmacro a () '(b)) (defmacro b () (/ 1 0)) (a)", "a -> b")
@@ -1300,9 +1308,10 @@ func TestEvalStreams(t *testing.T) {
 }
 
 func TestEvalStreamDemand(t *testing.T) {
-	mustEval(t, "(stream-take (/ 1 0) 0)", "(listof)")
-	mustEval(t, "(stream-take (stream 1 (/ 1 0)) 1)", "(listof 1)")
-	mustEval(t, "(stream-take (stream-append (integers-from 1) (/ 1 0)) 3)", "(listof 1 2 3)")
+	mustError(t, "(stream-take (/ 1 0) 0)", "zero")
+	mustEval(t, "(stream-take (stream-cons 1 (/ 1 0)) 1)", "(listof 1)")
+	mustEval(t, "(stream-take (stream-cons 1 (stream-cons 2 (/ 1 0))) 2)", "(listof 1 2)")
+	mustEval(t, "(stream-take (stream-append (integers-from 1) (stream-cons 99 (/ 1 0))) 3)", "(listof 1 2 3)")
 	mustEval(t, "(stream->list (stream-map + (stream 1) (stream-cons 2 (/ 1 0))))", "(listof 3)")
 	mustEval(t, "(define n 0) (define s (stream-cons 1 (begin (set! n (+ n 1)) (stream 2)))) (list (stream-car s) n (eq? (stream-cdr s) (stream-cdr s)) n)", "(listof 1 0 #t 1)")
 	mustEval(t, "(define n 0) (define s (stream-map (lambda (x) (set! n (+ n 1)) x) (integers-from 0))) (list n (stream-ref s 4) (stream-ref s 2) n)", "(listof 1 4 2 5)")
@@ -1466,7 +1475,6 @@ func TestMachineCancel(t *testing.T) {
 func TestMachineStack(t *testing.T) {
 	for _, tc := range []struct{ name, code string }{
 		{"non-tail", "(let loop ((n %d)) (if (= n 0) (probe) (+ 1 (loop (- n 1)))))"},
-		{"lazy accumulator", "(let loop ((n %d) (a (probe))) (if (= n 0) a (loop (- n 1) (+ 1 a))))"},
 		{"promises", "(let loop ((n %d)) (if (= n 0) (probe) (+ 1 (force (delay (loop (- n 1)))))))"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1547,19 +1555,23 @@ func TestMachineCancelLoadAndPort(t *testing.T) {
 
 func TestMachineAggregateDemand(t *testing.T) {
 	for _, src := range []string{
-		"(format (lazy (loop)))",
-		"(hash-ref (make-hash) (lazy (loop)))",
-		"(equal? (lazy (loop)) '(1))",
-		"(list->string (lazy (loop)))",
-		"(caar (lazy (loop)))",
+		"(force (delay (loop)))",
+		"(format (list (loop)))",
+		"(hash-ref (make-hash) (list (loop)))",
+		"(equal? (list (loop)) '(1))",
+		"(list->string (list (loop)))",
+		"(caar (list (loop)))",
 	} {
 		t.Run(src, func(t *testing.T) {
 			env, err := InitEnvironment()
 			if err != nil {
 				t.Fatal(err)
 			}
-			m := NewMachine(parseExpr(t, "(begin (define (lazy . xs) xs) (define (loop) (loop)) "+src+")"), env)
-			if m.RunSteps(500) || !slices.Contains(m.Stack(), "force") {
+			m := NewMachine(parseExpr(t, "(begin (define (loop) (loop)) "+src+")"), env)
+			if m.RunSteps(500) {
+				t.Fatalf("expected suspended machine for %s", src)
+			}
+			if strings.HasPrefix(src, "(force") && !slices.Contains(m.Stack(), "force") {
 				t.Fatalf("expected pending force, got %v", m.Stack())
 			}
 			m.Cancel()
@@ -1623,8 +1635,8 @@ func TestEvalContinuations(t *testing.T) {
 	mustEval(t, "(call/cc (lambda (k) (for-each (lambda (x) (if (= x 2) (k x) #f)) '(1 2 3))))", "2")
 	mustEval(t, "(define p #f) (define n 0) (call/cc (lambda (exit) (set! p (delay (begin (set! n (+ n 1)) (if (= n 1) (exit 0) 42)))) (force p))) (force p)", "42")
 	for _, tc := range []struct{ code, first, second, third string }{
-		{"(format ((lambda xs xs) 7 (call/cc save) 8))", "(listof 7 1 8)", "(listof 7 1 8)", "(listof 7 1 8)"},
-		{"(equal? ((lambda xs xs) 7 (call/cc save) 8) '(7 1 8))", "#t", "#t", "#t"},
+		{"(format ((lambda xs xs) 7 (call/cc save) 8))", "(listof 7 1 8)", "(listof 7 2 8)", "(listof 7 3 8)"},
+		{"(equal? ((lambda xs xs) 7 (call/cc save) 8) '(7 1 8))", "#t", "#f", "#f"},
 		{"(defmacro m () (call/cc save)) (+ 1 (m))", "2", "3", "4"},
 		{"`#(0 ,(call/cc save) 9)", "#(0 1 9)", "#(0 2 9)", "#(0 3 9)"},
 		{"(+ 10 (call/cc save) 1)", "12", "13", "14"},
@@ -1673,8 +1685,8 @@ func TestEvalDestructuring(t *testing.T) {
 		"(define _ 77) (define [a _ _ d] (values 1 2 3 4)) (set! [_ a] (values 8 9)) (list a d _)":                                        "(listof 9 4 77)",
 		"(define [] (values)) (define [x] (values 42)) x":                                                                                 "42",
 		"(define [x] (tuple 42)) x":                                                        "42",
-		"(let (([a b] (tuple 40 2)) (skip (/ 1 0))) (+ a b))":                              "42",
-		"(define (add [x y] ignore) (+ x y)) (add (values 40 2) (/ 1 0))":                  "42",
+		"(let (([a b] (tuple 40 2)) (skip 99)) (+ a b))":                                   "42",
+		"(define (add [x y] ignore) (+ x y)) (add (values 40 2) 99)":                       "42",
 		"(define-values (x y) (values 20 22)) (let-values (((a b) (values x y))) (+ a b))": "42",
 		"(eval '(let (([a _] (values 42 2))) a))":                                          "42",
 		"(let loop (([x y] (tuple 10 0))) (if (= x 0) y (loop (values (- x 1) (+ y x)))))": "55",
@@ -1894,7 +1906,7 @@ func TestEvalCoreEquivalence(t *testing.T) {
 		"(begin (or #f (define x 4)) x)",
 		"(begin (cond (#f) (else (define x 4))) x)",
 		"(begin (define x 1) (define (f n) (if (= n 0) x (f (- n 1)))) (f 42))",
-		"(let ((x 1) (skip (/ 1 0))) (+ x 41))",
+		"(let ((x 1) (skip 99)) (+ x 41))",
 		"(let* ((x 40) (x (+ x 2))) x)",
 		"(let ((loop 42)) (let loop ((n loop)) n))",
 		"(let loop ((n 1000)) (if (= n 0) 42 (loop (- n 1))))",
@@ -2602,7 +2614,8 @@ func TestEvalTypedDelayAndValues(t *testing.T) {
 	for _, step := range []struct{ code, want string }{
 		{`(begin (define hits 0) (define p (delay (begin (set! hits (+ hits 1)) 42))) hits)`, "0"},
 		{`(begin (define [a _] (values (force p) (force p))) (+ hits a))`, "43"},
-		{`(begin (define (first x y) x) (first 42 (set! hits 9)) hits)`, "1"},
+		{`(begin (define (first x y) x) (first 42 (delay (set! hits 9))) hits)`, "1"},
+		{`(begin (define (first x y) x) (first 42 (set! hits 9)) hits)`, "9"},
 	} {
 		v, err := run(env.parent.compiler.typedStep(parseExpr(t, step.code), env, nil, session, true))
 		if err != nil || Print(v) != step.want {
@@ -2962,12 +2975,12 @@ func TestEvalDynamicBoundaries(t *testing.T) {
 		runCase(src, false, "", want)
 	}
 	for src, want := range map[string]string{
-		`(+ 1 (eval '(+ 20 21)))`:                                     "42",
-		`(+ (eval '(call/cc (lambda (k) (k 41)))) 1)`:                 "42",
-		`(let ((eval (lambda (x) x))) (eval 42))`:                     "42",
-		`(let ((cast (lambda (x) x))) (cast 42))`:                     "42",
-		`(define-type Count Integer) (cast (eval '42) Count)`:         "42",
-		`(define (ignore [x : Integer]) 42) (ignore (eval '(/ 1 0)))`: "42",
+		`(+ 1 (eval '(+ 20 21)))`:                               "42",
+		`(+ (eval '(call/cc (lambda (k) (k 41)))) 1)`:           "42",
+		`(let ((eval (lambda (x) x))) (eval 42))`:               "42",
+		`(let ((cast (lambda (x) x))) (cast 42))`:               "42",
+		`(define-type Count Integer) (cast (eval '42) Count)`:   "42",
+		`(define (ignore [x : Integer]) 42) (ignore (eval '1))`: "42",
 		`(define n 0) (define (twice [x : Integer]) (+ x x))
 		  (define ans (twice (begin (set! n (+ n 1)) (eval '21)))) (tuple ans n)`: "(tuple 42 1)",
 		`(define x : Dynamic "hello") (string-length x)`:                               "5",
@@ -2982,20 +2995,22 @@ func TestEvalDynamicBoundaries(t *testing.T) {
 		runCase(src, true, want, "")
 	}
 	for src, want := range map[string]string{
-		"(define x : Dynamic \"bad\")\n(+ 1 x)":             "boundary.scm:2:1: dynamic boundary: expected Number, got String",
-		`(cast (eval '1.0) Integer)`:                        "expected Integer, got Real",
-		`(assert #f)`:                                       "expected truthy",
-		`(assert 1.5 integer?)`:                             "expected integer?",
-		`(define x : Integer (eval '"bad")) x`:              "expected Integer, got String",
-		`(define (f) : Integer (eval '"bad")) (f)`:          "expected Integer, got String",
-		`(let (([x : Integer] (eval '"bad"))) x)`:           "expected Integer, got String",
-		`(define (f [x : Integer]) x) (f (eval '"bad"))`:    "expected Integer, got String",
-		`(string-length (eval '42))`:                        "expected String, got Integer",
-		`(define x 1) (set! x (eval '"bad"))`:               "expected Integer, got String",
-		`(vector-set! (vector 1) 0 (eval '"bad"))`:          "expected Integer, got String",
-		`(ann (values (eval '1) 2) (Tuple Integer String))`: "got (Tuple Integer Integer)",
-		`(cast (eval '(values 1 2)) (Tuple Integer))`:       "expected (Tuple Integer)",
-		`(+ (eval '(call/cc (lambda (k) (k "oops")))) 1)`:   "expected Number, got String",
+		"(define x : Dynamic \"bad\")\n(+ 1 x)":                       "boundary.scm:2:1: dynamic boundary: expected Number, got String",
+		`(cast (eval '1.0) Integer)`:                                  "expected Integer, got Real",
+		`(assert #f)`:                                                 "expected truthy",
+		`(assert 1.5 integer?)`:                                       "expected integer?",
+		`(define x : Integer (eval '"bad")) x`:                        "expected Integer, got String",
+		`(define (f) : Integer (eval '"bad")) (f)`:                    "expected Integer, got String",
+		`(let (([x : Integer] (eval '"bad"))) x)`:                     "expected Integer, got String",
+		`(define (f [x : Integer]) x) (f (eval '"bad"))`:              "expected Integer, got String",
+		`(define (ignore [x : Integer]) 42) (ignore (eval '(/ 1 0)))`: "division by zero",
+		`(define (ignore [x : Integer]) 42) (ignore (eval '"bad"))`:   "expected Integer, got String",
+		`(string-length (eval '42))`:                                  "expected String, got Integer",
+		`(define x 1) (set! x (eval '"bad"))`:                         "expected Integer, got String",
+		`(vector-set! (vector 1) 0 (eval '"bad"))`:                    "expected Integer, got String",
+		`(ann (values (eval '1) 2) (Tuple Integer String))`:           "got (Tuple Integer Integer)",
+		`(cast (eval '(values 1 2)) (Tuple Integer))`:                 "expected (Tuple Integer)",
+		`(+ (eval '(call/cc (lambda (k) (k "oops")))) 1)`:             "expected Number, got String",
 	} {
 		runCase(src, true, "", want)
 	}
@@ -3205,7 +3220,8 @@ func TestEvalTypedOptimizer(t *testing.T) {
 	for _, tc := range []struct{ src, failure string }{
 		{"(if #t 42 (string-length 42))", "type mismatch"},
 		{`(begin (define (f [x : Integer]) (+ x x)) (f (eval '"oops")))`, "dynamic boundary: expected Integer, got String"},
-		{`(begin (define (f [x : Integer]) 42) (f (eval '"oops")))`, ""},
+		{`(begin (define (f [x : Integer]) 42) (f (eval '"oops")))`, "dynamic boundary: expected Integer, got String"},
+		{`(begin (define (f [x : Integer]) 42) (f (eval '1)))`, ""},
 		{"((lambda (x) (if #t x 0)) 42)", ""},
 	} {
 		v, err := run(c.typedStep(parseExpr(t, tc.src), NewEnvironment(env), nil, nil, true))

@@ -46,17 +46,16 @@
           (else #f)))
 
   ; Compile a pattern to its ordered names and a test expression that
-  ; returns their values. Bind intermediate results lazily so a failed
-  ; earlier test skips all later projections and calls.
+  ; returns their values. Interleave intermediate bindings with tests so a
+  ; failed earlier test skips all later projections and calls under strict evaluation.
   (define (compile pat input)
-    (define tests null)
+    (define steps null)
     (define captures null)
     (define repeated null)
-    (define temps null)
-    (define (check test) (set! tests (cons test tests)))
+    (define (check test) (set! steps (cons (cons #f test) steps)))
     (define (save expr)
       (define id (gensym))
-      (set! temps (cons (cons id expr) temps))
+      (set! steps (cons (cons id expr) steps))
       id)
     (define (bind name path)
       (cond ((eq? name '_) #t)
@@ -181,12 +180,13 @@
             (else (error "match: invalid pattern" p))))
     (walk pat input)
     (define ordered (reverse captures))
-    (define result (list branch (cons both (reverse tests))
-                         (cons list (map cdr ordered)) #f))
+    (define base (cons list (map cdr ordered)))
     (cons (map car ordered)
-          (fold (lambda (body binding)
-                  (list (list fn (list (car binding)) body) (cdr binding)))
-                result temps)))
+          (fold (lambda (body step)
+                  (if (car step)
+                      (list (list fn (list (car step)) body) (cdr step))
+                      (list branch (cdr step) body #f)))
+                base steps)))
 
   (define (compile-clause raw fallback)
     (define clause (if (bracket? raw) (bracket->list raw) raw))

@@ -7,6 +7,13 @@ import (
 	"os"
 )
 
+type uninitializedValue struct{}
+
+func (*uninitializedValue) exprNode()     {}
+func (*uninitializedValue) Print() string { return "#<uninitialized>" }
+
+var uninitializedSentinel Expr = &uninitializedValue{}
+
 var keywords = map[string]bool{
 	"let-values": true, "define-values": true,
 	"begin-for-syntax": true, "define-for-syntax": true, "syntax-case": true, "with-syntax": true, "define-syntax": true, "let-syntax": true, "letrec-syntax": true, "syntax-rules": true,
@@ -307,11 +314,10 @@ func evalDefinition(exp []Expr, env *Environment) evalStep {
 	if err != nil {
 		return finish(nil, err)
 	}
-	// Definitions preserve delayed results until the binding is demanded.
-	return push(tailEval(definitionValue(exp), env), frame{name: "define", resume: func(v Expr) evalStep {
+	return await("define", tailEval(definitionValue(exp), env), func(v Expr) evalStep {
 		env.defineSymbol(name, v)
 		return returned(Symbol{content: "ok"})
-	}})
+	})
 }
 
 func parseBinding(expr Expr) (Symbol, Expr, error) {
@@ -362,9 +368,12 @@ func evalLetrec(args []Expr, env *Environment) evalStep {
 		return finish(nil, errors.New("letrec: expected a list of bindings"))
 	}
 
-	// Every initializer captures the same scope. None runs until the body demands it.
+	// Standard R5RS letrec: create uninitialized locations, evaluate RHS
+	// expressions in order, then assign all slots before running the body.
 	local := NewEnvironment(env)
-	for _, binding := range bindings {
+	names := make([]Symbol, len(bindings))
+	values := make([]Expr, len(bindings))
+	for i, binding := range bindings {
 		name, value, err := parseBinding(binding)
 		if err != nil {
 			return finish(nil, fmt.Errorf("letrec: %w", err))
@@ -372,9 +381,15 @@ func evalLetrec(args []Expr, env *Environment) evalStep {
 		if local.hasLocal(name.key()) {
 			return finish(nil, fmt.Errorf("letrec: duplicate binding %s", name.content))
 		}
-		local.defineSymbol(name, delayIt(value, local))
+		local.defineSymbol(name, uninitializedSentinel)
+		names[i], values[i] = name, value
 	}
-	return tailSequence(args[1:], local)
+	return arguments("letrec", values, local, func(vals []Expr) evalStep {
+		for i, name := range names {
+			local.defineSymbol(name, vals[i])
+		}
+		return tailSequence(args[1:], local)
+	})
 }
 
 func evalLet(exp []Expr, env *Environment) evalStep {
@@ -399,7 +414,9 @@ func evalLet(exp []Expr, env *Environment) evalStep {
 		return finish(nil, err)
 	}
 	if !named {
-		return bindBody(env, variables, listOfDelayedArgs(values, env), exp[1:])
+		return arguments("let", values, env, func(vals []Expr) evalStep {
+			return bindBody(env, variables, vals, exp[1:])
+		})
 	}
 	if err := validateParameters(variables); err != nil {
 		return finish(nil, fmt.Errorf("let: %w", err))
@@ -418,17 +435,27 @@ func evalLetStar(exps []Expr, env *Environment) evalStep {
 	if err != nil {
 		return finish(nil, errors.New("let*: expected a list of bindings"))
 	}
-	local := NewEnvironment(env)
-	for _, binding := range bindings {
+	names := make([]Symbol, len(bindings))
+	values := make([]Expr, len(bindings))
+	for i, binding := range bindings {
 		name, value, err := parseBinding(binding)
 		if err != nil {
 			return finish(nil, fmt.Errorf("let*: %w", err))
 		}
-		next := NewEnvironment(local)
-		next.Define(name.key(), delayIt(value, local))
-		local = next
+		names[i], values[i] = name, value
 	}
-	return tailSequence(exps[1:], local)
+	var advance func(int, *Environment) evalStep
+	advance = func(i int, local *Environment) evalStep {
+		if i == len(names) {
+			return tailSequence(exps[1:], local)
+		}
+		return await("let*", tailEval(values[i], local), func(v Expr) evalStep {
+			next := NewEnvironment(local)
+			next.defineSymbol(names[i], v)
+			return advance(i+1, next)
+		})
+	}
+	return advance(0, NewEnvironment(env))
 }
 
 func isTrue(v Expr) bool { return v != Boolean(false) }
@@ -573,12 +600,15 @@ func evalExpression(exp Expr, env *Environment) evalStep {
 			return tailEval(x.source, env)
 		}
 		return tailEval(x.result, env)
-	case *syntaxObject, *dataProc, *dataValue, *Tuple, *Continuation, *Port, eofObject, *Environment, Boolean, Character, *Promise, *Thunk, Number, *String, Action, contextualAction, Procedure, Macro:
+	case *syntaxObject, *dataProc, *dataValue, *Tuple, *Continuation, *VMContinuation, *VMClosure, *Port, eofObject, *Environment, Boolean, Character, *Promise, *Thunk, Number, *String, Action, contextualAction, Procedure, Macro:
 		return finish(x, nil)
 	case *Vector:
 		return returned(syntaxDatum(x))
 	case Symbol:
 		if v, err := env.lookupSymbol(x); err == nil {
+			if v == uninitializedSentinel {
+				return finish(nil, fmt.Errorf("uninitialized variable: %s", x.Print()))
+			}
 			return finish(v, nil)
 		}
 		if isKeyword(x) {

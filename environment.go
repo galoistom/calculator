@@ -10,25 +10,33 @@ type Environment struct {
 	template       *ruleMatch      // lexical syntax-case captures
 	compiler       *schemeCompiler // only set on the standard library scope
 	expansionDepth *int
+	epoch          *uint64
 	bindings       map[string]Expr
 	parent         *Environment
 }
 
 func NewEnvironment(parent *Environment) *Environment {
 	var depth *int
+	var epoch *uint64
 	var target *Environment
 	if parent == nil {
 		depth = new(int)
+		epoch = new(uint64)
+		*epoch = 1
 	} else {
 		depth = parent.expansionDepth
+		epoch = parent.epoch
 		target = parent.target
 	}
-	return &Environment{target: target, expansionDepth: depth, bindings: make(map[string]Expr), parent: parent}
+	return &Environment{target: target, expansionDepth: depth, epoch: epoch, bindings: make(map[string]Expr), parent: parent}
 }
 
 // Define creates or replaces a binding in this scope only.
 func (env *Environment) Define(name string, value Expr) {
 	env.bindings[name] = value
+	if env.epoch != nil {
+		*env.epoch++
+	}
 }
 
 func (env *Environment) hasLocal(name string) bool {

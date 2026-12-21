@@ -1,12 +1,12 @@
 ; A stream is empty or a pair with a strict head and a promised tail.
-; Procedure arguments are already lazy, so stream-cons can be first class.
 (define empty-stream null)
 (define stream-null? null?)
 (define (stream? s)
   (or (null? s) (and (pair? s) (promise? (cdr s)))))
 
-(define (stream-cons head tail)
-  (cons head (delay tail)))
+(define-syntax stream-cons
+  (syntax-rules ()
+    ((_ head tail) (cons head (delay tail)))))
 
 (define (stream-car s)
   (if (and (pair? s) (stream? s))
@@ -39,15 +39,16 @@
       #t
       (error "expected a non-negative exact integer stream index or count")))
 
-; Force the accumulator before advancing, and never inspect the tail
-; of the last requested element.
+; Never inspect the tail of the last requested element.
 (define (stream-take s n)
   (stream-count-check n)
   (let loop ((rest s) (left n) (acc null))
-    acc
     (if (or (zero? left) (null? rest))
         (reverse acc)
-        (loop (stream-cdr rest) (- left 1) (cons (stream-car rest) acc)))))
+        (let ((next (cons (stream-car rest) acc)))
+          (if (= left 1)
+              (reverse next)
+              (loop (stream-cdr rest) (- left 1) next))))))
 
 (define (stream-drop s n)
   (stream-count-check n)

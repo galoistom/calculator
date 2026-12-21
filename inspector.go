@@ -176,6 +176,8 @@ func lazyState(t *Thunk) string {
 
 func describeBinding(name string, value Expr) (string, string) {
 	switch v := value.(type) {
+	case *VMClosure:
+		return "Procedure", v.Print()
 	case Procedure:
 		return "Procedure", preview(prepend([]Expr{Symbol{content: name}}, makeList(v.parameters...)), 3)
 	case Macro:
