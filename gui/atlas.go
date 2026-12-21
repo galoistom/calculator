@@ -6,8 +6,8 @@ import "fmt"
 
 // AtlasKey uniquely identifies a cached glyph entry in the GPU glyph atlas.
 type AtlasKey struct {
-	Rune rune
-	Bold bool
+	Rune  rune
+	Style GlyphStyle
 }
 
 // GlyphSlot records a glyph's rectangle inside the RGBA texture atlas.
@@ -71,9 +71,9 @@ func (a *GlyphAtlas) Reset() {
 // Len returns the number of cached glyph entries.
 func (a *GlyphAtlas) Len() int { return len(a.slots) }
 
-// Lookup returns the cached GlyphSlot for (r, bold), rasterizing and uploading on a cache miss.
-func (a *GlyphAtlas) Lookup(r rune, bold bool) (GlyphSlot, error) {
-	key := AtlasKey{Rune: r, Bold: bold}
+// Lookup returns the cached GlyphSlot for (r, style), rasterizing and uploading on a cache miss.
+func (a *GlyphAtlas) Lookup(r rune, style GlyphStyle) (GlyphSlot, error) {
+	key := AtlasKey{Rune: r, Style: style}
 	if slot, ok := a.slots[key]; ok {
 		return slot, nil
 	}
@@ -81,7 +81,7 @@ func (a *GlyphAtlas) Lookup(r rune, bold bool) (GlyphSlot, error) {
 		return GlyphSlot{Empty: true}, fmt.Errorf("glyph atlas has no font set")
 	}
 
-	rgba, w, h, wide := a.fonts.Rasterize(r, bold)
+	rgba, w, h, wide := a.fonts.Rasterize(r, style)
 	if len(rgba) == 0 || w <= 0 || h <= 0 {
 		slot := GlyphSlot{W: w, H: h, Wide: wide, Empty: true}
 		a.slots[key] = slot

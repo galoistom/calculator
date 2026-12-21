@@ -41,6 +41,17 @@ type (
 	sdlFRect struct {
 		X, Y, W, H float32
 	}
+	sdlFPoint struct {
+		X, Y float32
+	}
+	sdlFColor struct {
+		R, G, B, A float32
+	}
+	sdlVertex struct {
+		Position sdlFPoint
+		Color    sdlFColor
+		TexCoord sdlFPoint
+	}
 
 	sdlEvent struct {
 		Type sdlEventType
@@ -155,6 +166,7 @@ const (
 	sdlEventQuit                      sdlEventType = 256
 	sdlEventWindowResized             sdlEventType = 518
 	sdlEventWindowPixelSizeChanged    sdlEventType = 519
+	sdlEventWindowFocusGained         sdlEventType = 526
 	sdlEventWindowFocusLost           sdlEventType = 527
 	sdlEventWindowCloseRequested      sdlEventType = 528
 	sdlEventWindowDisplayScaleChanged sdlEventType = 532
@@ -262,7 +274,9 @@ var (
 	sdlSetRenderDrawBlendMode  func(ren *sdlRenderer, mode sdlBlendMode) bool
 	sdlSetRenderDrawColor      func(ren *sdlRenderer, r, g, b, a uint8) bool
 	sdlRenderClear             func(ren *sdlRenderer) bool
+	sdlRenderRect              func(ren *sdlRenderer, rect *sdlFRect) bool
 	sdlRenderFillRect          func(ren *sdlRenderer, rect *sdlFRect) bool
+	sdlRenderGeometry          func(ren *sdlRenderer, tex *sdlTexture, verts *sdlVertex, numVerts int32, indices *int32, numIndices int32) bool
 	sdlRenderTexture           func(ren *sdlRenderer, tex *sdlTexture, src, dst *sdlFRect) bool
 	sdlRenderPresent           func(ren *sdlRenderer) bool
 	sdlCreateTexture           func(ren *sdlRenderer, format sdlPixelFormat, access sdlTextureAccess, w, h int32) *sdlTexture
@@ -279,6 +293,7 @@ var (
 	sdlStopTextInput           func(win *sdlWindow) bool
 	sdlSetTextInputArea        func(win *sdlWindow, rect *sdlRect, cursor int32) bool
 	sdlWaitEvent               func(ev *sdlEvent) bool
+	sdlWaitEventTimeout        func(ev *sdlEvent, timeoutMS int32) bool
 	sdlPollEvent               func(ev *sdlEvent) bool
 	sdlPushEvent               func(ev *sdlEvent) bool
 	sdlGetModState             func() Keymod
@@ -421,7 +436,9 @@ func loadSDL3() error {
 		{"SDL_SetRenderDrawBlendMode", &sdlSetRenderDrawBlendMode},
 		{"SDL_SetRenderDrawColor", &sdlSetRenderDrawColor},
 		{"SDL_RenderClear", &sdlRenderClear},
+		{"SDL_RenderRect", &sdlRenderRect},
 		{"SDL_RenderFillRect", &sdlRenderFillRect},
+		{"SDL_RenderGeometry", &sdlRenderGeometry},
 		{"SDL_RenderTexture", &sdlRenderTexture},
 		{"SDL_RenderPresent", &sdlRenderPresent},
 		{"SDL_CreateTexture", &sdlCreateTexture},
@@ -438,6 +455,7 @@ func loadSDL3() error {
 		{"SDL_StopTextInput", &sdlStopTextInput},
 		{"SDL_SetTextInputArea", &sdlSetTextInputArea},
 		{"SDL_WaitEvent", &sdlWaitEvent},
+		{"SDL_WaitEventTimeout", &sdlWaitEventTimeout},
 		{"SDL_PollEvent", &sdlPollEvent},
 		{"SDL_PushEvent", &sdlPushEvent},
 		{"SDL_GetModState", &sdlGetModState},

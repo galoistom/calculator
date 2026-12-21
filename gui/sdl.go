@@ -7,6 +7,7 @@ import (
 	"math"
 	"runtime"
 	"strings"
+	"time"
 	"unsafe"
 
 	"calculator/editor"
@@ -34,8 +35,23 @@ type guiState struct {
 	preeditCursor int32
 	chordAscii    byte
 
+	focused     bool
+	trail       CursorTrail
+	trailActive bool
+
 	lastIMEArea sdlRect
 	hasIMEArea  bool
+}
+
+func cellGlyphStyle(attr editor.Attr) GlyphStyle {
+	var st GlyphStyle
+	if (attr & editor.AttrBold) != 0 {
+		st |= GlyphBold
+	}
+	if (attr & editor.AttrItalic) != 0 {
+		st |= GlyphItalic
+	}
+	return st
 }
 
 // Run starts the event-driven SDL3 GUI loop for session using minimal zero-CGO purego bindings
@@ -73,8 +89,8 @@ func Run(session *editor.Session, opts Options) error {
 	sdlStartTextInput(window)
 	defer sdlStopTextInput(window)
 
-	primaryFont, boldFont, cjkFont := DiscoverFonts(opts.FontPath, opts.CJKFontPath)
-	fonts, err := NewFontSet(primaryFont, boldFont, cjkFont, float64(opts.FontSize))
+	primaryFont, boldFont, italicFont, cjkFont := DiscoverFonts(opts.FontPath, opts.CJKFontPath)
+	fonts, err := NewFontSet(primaryFont, boldFont, italicFont, cjkFont, float64(opts.FontSize))
 	if err != nil {
 		return err
 	}
@@ -88,6 +104,7 @@ func Run(session *editor.Session, opts Options) error {
 		fonts:        fonts,
 		baseFontSize: float64(opts.FontSize),
 		pixelDensity: 1,
+		focused:      true,
 	}
 	if err := st.recreateAtlas(); err != nil {
 		return err
@@ -133,10 +150,20 @@ func Run(session *editor.Session, opts Options) error {
 	isMac := runtime.GOOS == "darwin"
 	var ev sdlEvent
 	for session.Running() {
-		if !sdlWaitEvent(&ev) {
-			continue
+		dirty := false
+		if st.trailActive {
+			if sdlWaitEventTimeout(&ev, 8) {
+				if st.handleEvent(&ev, isMac) {
+					dirty = true
+				}
+			}
+			dirty = true
+		} else {
+			if !sdlWaitEvent(&ev) {
+				continue
+			}
+			dirty = st.handleEvent(&ev, isMac)
 		}
-		dirty := st.handleEvent(&ev, isMac)
 		// Drain queued events before presenting to coalesce burst input/output.
 		for session.Running() && sdlPollEvent(&ev) {
 			if st.handleEvent(&ev, isMac) {
@@ -156,6 +183,8 @@ func Run(session *editor.Session, opts Options) error {
 }
 
 func (st *guiState) recreateAtlas() error {
+	st.trail.Cancel()
+	st.trailActive = false
 	if st.atlasTex != nil {
 		sdlDestroyTexture(st.atlasTex)
 		st.atlasTex = nil
@@ -205,6 +234,8 @@ func (st *guiState) syncMetrics(forceFont bool) bool {
 		pxSize := st.baseFontSize * float64(density)
 		if err := st.fonts.SetSize(pxSize); err == nil {
 			st.atlas.Reset()
+			st.trail.Cancel()
+			st.trailActive = false
 			changed = true
 		}
 	}
@@ -224,6 +255,8 @@ func (st *guiState) syncMetrics(forceFont bool) bool {
 		st.pixH = int(ph)
 		st.cols = cols
 		st.rows = rows
+		st.trail.Cancel()
+		st.trailActive = false
 		st.session.Resize(cols, rows)
 		changed = true
 	}
@@ -261,13 +294,17 @@ func (st *guiState) handleEvent(ev *sdlEvent, isMac bool) bool {
 		_ = st.recreateAtlas()
 		return true
 
+	case sdlEventWindowFocusGained:
+		st.focused = true
+		return true
+
 	case sdlEventWindowFocusLost:
-		if st.preedit != "" {
-			st.preedit = ""
-			st.preeditCursor = 0
-			return true
-		}
-		return false
+		st.focused = false
+		st.trail.Snap()
+		st.trailActive = false
+		st.preedit = ""
+		st.preeditCursor = 0
+		return true
 
 	case sdlEventTextEditing:
 		te := ev.textEditing()
@@ -563,8 +600,7 @@ func (st *guiState) render() error {
 			}
 
 			if c.Rune != ' ' {
-				bold := (c.Attr & editor.AttrBold) != 0
-				slot, err := st.atlas.Lookup(c.Rune, bold)
+				slot, err := st.atlas.Lookup(c.Rune, cellGlyphStyle(c.Attr))
 				if err == nil && !slot.Empty {
 					sdlSetTextureColorMod(st.atlasTex, fgR, fgG, fgB)
 					sdlSetTextureAlphaMod(st.atlasTex, alpha)
@@ -586,7 +622,7 @@ func (st *guiState) render() error {
 		}
 	}
 
-	// Pass 3: Cursor block and inline IME preedit overlay.
+	// Pass 3: Cursor trail, cursor block/outline, and inline IME preedit overlay.
 	cx, cy, visible := scr.Cursor()
 	imeX := cx * cellW
 	imeY := cy * cellH
@@ -596,21 +632,58 @@ func (st *guiState) render() error {
 		if editor.RuneWidth(curCell.Rune) == 2 {
 			curW = cellW * 2
 		}
-		fg := editor.DraculaTheme.FG
-		sdlSetRenderDrawColor(st.renderer, fg.R, fg.G, fg.B, 210)
-		rect := sdlFRect{X: float32(cx * cellW), Y: float32(cy * cellH), W: float32(curW), H: float32(cellH)}
-		sdlRenderFillRect(st.renderer, &rect)
-
-		if curCell.Rune != 0 && curCell.Rune != ' ' {
-			if slot, err := st.atlas.Lookup(curCell.Rune, (curCell.Attr&editor.AttrBold) != 0); err == nil && !slot.Empty {
-				bg := editor.DraculaTheme.BG
-				sdlSetTextureColorMod(st.atlasTex, bg.R, bg.G, bg.B)
-				sdlSetTextureAlphaMod(st.atlasTex, 255)
-				src := sdlFRect{X: float32(slot.X), Y: float32(slot.Y), W: float32(slot.W), H: float32(slot.H)}
-				dst := sdlFRect{X: float32(cx * cellW), Y: float32(cy * cellH), W: float32(slot.W), H: float32(slot.H)}
-				sdlRenderTexture(st.renderer, st.atlasTex, &src, &dst)
-			}
+		curRect := CursorRect{X: cx * cellW, Y: cy * cellH, W: curW, H: cellH}
+		st.trail.Track(curRect, st.opts.CursorTrailMs, st.opts.CursorTrailThreshold)
+		if !st.focused || st.opts.CursorTrailMs <= 0 {
+			st.trail.Snap()
+			st.trailActive = false
+		} else {
+			st.trailActive = st.trail.Advance(time.Now(), st.opts.CursorTrailMs)
 		}
+
+		fg := editor.DraculaTheme.FG
+		if st.focused {
+			if st.trailActive {
+				tris := st.trail.Triangulate()
+				trailCol := sdlFColor{
+					R: float32(fg.R) / 255.0,
+					G: float32(fg.G) / 255.0,
+					B: float32(fg.B) / 255.0,
+					A: 0.82,
+				}
+				var verts [6]sdlVertex
+				for i, pt := range tris {
+					verts[i] = sdlVertex{
+						Position: sdlFPoint{X: pt.X, Y: pt.Y},
+						Color:    trailCol,
+					}
+				}
+				sdlSetRenderDrawBlendMode(st.renderer, sdlBlendModeBlend)
+				sdlRenderGeometry(st.renderer, nil, &verts[0], 6, nil, 0)
+			}
+
+			sdlSetRenderDrawColor(st.renderer, fg.R, fg.G, fg.B, 225)
+			rect := sdlFRect{X: float32(curRect.X), Y: float32(curRect.Y), W: float32(curRect.W), H: float32(curRect.H)}
+			sdlRenderFillRect(st.renderer, &rect)
+
+			if curCell.Rune != 0 && curCell.Rune != ' ' {
+				if slot, err := st.atlas.Lookup(curCell.Rune, cellGlyphStyle(curCell.Attr)); err == nil && !slot.Empty {
+					bg := editor.DraculaTheme.BG
+					sdlSetTextureColorMod(st.atlasTex, bg.R, bg.G, bg.B)
+					sdlSetTextureAlphaMod(st.atlasTex, 255)
+					src := sdlFRect{X: float32(slot.X), Y: float32(slot.Y), W: float32(slot.W), H: float32(slot.H)}
+					dst := sdlFRect{X: float32(curRect.X), Y: float32(curRect.Y), W: float32(slot.W), H: float32(slot.H)}
+					sdlRenderTexture(st.renderer, st.atlasTex, &src, &dst)
+				}
+			}
+		} else {
+			sdlSetRenderDrawColor(st.renderer, fg.R, fg.G, fg.B, 160)
+			rect := sdlFRect{X: float32(curRect.X), Y: float32(curRect.Y), W: float32(curRect.W), H: float32(curRect.H)}
+			sdlRenderRect(st.renderer, &rect)
+		}
+	} else {
+		st.trail.Cancel()
+		st.trailActive = false
 	}
 
 	if st.preedit != "" && cy >= 0 && cy < h {
@@ -643,7 +716,7 @@ func (st *guiState) render() error {
 			if int32(idx) == st.preeditCursor {
 				imeX = curPx
 			}
-			if slot, err := st.atlas.Lookup(r, false); err == nil && !slot.Empty {
+			if slot, err := st.atlas.Lookup(r, GlyphRegular); err == nil && !slot.Empty {
 				sdlSetTextureColorMod(st.atlasTex, fg.R, fg.G, fg.B)
 				sdlSetTextureAlphaMod(st.atlasTex, 255)
 				src := sdlFRect{X: float32(slot.X), Y: float32(slot.Y), W: float32(slot.W), H: float32(slot.H)}

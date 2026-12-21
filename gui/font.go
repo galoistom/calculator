@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -21,15 +22,26 @@ import (
 	"golang.org/x/image/math/fixed"
 )
 
-// FontSet manages a primary monospace font, optional bold face, and CJK fallback font
+// GlyphStyle selects font weight and slant variants in the glyph atlas.
+type GlyphStyle uint8
+
+const (
+	GlyphRegular GlyphStyle = 0
+	GlyphBold    GlyphStyle = 1 << iota
+	GlyphItalic
+)
+
+// FontSet manages a primary monospace font, optional bold and italic faces, and CJK fallback font
 // using pure Go OpenType/TrueType parsing and rasterization.
 type FontSet struct {
 	primaryFont *sfnt.Font
 	boldFont    *sfnt.Font
+	italicFont  *sfnt.Font
 	cjkFont     *sfnt.Font
 
 	primaryFace font.Face
 	boldFace    font.Face
+	italicFace  font.Face
 	cjkFace     font.Face
 
 	size     float64
@@ -40,25 +52,66 @@ type FontSet struct {
 	glyphBuf sfnt.Buffer
 }
 
-// DiscoverFonts locates primary monospace, bold monospace, and CJK fallback font files
-// on Linux and macOS, honoring explicit overrides when provided.
-func DiscoverFonts(primaryOverride, cjkOverride string) (primary, bold, cjk string) {
-	if primaryOverride != "" && fileExists(primaryOverride) {
-		primary = primaryOverride
+func isScalableFont(path string) bool {
+	if !fileExists(path) {
+		return false
 	}
-	if cjkOverride != "" && fileExists(cjkOverride) {
+	ext := strings.ToLower(filepath.Ext(path))
+	return ext == ".ttf" || ext == ".otf" || ext == ".ttc" || ext == ".otc"
+}
+
+func siblingItalicFont(primary string) string {
+	if primary == "" {
+		return ""
+	}
+	ext := filepath.Ext(primary)
+	base := strings.TrimSuffix(filepath.Base(primary), ext)
+	if base == "CascadiaMono" || base == "CascadiaCode" || base == "CascadiaMonoNF" || base == "CascadiaCodeNF" {
+		cand := filepath.Join(filepath.Dir(primary), base+"Italic"+ext)
+		if isScalableFont(cand) {
+			return cand
+		}
+	}
+	return ""
+}
+
+// DiscoverFonts locates primary monospace (preferring Cascadia Mono), bold, italic,
+// and CJK fallback font files on Linux and macOS, honoring explicit overrides when provided.
+func DiscoverFonts(primaryOverride, cjkOverride string) (primary, bold, italic, cjk string) {
+	customPrimary := false
+	if primaryOverride != "" && isScalableFont(primaryOverride) {
+		primary = primaryOverride
+		customPrimary = true
+	}
+	if cjkOverride != "" && isScalableFont(cjkOverride) {
 		cjk = cjkOverride
 	}
+	home, _ := os.UserHomeDir()
 
 	if runtime.GOOS == "darwin" {
 		if primary == "" {
-			primary = firstExisting(
+			var candidates []string
+			if home != "" {
+				candidates = append(candidates,
+					filepath.Join(home, "Library/Fonts/CascadiaMono.ttf"),
+					filepath.Join(home, "Library/Fonts/CascadiaMonoNF.ttf"),
+					filepath.Join(home, "Library/Fonts/CascadiaCode.ttf"),
+				)
+			}
+			candidates = append(candidates,
+				"/Library/Fonts/CascadiaMono.ttf",
+				"/Library/Fonts/CascadiaMonoNF.ttf",
+				"/Library/Fonts/CascadiaCode.ttf",
 				"/System/Library/Fonts/SFNSMono.ttf",
 				"/System/Library/Fonts/Menlo.ttc",
 				"/System/Library/Fonts/Monaco.ttf",
 				"/System/Library/Fonts/Supplemental/Courier New.ttf",
 				"/Library/Fonts/Menlo.ttc",
 			)
+			primary = firstExisting(candidates...)
+		}
+		if !customPrimary {
+			italic = siblingItalicFont(primary)
 		}
 		if bold == "" {
 			bold = firstExisting(
@@ -77,15 +130,29 @@ func DiscoverFonts(primaryOverride, cjkOverride string) (primary, bold, cjk stri
 				"/Library/Fonts/Arial Unicode.ttf",
 			)
 		}
-		return primary, bold, cjk
+		return primary, bold, italic, cjk
 	}
 
-	// Linux / BSD: prefer fontconfig, then well-known system paths.
+	// Linux / BSD: prefer Cascadia Mono (fontconfig first, then common user/system paths).
 	if primary == "" {
-		primary = fcMatch("monospace")
+		cand := fcMatch("Cascadia Mono,monospace:style=Regular")
+		if isScalableFont(cand) {
+			primary = cand
+		}
 	}
 	if primary == "" {
-		primary = firstExisting(
+		var candidates []string
+		if home != "" {
+			candidates = append(candidates,
+				filepath.Join(home, ".local/share/fonts/c/CascadiaMono.ttf"),
+				filepath.Join(home, ".local/share/fonts/CascadiaMono.ttf"),
+				filepath.Join(home, ".local/share/fonts/c/CascadiaMonoNF.ttf"),
+			)
+		}
+		candidates = append(candidates,
+			"/usr/share/fonts/TTF/CascadiaMono.ttf",
+			"/usr/share/fonts/truetype/cascadia/CascadiaMono.ttf",
+			"/usr/share/fonts/cascadia-mono/CascadiaMono.ttf",
 			"/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
 			"/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
 			"/usr/share/fonts/TTF/DejaVuSansMono.ttf",
@@ -94,14 +161,30 @@ func DiscoverFonts(primaryOverride, cjkOverride string) (primary, bold, cjk stri
 			"/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
 			"/usr/share/fonts/sarasa-gothic/Sarasa-Regular.ttc",
 		)
+		primary = firstExisting(candidates...)
 	}
-	if bold == "" {
-		cand := fcMatch("monospace:weight=bold")
-		if cand != "" && (cand != primary || strings.HasSuffix(strings.ToLower(cand), ".ttc")) {
-			bold = cand
+	if primary == "" {
+		cand := fcMatch("monospace")
+		if isScalableFont(cand) {
+			primary = cand
+		}
+	}
+	if !customPrimary {
+		italic = siblingItalicFont(primary)
+		if italic == "" {
+			cand := fcMatch("Cascadia Mono,monospace:slant=italic")
+			if isScalableFont(cand) && cand != primary {
+				italic = cand
+			}
 		}
 	}
 	if bold == "" {
+		cand := fcMatch("Cascadia Mono,monospace:weight=bold")
+		if isScalableFont(cand) && (cand != primary || strings.HasSuffix(strings.ToLower(cand), ".ttc")) {
+			bold = cand
+		}
+	}
+	if bold == "" && !strings.Contains(strings.ToLower(primary), "cascadia") {
 		bold = firstExisting(
 			"/usr/share/fonts/noto/NotoSansMono-Bold.ttf",
 			"/usr/share/fonts/truetype/noto/NotoSansMono-Bold.ttf",
@@ -112,7 +195,6 @@ func DiscoverFonts(primaryOverride, cjkOverride string) (primary, bold, cjk stri
 		)
 	}
 	if cjk == "" {
-		// Prefer real CJK monospace/sans fonts over NotoSans-Regular.
 		cjk = firstExisting(
 			"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
 			"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
@@ -123,9 +205,12 @@ func DiscoverFonts(primaryOverride, cjkOverride string) (primary, bold, cjk stri
 		)
 	}
 	if cjk == "" {
-		cjk = fcMatch("sans-serif:lang=zh")
+		cand := fcMatch("sans-serif:lang=zh")
+		if isScalableFont(cand) {
+			cjk = cand
+		}
 	}
-	return primary, bold, cjk
+	return primary, bold, italic, cjk
 }
 
 func fcMatch(pattern string) string {
@@ -150,7 +235,7 @@ func fileExists(path string) bool {
 
 func firstExisting(paths ...string) string {
 	for _, p := range paths {
-		if fileExists(p) {
+		if isScalableFont(p) {
 			return p
 		}
 	}
@@ -183,7 +268,6 @@ func loadSFNT(path string, preferBold bool) (*sfnt.Font, error) {
 					return f, nil
 				}
 			}
-			// Do not reuse regular face 0 as a fake dedicated bold font.
 			return nil, fmt.Errorf("no bold face in collection: %s", path)
 		}
 		return col.Font(0)
@@ -191,8 +275,9 @@ func loadSFNT(path string, preferBold bool) (*sfnt.Font, error) {
 	return opentype.Parse(data)
 }
 
-// NewFontSet loads primary, optional bold, and optional CJK fallback fonts and sizes them to pxSize.
-func NewFontSet(primaryPath, boldPath, cjkPath string, pxSize float64) (*FontSet, error) {
+// NewFontSet loads primary, optional bold, optional italic, and optional CJK fallback fonts
+// and sizes them to pxSize.
+func NewFontSet(primaryPath, boldPath, italicPath, cjkPath string, pxSize float64) (*FontSet, error) {
 	if primaryPath == "" {
 		return nil, fmt.Errorf("no monospace font found (pass --font /path/to/font.ttf)")
 	}
@@ -206,6 +291,11 @@ func NewFontSet(primaryPath, boldPath, cjkPath string, pxSize float64) (*FontSet
 	if boldPath != "" {
 		if bf, berr := loadSFNT(boldPath, true); berr == nil {
 			fs.boldFont = bf
+		}
+	}
+	if italicPath != "" {
+		if itf, ierr := loadSFNT(italicPath, false); ierr == nil {
+			fs.italicFont = itf
 		}
 	}
 	if cjkPath != "" {
@@ -237,13 +327,17 @@ func (fs *FontSet) SetSize(pxSize float64) error {
 	if err != nil {
 		return fmt.Errorf("create primary face: %w", err)
 	}
-	var bf font.Face
+	var bf, itf, cf font.Face
 	if fs.boldFont != nil {
 		if f, berr := opentype.NewFace(fs.boldFont, opts); berr == nil {
 			bf = f
 		}
 	}
-	var cf font.Face
+	if fs.italicFont != nil {
+		if f, ierr := opentype.NewFace(fs.italicFont, opts); ierr == nil {
+			itf = f
+		}
+	}
 	if fs.cjkFont != nil {
 		if f, cerr := opentype.NewFace(fs.cjkFont, opts); cerr == nil {
 			cf = f
@@ -253,6 +347,7 @@ func (fs *FontSet) SetSize(pxSize float64) error {
 	fs.closeFaces()
 	fs.primaryFace = pf
 	fs.boldFace = bf
+	fs.italicFace = itf
 	fs.cjkFace = cf
 	fs.size = pxSize
 
@@ -299,6 +394,10 @@ func (fs *FontSet) closeFaces() {
 		_ = fs.boldFace.Close()
 		fs.boldFace = nil
 	}
+	if fs.italicFace != nil {
+		_ = fs.italicFace.Close()
+		fs.italicFace = nil
+	}
 	if fs.cjkFace != nil {
 		_ = fs.cjkFace.Close()
 		fs.cjkFace = nil
@@ -326,7 +425,7 @@ func (fs *FontSet) hasGlyph(f *sfnt.Font, r rune) bool {
 
 // Rasterize renders r into a white-RGB alpha-masked RGBA buffer sized to 1 or 2 monospace cells.
 // Wide glyphs (e.g. CJK) return wide=true and w=2*cellW.
-func (fs *FontSet) Rasterize(r rune, bold bool) (rgba []byte, w, h int, wide bool) {
+func (fs *FontSet) Rasterize(r rune, style GlyphStyle) (rgba []byte, w, h int, wide bool) {
 	wide = editor.RuneWidth(r) == 2
 	w = fs.cellW
 	if wide {
@@ -337,16 +436,22 @@ func (fs *FontSet) Rasterize(r rune, bold bool) (rgba []byte, w, h int, wide boo
 		return nil, w, h, wide
 	}
 
+	bold := (style & GlyphBold) != 0
+	italic := (style & GlyphItalic) != 0
+
 	var chosenFace font.Face
 	usedDedicatedBold := false
-	if bold && fs.boldFace != nil && fs.hasGlyph(fs.boldFont, r) {
+	switch {
+	case italic && fs.italicFace != nil && fs.hasGlyph(fs.italicFont, r):
+		chosenFace = fs.italicFace
+	case bold && fs.boldFace != nil && fs.hasGlyph(fs.boldFont, r):
 		chosenFace = fs.boldFace
 		usedDedicatedBold = true
-	} else if fs.hasGlyph(fs.primaryFont, r) {
+	case fs.hasGlyph(fs.primaryFont, r):
 		chosenFace = fs.primaryFace
-	} else if fs.cjkFace != nil && fs.hasGlyph(fs.cjkFont, r) {
+	case fs.cjkFace != nil && fs.hasGlyph(fs.cjkFont, r):
 		chosenFace = fs.cjkFace
-	} else {
+	default:
 		chosenFace = fs.primaryFace
 	}
 
@@ -371,7 +476,6 @@ func (fs *FontSet) Rasterize(r rune, bold bool) (rgba []byte, w, h int, wide boo
 		drawer.DrawString(text)
 	}
 
-	// Check if glyph produced any visible pixels.
 	anyNonZero := false
 	for _, a := range mask.Pix {
 		if a != 0 {
@@ -383,7 +487,6 @@ func (fs *FontSet) Rasterize(r rune, bold bool) (rgba []byte, w, h int, wide boo
 		return nil, w, h, wide
 	}
 
-	// Emit white RGBA (255, 255, 255, alpha) so one cached glyph serves any FG via SetColorMod.
 	rgba = make([]byte, w*h*4)
 	for y := 0; y < h; y++ {
 		srcRow := y * mask.Stride
@@ -399,7 +502,6 @@ func (fs *FontSet) Rasterize(r rune, bold bool) (rgba []byte, w, h int, wide boo
 			}
 		}
 	}
-	// Ensure draw package isn't unused if we keep clean compositing helpers.
 	_ = draw.Over
 	return rgba, w, h, wide
 }

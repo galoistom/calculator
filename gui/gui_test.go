@@ -3,18 +3,21 @@
 package gui
 
 import (
+	"math"
 	"testing"
 	"time"
 )
 
 func TestDiscoverFontsAndRasterize(t *testing.T) {
-	primary, bold, cjk := DiscoverFonts("", "")
+	primary, bold, italic, cjk := DiscoverFonts("", "")
 	if primary == "" {
 		t.Skip("no system monospace font available in test environment")
 	}
-	fs, err := NewFontSet(primary, bold, cjk, 16)
+	t.Logf("discovered fonts: primary=%q bold=%q italic=%q cjk=%q", primary, bold, italic, cjk)
+
+	fs, err := NewFontSet(primary, bold, italic, cjk, 16)
 	if err != nil {
-		t.Fatalf("NewFontSet(%q, %q, %q) failed: %v", primary, bold, cjk, err)
+		t.Fatalf("NewFontSet(%q, %q, %q, %q) failed: %v", primary, bold, italic, cjk, err)
 	}
 	defer fs.Close()
 
@@ -23,7 +26,7 @@ func TestDiscoverFontsAndRasterize(t *testing.T) {
 		t.Fatalf("invalid cell size: %dx%d", cellW, cellH)
 	}
 
-	rgbaA, wA, hA, wideA := fs.Rasterize('A', false)
+	rgbaA, wA, hA, wideA := fs.Rasterize('A', GlyphRegular)
 	if wideA || wA != cellW || hA != cellH || len(rgbaA) != wA*hA*4 {
 		t.Fatalf("Rasterize('A'): wide=%v size=%dx%d bytes=%d (cell=%dx%d)", wideA, wA, hA, len(rgbaA), cellW, cellH)
 	}
@@ -31,17 +34,22 @@ func TestDiscoverFontsAndRasterize(t *testing.T) {
 		t.Fatal("expected visible pixels for 'A'")
 	}
 
-	rgbaBold, _, _, _ := fs.Rasterize('A', true)
+	rgbaBold, _, _, _ := fs.Rasterize('A', GlyphBold)
 	if !hasVisibleAlpha(rgbaBold) {
 		t.Fatal("expected visible pixels for bold 'A'")
 	}
 
-	if rgbaSp, _, _, _ := fs.Rasterize(' ', false); len(rgbaSp) != 0 {
+	rgbaItalic, _, _, _ := fs.Rasterize('A', GlyphItalic)
+	if !hasVisibleAlpha(rgbaItalic) {
+		t.Fatal("expected visible pixels for italic 'A'")
+	}
+
+	if rgbaSp, _, _, _ := fs.Rasterize(' ', GlyphRegular); len(rgbaSp) != 0 {
 		t.Fatalf("expected empty rasterization for space, got %d bytes", len(rgbaSp))
 	}
 
 	if cjk != "" {
-		rgbaCJK, wCJK, hCJK, wideCJK := fs.Rasterize('你', false)
+		rgbaCJK, wCJK, hCJK, wideCJK := fs.Rasterize('你', GlyphRegular)
 		if !wideCJK || wCJK != cellW*2 || hCJK != cellH {
 			t.Fatalf("Rasterize('你'): wide=%v size=%dx%d, want true %dx%d", wideCJK, wCJK, hCJK, cellW*2, cellH)
 		}
@@ -61,11 +69,11 @@ func hasVisibleAlpha(rgba []byte) bool {
 }
 
 func TestGlyphAtlasCacheAndReset(t *testing.T) {
-	primary, bold, cjk := DiscoverFonts("", "")
+	primary, bold, italic, cjk := DiscoverFonts("", "")
 	if primary == "" {
 		t.Skip("no system monospace font available in test environment")
 	}
-	fs, err := NewFontSet(primary, bold, cjk, 15)
+	fs, err := NewFontSet(primary, bold, italic, cjk, 15)
 	if err != nil {
 		t.Fatalf("NewFontSet failed: %v", err)
 	}
@@ -83,7 +91,7 @@ func TestGlyphAtlasCacheAndReset(t *testing.T) {
 		return nil
 	})
 
-	s1, err := atlas.Lookup('A', false)
+	s1, err := atlas.Lookup('A', GlyphRegular)
 	if err != nil || s1.Empty {
 		t.Fatalf("first Lookup('A') failed: slot=%+v err=%v", s1, err)
 	}
@@ -91,7 +99,7 @@ func TestGlyphAtlasCacheAndReset(t *testing.T) {
 		t.Fatalf("expected 1 upload, got %d", uploads)
 	}
 
-	s2, err := atlas.Lookup('A', false)
+	s2, err := atlas.Lookup('A', GlyphRegular)
 	if err != nil || s2 != s1 {
 		t.Fatalf("cache hit mismatch: %+v vs %+v (err=%v)", s2, s1, err)
 	}
@@ -99,21 +107,27 @@ func TestGlyphAtlasCacheAndReset(t *testing.T) {
 		t.Fatalf("expected cache hit with 1 total upload, got %d", uploads)
 	}
 
-	sp, err := atlas.Lookup(' ', false)
-	if err != nil || !sp.Empty || uploads != 1 {
+	// Italic style caches separately from regular style.
+	si, err := atlas.Lookup('A', GlyphItalic)
+	if err != nil || si.Empty || uploads != 2 {
+		t.Fatalf("italic Lookup('A') failed: slot=%+v uploads=%d err=%v", si, uploads, err)
+	}
+
+	sp, err := atlas.Lookup(' ', GlyphRegular)
+	if err != nil || !sp.Empty || uploads != 2 {
 		t.Fatalf("space lookup: slot=%+v uploads=%d err=%v", sp, uploads, err)
 	}
 
-	sb, err := atlas.Lookup('B', false)
+	sb, err := atlas.Lookup('B', GlyphRegular)
 	if err != nil || sb.Empty {
 		t.Fatalf("Lookup('B') failed: slot=%+v err=%v", sb, err)
 	}
-	if sb.X < s1.X+s1.W+1 {
-		t.Fatalf("expected 'B' packed after 'A' with padding: A=%+v B=%+v", s1, sb)
+	if sb.X < si.X+si.W+1 {
+		t.Fatalf("expected 'B' packed after italic 'A' with padding: Ai=%+v B=%+v", si, sb)
 	}
 
 	if cjk != "" {
-		sc, err := atlas.Lookup('你', false)
+		sc, err := atlas.Lookup('你', GlyphRegular)
 		if err != nil || sc.Empty || !sc.Wide || sc.W != fs.cellW*2 {
 			t.Fatalf("Lookup('你') failed: slot=%+v err=%v", sc, err)
 		}
@@ -123,11 +137,86 @@ func TestGlyphAtlasCacheAndReset(t *testing.T) {
 	if atlas.Len() != 0 {
 		t.Fatalf("expected empty atlas after Reset, got len=%d", atlas.Len())
 	}
-	if _, err := atlas.Lookup('A', false); err != nil {
+	if _, err := atlas.Lookup('A', GlyphRegular); err != nil {
 		t.Fatalf("Lookup('A') after Reset failed: %v", err)
 	}
-	if uploads == 1 {
+	if uploads == 2 {
 		t.Fatal("expected re-upload after Reset")
+	}
+}
+
+func TestCursorTrailConvergenceAndGeometry(t *testing.T) {
+	var tr CursorTrail
+	t0 := time.Unix(1000, 0)
+
+	// First target always snaps without activating animation.
+	tr.Track(CursorRect{X: 0, Y: 0, W: 10, H: 20}, 180, 2)
+	if tr.Active() {
+		t.Fatal("expected first Track to snap")
+	}
+
+	// Small move below threshold snaps.
+	tr.Track(CursorRect{X: 10, Y: 0, W: 10, H: 20}, 180, 2)
+	if tr.Active() {
+		t.Fatal("expected 1-cell move below threshold 2 to snap")
+	}
+
+	// Jump >= threshold activates exponential trail.
+	tr.Track(CursorRect{X: 210, Y: 100, W: 10, H: 20}, 180, 2)
+	if !tr.Active() {
+		t.Fatal("expected jump to activate trail")
+	}
+	if !tr.Advance(t0, 180) {
+		t.Fatal("expected trail still active after initial Advance")
+	}
+	q := tr.Quad()
+	// Moving right+down: leading corner BR (index 2) must advance ahead of trailing corner TL (index 0).
+	if q[2].X <= q[0].X+10 {
+		t.Fatalf("expected leading BR corner ahead of trailing TL corner: TL=%+v BR=%+v", q[0], q[2])
+	}
+	tris := tr.Triangulate()
+	for i, p := range tris {
+		if math.IsNaN(float64(p.X)) || math.IsNaN(float64(p.Y)) || math.IsInf(float64(p.X), 0) || math.IsInf(float64(p.Y), 0) {
+			t.Fatalf("non-finite vertex %d: %+v", i, p)
+		}
+	}
+
+	// Converges cleanly within ~300ms (16ms frames).
+	stillActive := true
+	now := t0
+	for i := 0; i < 30; i++ {
+		now = now.Add(16 * time.Millisecond)
+		if !tr.Advance(now, 180) {
+			stillActive = false
+			break
+		}
+	}
+	if stillActive || tr.Active() {
+		t.Fatalf("expected trail to converge within 480ms, quad=%+v", tr.Quad())
+	}
+
+	// durationMs == 0 disables trail.
+	tr.Track(CursorRect{X: 0, Y: 0, W: 10, H: 20}, 0, 1)
+	if tr.Active() {
+		t.Fatal("expected durationMs=0 to disable trail")
+	}
+
+	// Cancel & Snap deactivate trail.
+	tr.Track(CursorRect{X: 100, Y: 0, W: 10, H: 20}, 180, 1)
+	if !tr.Active() {
+		t.Fatal("expected trail active before Snap")
+	}
+	tr.Snap()
+	if tr.Active() {
+		t.Fatal("expected Snap to deactivate trail")
+	}
+	tr.Track(CursorRect{X: 200, Y: 0, W: 10, H: 20}, 180, 1)
+	if !tr.Active() {
+		t.Fatal("expected trail active before Cancel")
+	}
+	tr.Cancel()
+	if tr.Active() {
+		t.Fatal("expected Cancel to deactivate trail")
 	}
 }
 
@@ -210,5 +299,5 @@ func TestLoadSDL3DirectPurego(t *testing.T) {
 	if err := loadSDL3(); err != nil {
 		t.Skipf("SDL3 runtime library unavailable: %v", err)
 	}
-	t.Logf("loadSDL3() bound 34 symbols in %v", time.Since(start))
+	t.Logf("loadSDL3() bound 37 symbols in %v", time.Since(start))
 }

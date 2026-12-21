@@ -36,31 +36,35 @@ var errEditorStepBudget = errors.New("interrupted: step budget exceeded")
 
 // EditorOptions configures CLI/pager/display/clipboard/init options for EditorApp.
 type EditorOptions struct {
-	Path            string
-	InputLine       int // 1-based Kitty INPUT_LINE_NUMBER (0 = unset)
-	CursorLine      int // 1-based Kitty CURSOR_LINE (0 = unset)
-	CursorColumn    int // 1-based Kitty CURSOR_COLUMN (0 = unset)
-	GotoLine        int // 1-based line from +<line>[:<col>] (0 = unset)
-	GotoCol         int // 1-based col from +<line>:<col> (0 = unset)
-	ClipboardMode   int // 0=off, 1=OSC 52 BEL (default), 2=OSC 52 ST
-	MouseMode       int // 0=off, 1=SGR button+drag+wheel (default), 2=all motion
-	NoInitFile      bool
-	PagerMode       bool
-	Opt             bool
-	Bootstrap       bool
-	FontPath        string
-	CJKFontPath     string
-	FontSize        int
-	MacCmdAsMeta    bool
-	ClipboardWriter io.Writer
-	OnClipboardSet  func(string)
+	Path                 string
+	InputLine            int // 1-based Kitty INPUT_LINE_NUMBER (0 = unset)
+	CursorLine           int // 1-based Kitty CURSOR_LINE (0 = unset)
+	CursorColumn         int // 1-based Kitty CURSOR_COLUMN (0 = unset)
+	GotoLine             int // 1-based line from +<line>[:<col>] (0 = unset)
+	GotoCol              int // 1-based col from +<line>:<col> (0 = unset)
+	ClipboardMode        int // 0=off, 1=OSC 52 BEL (default), 2=OSC 52 ST
+	MouseMode            int // 0=off, 1=SGR button+drag+wheel (default), 2=all motion
+	NoInitFile           bool
+	PagerMode            bool
+	Opt                  bool
+	Bootstrap            bool
+	FontPath             string
+	CJKFontPath          string
+	FontSize             int
+	MacCmdAsMeta         bool
+	CursorTrailMs        int // <0 uses GUI default (180ms); 0 disables
+	CursorTrailThreshold int // <0 uses GUI default (1 cell)
+	ClipboardWriter      io.Writer
+	OnClipboardSet       func(string)
 }
 
 // DefaultEditorOptions returns the standard interactive defaults for `--edit`.
 func DefaultEditorOptions() EditorOptions {
 	return EditorOptions{
-		ClipboardMode: editor.OSC52BEL,
-		MouseMode:     editor.MouseModeButtonDrag,
+		ClipboardMode:        editor.OSC52BEL,
+		MouseMode:            editor.MouseModeButtonDrag,
+		CursorTrailMs:        -1,
+		CursorTrailThreshold: -1,
 	}
 }
 
@@ -190,6 +194,36 @@ func parseEditorCLIArgs(args []string) (EditorOptions, error) {
 				continue
 			case arg == "--mac-cmd-meta":
 				opts.MacCmdAsMeta = true
+				continue
+			case arg == "--cursor-trail-ms" || strings.HasPrefix(arg, "--cursor-trail-ms="):
+				val, nextI, err := extractFlagValue(args, i, "--cursor-trail-ms")
+				if err != nil {
+					return opts, err
+				}
+				n, err := parseIntArg("--cursor-trail-ms", val)
+				if err != nil {
+					return opts, err
+				}
+				if n < 0 {
+					return opts, fmt.Errorf("--cursor-trail-ms expects a non-negative integer, got %d", n)
+				}
+				opts.CursorTrailMs = n
+				i = nextI
+				continue
+			case arg == "--cursor-trail-threshold" || strings.HasPrefix(arg, "--cursor-trail-threshold="):
+				val, nextI, err := extractFlagValue(args, i, "--cursor-trail-threshold")
+				if err != nil {
+					return opts, err
+				}
+				n, err := parseIntArg("--cursor-trail-threshold", val)
+				if err != nil {
+					return opts, err
+				}
+				if n < 0 {
+					return opts, fmt.Errorf("--cursor-trail-threshold expects a non-negative integer, got %d", n)
+				}
+				opts.CursorTrailThreshold = n
+				i = nextI
 				continue
 			case len(arg) > 1 && arg[0] == '+':
 				line, col, ok := parsePlusLineCol(arg[1:])

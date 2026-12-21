@@ -4,15 +4,17 @@ package gui
 
 // Options configures the zero-CGO SDL3 GUI frontend.
 type Options struct {
-	Title            string
-	Width            int
-	Height           int
-	FontPath         string
-	CJKFontPath      string
-	FontSize         int
-	MacCmdAsMeta     bool
-	OnOpenFile       func(path string) error
-	OnClipboardReady func(setter func(text string))
+	Title                string
+	Width                int
+	Height               int
+	FontPath             string
+	CJKFontPath          string
+	FontSize             int
+	MacCmdAsMeta         bool
+	CursorTrailMs        int // <0 uses default (180ms); 0 disables cursor trail
+	CursorTrailThreshold int // <0 uses default (1 cell)
+	OnOpenFile           func(path string) error
+	OnClipboardReady     func(setter func(text string))
 }
 
 func (o Options) withDefaults() Options {
@@ -27,6 +29,12 @@ func (o Options) withDefaults() Options {
 	}
 	if o.FontSize <= 0 {
 		o.FontSize = 15
+	}
+	if o.CursorTrailMs < 0 {
+		o.CursorTrailMs = 180
+	}
+	if o.CursorTrailThreshold < 0 {
+		o.CursorTrailThreshold = 1
 	}
 	return o
 }

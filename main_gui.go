@@ -51,13 +51,15 @@ func runEditorGUI(args []string, opt, bootstrap bool) error {
 	app.ApplyInitialPosition(opts)
 
 	guiOpts := gui.Options{
-		Title:        "Calculator Emacs",
-		Width:        1280,
-		Height:       800,
-		FontPath:     opts.FontPath,
-		CJKFontPath:  opts.CJKFontPath,
-		FontSize:     opts.FontSize,
-		MacCmdAsMeta: opts.MacCmdAsMeta,
+		Title:                "Calculator Emacs",
+		Width:                1280,
+		Height:               800,
+		FontPath:             opts.FontPath,
+		CJKFontPath:          opts.CJKFontPath,
+		FontSize:             opts.FontSize,
+		MacCmdAsMeta:         opts.MacCmdAsMeta,
+		CursorTrailMs:        opts.CursorTrailMs,
+		CursorTrailThreshold: opts.CursorTrailThreshold,
 		OnOpenFile: func(path string) error {
 			path = editor.ExpandUserPath(path)
 			buf, openErr := editor.LoadFile(path)
