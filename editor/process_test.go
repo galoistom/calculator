@@ -168,6 +168,23 @@ func TestAsyncProcessKillPipeline(t *testing.T) {
 	if proc.Running() {
 		t.Fatalf("Running() = true after Kill()+Wait()")
 	}
+
+	// Regression: shell exits immediately while background child holds stdout/stderr open.
+	// Kill() after cmd.Wait() must still unblock readDone and Wait() promptly.
+	bgProc, err := StartProcess(12, "", `sleep 5 &`, nil)
+	if err != nil {
+		t.Fatalf("StartProcess(bg) failed: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	bgStart := time.Now()
+	bgProc.Kill()
+	_, bgErr := bgProc.Wait()
+	if time.Since(bgStart) > 2*time.Second {
+		t.Fatalf("Kill()+Wait() on background-child shell hung for %v", time.Since(bgStart))
+	}
+	if !errors.Is(bgErr, context.Canceled) {
+		t.Fatalf("bgProc Wait() err = %v, want context.Canceled", bgErr)
+	}
 }
 
 func TestAsyncProcessRunShellCommandTimeout(t *testing.T) {
@@ -193,6 +210,18 @@ func TestAsyncProcessRunShellCommandTimeout(t *testing.T) {
 	}
 	if elapsed > 2*time.Second {
 		t.Fatalf("timed-out pipeline took %v, expected prompt termination", elapsed)
+	}
+
+	// Regression: shell exits immediately while background child holds stdout/stderr open.
+	if runtime.GOOS != "windows" {
+		bgStart := time.Now()
+		_, _, bgErr := RunShellCommand(dir, `sleep 5 &`, 120*time.Millisecond)
+		if !errors.Is(bgErr, context.DeadlineExceeded) {
+			t.Fatalf("bg timeout err = %v, want context.DeadlineExceeded", bgErr)
+		}
+		if time.Since(bgStart) > 2*time.Second {
+			t.Fatalf("timed-out background-child shell took %v", time.Since(bgStart))
+		}
 	}
 }
 
@@ -417,6 +446,16 @@ func TestParseErrorLocations(t *testing.T) {
 		{
 			name:   "reject plain status line",
 			line:   "FAIL\tcalculator/editor\t0.123s",
+			wantOK: false,
+		},
+		{
+			name:   "reject empty resolved dot-slash path",
+			line:   "./:10: msg",
+			wantOK: false,
+		},
+		{
+			name:   "reject python traceback empty resolved path",
+			line:   `  File "./", line 10, in f`,
 			wantOK: false,
 		},
 	}

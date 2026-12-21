@@ -163,9 +163,14 @@ func parsePythonTracebackLine(compileLine int, trimmed, baseDir string) (ErrorLo
 	msg = strings.TrimPrefix(msg, ",")
 	msg = strings.TrimSpace(msg)
 
+	resolved := resolveErrorPath(rawPath, baseDir)
+	if resolved == "" {
+		return ErrorLoc{}, false
+	}
+
 	return ErrorLoc{
 		CompileLine: compileLine,
-		File:        resolveErrorPath(rawPath, baseDir),
+		File:        resolved,
 		Line:        lineNum,
 		Col:         1,
 		Message:     msg,
@@ -249,9 +254,14 @@ func parseColonErrorLine(compileLine int, trimmed, baseDir string, hasRustArrow 
 		return ErrorLoc{}, false
 	}
 
+	resolved := resolveErrorPath(rawPath, baseDir)
+	if resolved == "" {
+		return ErrorLoc{}, false
+	}
+
 	return ErrorLoc{
 		CompileLine: compileLine,
-		File:        resolveErrorPath(rawPath, baseDir),
+		File:        resolved,
 		Line:        lineNum,
 		Col:         colNum,
 		Message:     msg,

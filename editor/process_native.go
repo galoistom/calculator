@@ -112,31 +112,11 @@ func (p *AsyncProcess) run(cmd *exec.Cmd, pr *os.File, startTime time.Time, onEv
 	}()
 
 	var waitErr error
-	waitDone := false
-
 	select {
 	case <-readDone:
 		waitErr = <-waitCh
-		waitDone = true
 	case waitErr = <-waitCh:
-		waitDone = true
-		if p.ctx.Err() != nil {
-			// Process was killed/canceled: allow brief drain of remaining pipe bytes,
-			// then force-close pr in case a detached daemon inherited the fd.
-			timer := time.NewTimer(200 * time.Millisecond)
-			select {
-			case <-readDone:
-				timer.Stop()
-			case <-timer.C:
-				_ = pr.Close()
-				<-readDone
-			}
-		} else {
-			<-readDone
-		}
-	}
-	if !waitDone {
-		waitErr = <-waitCh
+		drainPipeOrCancel(p.ctx, pr, readDone)
 	}
 	_ = pr.Close()
 
@@ -307,23 +287,36 @@ func RunShellCommand(dir, command string, timeout time.Duration) (output string,
 	case <-readDone:
 		waitErr = <-waitCh
 	case waitErr = <-waitCh:
-		if ctx.Err() != nil {
-			timer := time.NewTimer(200 * time.Millisecond)
-			select {
-			case <-readDone:
-				timer.Stop()
-			case <-timer.C:
-				_ = pr.Close()
-				<-readDone
-			}
-		} else {
-			<-readDone
-		}
+		drainPipeOrCancel(ctx, pr, readDone)
 	}
 	_ = pr.Close()
 
 	exitCode, finalErr := classifyWaitResult(ctx.Err(), waitErr)
 	return buf.String(), exitCode, finalErr
+}
+
+// drainPipeOrCancel waits for pipe EOF after cmd.Wait() returns, while still
+// honoring subsequent context cancellation or timeout (e.g. if a background
+// child outlives the shell and keeps stdout/stderr open).
+func drainPipeOrCancel(ctx context.Context, pr *os.File, readDone <-chan struct{}) {
+	select {
+	case <-readDone:
+		return
+	default:
+	}
+	select {
+	case <-readDone:
+		return
+	case <-ctx.Done():
+		timer := time.NewTimer(200 * time.Millisecond)
+		select {
+		case <-readDone:
+			timer.Stop()
+		case <-timer.C:
+			_ = pr.Close()
+			<-readDone
+		}
+	}
 }
 
 func buildShellCommand(ctx context.Context, dir, command string) (*exec.Cmd, string) {
