@@ -329,9 +329,14 @@ type funcCompiler struct {
 	upvalVars  []*localVar
 	allocated  map[int]bool
 	lambdaInfo map[*Pair]*lambdaMeta
-	letrecInfo map[*Pair][]*localVar
+	letrecInfo map[*Pair]*letrecMeta
 	beginDefs  map[*Pair][]*localVar
 	defineVars map[*Pair][]*localVar
+}
+
+type letrecMeta struct {
+	vars  []*localVar
+	block *lexicalBlock
 }
 
 type lambdaMeta struct {
@@ -357,7 +362,7 @@ func (bc *bytecodeCompiler) newFunc(name string, parent *funcCompiler) *funcComp
 		upvalMap:   make(map[*localVar]int),
 		allocated:  make(map[int]bool),
 		lambdaInfo: make(map[*Pair]*lambdaMeta),
-		letrecInfo: make(map[*Pair][]*localVar),
+		letrecInfo: make(map[*Pair]*letrecMeta),
 		beginDefs:  make(map[*Pair][]*localVar),
 		defineVars: make(map[*Pair][]*localVar),
 	}
@@ -540,9 +545,9 @@ func (bc *bytecodeCompiler) analyze(fc *funcCompiler, blk *lexicalBlock, expr Ex
 		if len(args) == 0 {
 			return o.wrap(errors.New("empty core begin"))
 		}
-		// Pre-scan internal defines in function-level begin blocks so mutually
-		// recursive internal defines resolve inside sibling lambdas.
-		if fc.parent != nil {
+		// Pre-scan internal defines in non-top-level begin blocks (lambdas and letrecs)
+		// so mutually recursive internal defines resolve inside sibling lambdas.
+		if !blk.isTop {
 			var preDefs []*localVar
 			for _, sub := range args {
 				sp, ok := sub.(*Pair)
@@ -579,7 +584,7 @@ func (bc *bytecodeCompiler) analyze(fc *funcCompiler, blk *lexicalBlock, expr Ex
 		if len(args) != 2 {
 			return arityErr(2)
 		}
-		if fc.parent == nil {
+		if blk.isTop {
 			// Top-level define: validate target and mask keywords for subsequent forms.
 			if err := bc.validateTarget(args[0], o); err != nil {
 				return err
@@ -686,7 +691,7 @@ func (bc *bytecodeCompiler) analyze(fc *funcCompiler, blk *lexicalBlock, expr Ex
 			vars[i] = v
 			rhsList[i] = rhs
 		}
-		fc.letrecInfo[p] = vars
+		fc.letrecInfo[p] = &letrecMeta{vars: vars, block: childBlk}
 		for _, rhs := range rhsList {
 			if err := bc.analyze(fc, childBlk, rhs, o, depth+1); err != nil {
 				return err
@@ -1115,7 +1120,7 @@ func (bc *bytecodeCompiler) compilePair(fc *funcCompiler, blk *lexicalBlock, p *
 		return bc.compileSet(fc, blk, args[0], args[1], tail)
 
 	case "lambda":
-		return bc.compileLambda(fc, p, args[1:], tail)
+		return bc.compileLambda(fc, blk, p, args[1:], tail)
 
 	case "letrec":
 		return bc.compileLetrec(fc, blk, p, args[0], args[1:], tail)
@@ -1126,7 +1131,7 @@ func (bc *bytecodeCompiler) compilePair(fc *funcCompiler, blk *lexicalBlock, p *
 }
 
 func (bc *bytecodeCompiler) compileDefine(fc *funcCompiler, blk *lexicalBlock, p *Pair, target, rhs Expr, tail bool) error {
-	if fc.parent == nil {
+	if blk.isTop {
 		// Top-level define
 		if err := bc.compileExpr(fc, rhs, false, blk); err != nil {
 			return err
@@ -1265,9 +1270,10 @@ func (bc *bytecodeCompiler) compileSet(fc *funcCompiler, blk *lexicalBlock, targ
 	return nil
 }
 
-func (bc *bytecodeCompiler) compileLambda(fc *funcCompiler, p *Pair, body []Expr, tail bool) error {
+func (bc *bytecodeCompiler) compileLambda(fc *funcCompiler, blk *lexicalBlock, p *Pair, body []Expr, tail bool) error {
 	meta := fc.lambdaInfo[p]
 	child := meta.child
+	child.block.parent = blk
 	// Reset declared internal defines from Pass 1 while keeping parameters and forward declarations,
 	// so Pass 2 sees internal defines sequentially as they appear in the body.
 	child.block.vars = make(map[string]*localVar)
@@ -1331,7 +1337,8 @@ func (bc *bytecodeCompiler) compileLambda(fc *funcCompiler, p *Pair, body []Expr
 }
 
 func (bc *bytecodeCompiler) compileLetrec(fc *funcCompiler, blk *lexicalBlock, p *Pair, bindingsExpr Expr, body []Expr, tail bool) error {
-	vars := fc.letrecInfo[p]
+	meta := fc.letrecInfo[p]
+	vars := meta.vars
 	bindings, _ := unpack(bindingsExpr)
 
 	childBlk := &lexicalBlock{
@@ -1339,8 +1346,8 @@ func (bc *bytecodeCompiler) compileLetrec(fc *funcCompiler, blk *lexicalBlock, p
 		fn:       fc,
 		vars:     make(map[string]*localVar, len(vars)),
 		baseVars: make(map[string]*localVar),
-		fwdVars:  make(map[string]*localVar),
-		fwdBase:  make(map[string]*localVar),
+		fwdVars:  meta.block.fwdVars,
+		fwdBase:  meta.block.fwdBase,
 	}
 	for _, v := range vars {
 		childBlk.declare(v)

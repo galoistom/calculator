@@ -98,6 +98,12 @@ func TestVMEquivalenceCore(t *testing.T) {
 		                              (my-even? n))
 		                            (list (check 10) (check 11))`, "(listof #t #f)"},
 		{"internal define sequential shadow", "(define x 10) ((lambda () (define y x) (define x 2) (list y x)))", "(listof 10 2)"},
+		{"define inside top-level letrec", "(letrec ((x 1)) (define y 2) (+ x y))", "3"},
+		{"mutual internal define inside top-level letrec", `(letrec ((base 10))
+		                                                    (define (my-even? k) (if (= k 0) #t (my-odd? (- k 1))))
+		                                                    (define (my-odd? k) (if (= k 0) #f (my-even? (- k 1))))
+		                                                    (list base (my-even? 6) (my-odd? 5)))`, "(listof 10 #t #t)"},
+		{"destructuring define inside top-level letrec", "(letrec ((z 2)) (define [a b] (values 18 22)) (+ a b z))", "42"},
 		{"closures multi-level", "((((lambda (a) (lambda (b) (lambda (c) (+ a (* b c))))) 2) 5) 8)", "42"},
 		{"closures shared mutable cell", `(define (make-pair)
 		                                    (let ((n 0))
@@ -161,6 +167,46 @@ func TestVMEquivalenceCore(t *testing.T) {
 		                                                  (lambda () (set! log (cons 'body log)) (exit 99))
 		                                                  (lambda () (set! log (cons 'out log)))))))
 		                         (list res (reverse log))`, "(listof 99 (listof 'in 'body 'out))"},
+		{"dynamic-wind re-entry", `(define log null)
+		                           (define k #f)
+		                           (define n 0)
+		                           (dynamic-wind
+		                             (lambda () (set! log (cons 'in log)))
+		                             (lambda () (call/cc (lambda (c) (set! k c))) (set! log (cons 'body log)))
+		                             (lambda () (set! log (cons 'out log))))
+		                           (set! n (+ n 1))
+		                           (if (< n 2) (k #f) (reverse log))`, "(listof 'in 'body 'out 'in 'body 'out)"},
+		{"nested dynamic-wind re-entry", `(define log null)
+		                                  (define k #f)
+		                                  (define n 0)
+		                                  (dynamic-wind
+		                                    (lambda () (set! log (cons 'in1 log)))
+		                                    (lambda ()
+		                                      (dynamic-wind
+		                                        (lambda () (set! log (cons 'in2 log)))
+		                                        (lambda () (call/cc (lambda (c) (set! k c))) (set! log (cons 'body log)))
+		                                        (lambda () (set! log (cons 'out2 log)))))
+		                                    (lambda () (set! log (cons 'out1 log))))
+		                                  (set! n (+ n 1))
+		                                  (if (< n 2) (k #f) (reverse log))`, "(listof 'in1 'in2 'body 'out2 'out1 'in1 'in2 'body 'out2 'out1)"},
+		{"shared prefix dynamic-wind jump", `(define log null)
+		                                     (define k #f)
+		                                     (define jumped #f)
+		                                     (dynamic-wind
+		                                       (lambda () (set! log (cons 'in1 log)))
+		                                       (lambda ()
+		                                         (dynamic-wind
+		                                           (lambda () (set! log (cons 'in2 log)))
+		                                           (lambda () (call/cc (lambda (c) (set! k c))) (set! log (cons 'body2 log)))
+		                                           (lambda () (set! log (cons 'out2 log))))
+		                                         (if (not jumped)
+		                                             (dynamic-wind
+		                                               (lambda () (set! log (cons 'in3 log)))
+		                                               (lambda () (set! jumped #t) (k #f))
+		                                               (lambda () (set! log (cons 'out3 log))))
+		                                             #f))
+		                                       (lambda () (set! log (cons 'out1 log))))
+		                                     (reverse log)`, "(listof 'in1 'in2 'body2 'out2 'in3 'out3 'in2 'body2 'out2 'out1)"},
 		{"procedure? on vm closure", "(list (procedure? (lambda (x) x)) (procedure? +) (procedure? 42))", "(listof #t #t #f)"},
 		{"stdlib fold-right with vm closure", "(fold-right (lambda (x acc) (cons (* x 2) acc)) null '(1 2 3))", "(listof 2 4 6)"},
 	}
@@ -177,6 +223,7 @@ func TestVMErrors(t *testing.T) {
 	mustVMError(t, "(letrec ((x 1) (y x)) y)", "uninitialized variable")
 	mustVMError(t, "(letrec ((x x)) x)", "uninitialized variable")
 	mustVMError(t, "(letrec ((x 1) (x 2)) x)", "duplicate")
+	mustVMError(t, "(begin (letrec ((x 1)) (define y 2) (+ x y)) y)", "unbound variable")
 	mustVMError(t, "(set! missing (/ 1 0))", "unbound variable")
 	mustVMError(t, "(set! [missing _] (/ 1 0))", "unbound variable")
 	mustVMError(t, "((lambda (a b) a) 1)", "wrong number of arguments")

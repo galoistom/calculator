@@ -120,10 +120,12 @@ func (s *vmSeqState) clone() *vmSeqState {
 }
 
 type vmTransferState struct {
-	target *VMContinuation
-	value  Expr
-	common int
-	idx    int
+	target   *VMContinuation
+	value    Expr
+	common   int
+	idx      int
+	entering bool
+	pending  *vmWind
 }
 
 type vmFrame struct {
@@ -1727,23 +1729,28 @@ func (vm *VM) invokeContinuation(k *VMContinuation, val Expr) error {
 
 func (vm *VM) stepTransfer(tr *vmTransferState) error {
 	// Unwind active dynamic-wind extents outside the shared prefix.
-	if len(vm.winds) > tr.common {
-		w := vm.winds[len(vm.winds)-1]
-		vm.winds = vm.winds[:len(vm.winds)-1]
-		vm.fp = 0
-		vm.sp = 0
-		vm.ensureStack(8)
-		vm.stack[0] = nil
-		vm.stack[1] = w.after
-		vm.sp = 2
-		vm.pushFrame(vmFrame{kind: frameTransferOut, base: 0, transfer: tr})
-		return vm.callValue(w.after, 0, false)
+	if !tr.entering {
+		if len(vm.winds) > tr.common {
+			w := vm.winds[len(vm.winds)-1]
+			vm.winds = vm.winds[:len(vm.winds)-1]
+			vm.fp = 0
+			vm.sp = 0
+			vm.ensureStack(8)
+			vm.stack[0] = nil
+			vm.stack[1] = w.after
+			vm.sp = 2
+			vm.pushFrame(vmFrame{kind: frameTransferOut, base: 0, transfer: tr})
+			return vm.callValue(w.after, 0, false)
+		}
+		tr.entering = true
 	}
 	// Enter target dynamic-wind extents beyond the shared prefix.
+	// Each `before` thunk runs outside its own dynamic extent; `w` is appended
+	// to `vm.winds` in `frameTransferIn` once `w.before` completes.
 	if tr.idx < len(tr.target.winds) {
 		w := tr.target.winds[tr.idx]
 		tr.idx++
-		vm.winds = append(vm.winds, w)
+		tr.pending = w
 		vm.fp = 0
 		vm.sp = 0
 		vm.ensureStack(8)
@@ -1905,8 +1912,17 @@ func (vm *VM) stepNativeFrame() bool {
 		vm.sp = f.base + 1
 		return false
 
-	case frameTransferOut, frameTransferIn:
+	case frameTransferOut:
 		vm.fp--
+		if err := vm.stepTransfer(f.transfer); err != nil {
+			return vm.fail(err)
+		}
+		return vm.done
+
+	case frameTransferIn:
+		vm.fp--
+		vm.winds = append(vm.winds, f.transfer.pending)
+		f.transfer.pending = nil
 		if err := vm.stepTransfer(f.transfer); err != nil {
 			return vm.fail(err)
 		}
