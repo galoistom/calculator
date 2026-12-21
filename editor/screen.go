@@ -8,14 +8,19 @@ import (
 	"unicode/utf8"
 )
 
-// Color represents a 24-bit truecolor value (or default terminal color when Set is false).
+// Color represents a 24-bit truecolor value, default terminal color (Set == false),
+// or explicit transparent terminal background (Transparent == true, emitting SGR 49).
 type Color struct {
-	R, G, B uint8
-	Set     bool
+	R, G, B     uint8
+	Set         bool
+	Transparent bool
 }
 
 // DefaultColor uses the terminal's default foreground or background color.
 var DefaultColor = Color{}
+
+// TransparentColor preserves the terminal's real background by emitting SGR 49 (\x1b[49m).
+var TransparentColor = Color{Transparent: true}
 
 // RGB constructs a 24-bit Color.
 func RGB(r, g, b uint8) Color {
@@ -359,13 +364,20 @@ func appendStyle(buf *bytes.Buffer, fg, bg Color, attr Attr, hasStyle bool, curF
 		needSep = true
 	}
 
-	reset := !hasStyle || (curAttr&^attr) != 0 || (curFG.Set && !fg.Set) || (curBG.Set && !bg.Set)
+	fgHasColor := fg.Set && !fg.Transparent
+	bgHasColor := bg.Set && !bg.Transparent
+	curFGHasColor := curFG.Set && !curFG.Transparent
+	curBGHasColor := curBG.Set && !curBG.Transparent
+
+	reset := !hasStyle || (curAttr&^attr) != 0 || (curFGHasColor && !fgHasColor)
 	if reset {
 		b = append(b, '0')
 		needSep = true
 		curAttr = AttrNone
 		curFG = DefaultColor
 		curBG = DefaultColor
+		curFGHasColor = false
+		curBGHasColor = false
 	}
 
 	if diff := attr &^ curAttr; diff != 0 {
@@ -391,7 +403,7 @@ func appendStyle(buf *bytes.Buffer, fg, bg Color, attr Attr, hasStyle bool, curF
 		}
 	}
 
-	if fg != curFG && fg.Set {
+	if fgHasColor && (!curFGHasColor || fg.R != curFG.R || fg.G != curFG.G || fg.B != curFG.B) {
 		addSep()
 		b = append(b, '3', '8', ';', '2', ';')
 		b = strconv.AppendInt(b, int64(fg.R), 10)
@@ -400,21 +412,35 @@ func appendStyle(buf *bytes.Buffer, fg, bg Color, attr Attr, hasStyle bool, curF
 		b = append(b, ';')
 		b = strconv.AppendInt(b, int64(fg.B), 10)
 	}
-	if bg != curBG && bg.Set {
-		addSep()
-		b = append(b, '4', '8', ';', '2', ';')
-		b = strconv.AppendInt(b, int64(bg.R), 10)
-		b = append(b, ';')
-		b = strconv.AppendInt(b, int64(bg.G), 10)
-		b = append(b, ';')
-		b = strconv.AppendInt(b, int64(bg.B), 10)
+
+	emitTransparentBG := false
+	if bgHasColor {
+		if !curBGHasColor || bg.R != curBG.R || bg.G != curBG.G || bg.B != curBG.B {
+			addSep()
+			b = append(b, '4', '8', ';', '2', ';')
+			b = strconv.AppendInt(b, int64(bg.R), 10)
+			b = append(b, ';')
+			b = strconv.AppendInt(b, int64(bg.G), 10)
+			b = append(b, ';')
+			b = strconv.AppendInt(b, int64(bg.B), 10)
+		}
+	} else if bg.Transparent {
+		// Explicitly emit \x1b[49m on transparent background so Kitty/terminal background shows through.
+		if !hasStyle || reset || curBGHasColor || !curBG.Transparent {
+			emitTransparentBG = true
+		}
+	} else if curBGHasColor {
+		// Transition from colored BG to default terminal BG without forcing a full reset.
+		emitTransparentBG = true
 	}
 
-	if !needSep {
-		return
+	if needSep {
+		b = append(b, 'm')
+		buf.Write(b)
 	}
-	b = append(b, 'm')
-	buf.Write(b)
+	if emitTransparentBG {
+		buf.WriteString("\x1b[49m")
+	}
 }
 
 // Flush computes the minimal diff between front and back buffers and writes

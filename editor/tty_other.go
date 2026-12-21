@@ -10,8 +10,10 @@ import (
 // TTY provides a portable fallback for platforms without POSIX termios/SIGWINCH
 // (such as Windows and WebAssembly).
 type TTY struct {
-	in  *os.File
-	out *os.File
+	in        *os.File
+	out       *os.File
+	mu        sync.Mutex
+	mouseMode int
 }
 
 // NewTTY creates a TTY wrapper around in and out (defaulting to os.Stdin/os.Stdout).
@@ -25,14 +27,26 @@ func NewTTY(in, out *os.File) *TTY {
 	return &TTY{in: in, out: out}
 }
 
+// OpenControllingTTY returns ErrUnsupportedTTY on fallback platforms.
+func OpenControllingTTY() (*TTY, error) {
+	return nil, ErrUnsupportedTTY
+}
+
 // IsTerminal reports false on fallback platforms.
 func (t *TTY) IsTerminal() bool { return false }
 
 // EnterRaw returns ErrUnsupportedTTY on fallback platforms.
 func (t *TTY) EnterRaw() error { return ErrUnsupportedTTY }
 
-// Restore is a no-op on fallback platforms.
-func (t *TTY) Restore() error { return nil }
+// Restore disables mouse mode if active and is otherwise a no-op on fallback platforms.
+func (t *TTY) Restore() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.disableMouseLocked(false)
+}
+
+// Close calls Restore on fallback platforms.
+func (t *TTY) Close() error { return t.Restore() }
 
 // Size returns dimensions from COLUMNS/LINES environment variables or 80x24.
 func (t *TTY) Size() (width, height int, err error) {
