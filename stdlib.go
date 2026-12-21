@@ -8,10 +8,17 @@ import (
 	"slices"
 )
 
-//go:embed stdlib/*.scm stdlib/types/*.scm stdlib/expander/*.scm
+//go:embed stdlib/*.scm stdlib/types/*.scm stdlib/expander/*.scm stdlib/editor/*.scm
 var library embed.FS
 
 var typeExports = []string{"type-normalize", "type-unify", "type-subtype?"}
+
+var editorSources = []string{
+	"stdlib/editor/core.scm",
+	"stdlib/editor/search.scm",
+	"stdlib/editor/ido.scm",
+	"stdlib/editor/scheme.scm",
+}
 
 func loadLibrary(builtins *Environment) (*Environment, error) {
 	env := NewEnvironment(builtins)
@@ -44,8 +51,8 @@ func loadLibrary(builtins *Environment) (*Environment, error) {
 	return NewEnvironment(env), nil
 }
 
-func editorLibrarySource() (string, error) {
-	data, err := library.ReadFile("stdlib/editor.scm")
+func editorLibrarySource(path string) (string, error) {
+	data, err := library.ReadFile(path)
 	if err != nil {
 		return "", err
 	}

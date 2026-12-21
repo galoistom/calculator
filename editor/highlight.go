@@ -1,10 +1,8 @@
-package main
+package editor
 
 import (
 	"unicode"
 	"unicode/utf8"
-
-	"calculator/editor"
 )
 
 var schemeHighlightKeywords = map[string]bool{
@@ -95,13 +93,13 @@ var schemeHighlightTypes = map[string]bool{
 }
 
 // HighlightSchemeLine returns sorted, non-overlapping Dracula syntax spans for a single Scheme line.
-func HighlightSchemeLine(_ int, text string) []editor.Span {
+func HighlightSchemeLine(_ int, text string) []Span {
 	n := len(text)
 	if n == 0 {
 		return nil
 	}
-	theme := editor.DraculaTheme
-	var spans []editor.Span
+	theme := DraculaTheme
+	var spans []Span
 
 	i := 0
 	for i < n {
@@ -112,11 +110,11 @@ func HighlightSchemeLine(_ int, text string) []editor.Span {
 		}
 		// Line comment.
 		if b == ';' {
-			spans = append(spans, editor.Span{
+			spans = append(spans, Span{
 				Start: i,
 				End:   n,
 				FG:    theme.Comment,
-				Attr:  editor.AttrItalic,
+				Attr:  AttrItalic,
 			})
 			break
 		}
@@ -138,7 +136,7 @@ func HighlightSchemeLine(_ int, text string) []editor.Span {
 				}
 				i++
 			}
-			spans = append(spans, editor.Span{
+			spans = append(spans, Span{
 				Start: start,
 				End:   i,
 				FG:    theme.Yellow,
@@ -162,7 +160,7 @@ func HighlightSchemeLine(_ int, text string) []editor.Span {
 					i++
 				}
 			}
-			spans = append(spans, editor.Span{
+			spans = append(spans, Span{
 				Start: start,
 				End:   i,
 				FG:    theme.Cyan,
@@ -184,7 +182,7 @@ func HighlightSchemeLine(_ int, text string) []editor.Span {
 							i++
 						}
 					}
-					spans = append(spans, editor.Span{
+					spans = append(spans, Span{
 						Start: start,
 						End:   i,
 						FG:    theme.Purple,
@@ -195,7 +193,7 @@ func HighlightSchemeLine(_ int, text string) []editor.Span {
 					for i < n && !isSchemeDelim(text[i]) {
 						i++
 					}
-					spans = append(spans, editor.Span{
+					spans = append(spans, Span{
 						Start: start,
 						End:   i,
 						FG:    theme.Cyan,
@@ -203,7 +201,7 @@ func HighlightSchemeLine(_ int, text string) []editor.Span {
 					continue
 				case '\'':
 					i += 2
-					spans = append(spans, editor.Span{
+					spans = append(spans, Span{
 						Start: start,
 						End:   i,
 						FG:    theme.Cyan,
@@ -220,7 +218,7 @@ func HighlightSchemeLine(_ int, text string) []editor.Span {
 			}
 			tok := text[start:i]
 			if tok == "#t" || tok == "#f" || tok == "#true" || tok == "#false" || isSchemePrefixedNumber(tok) {
-				spans = append(spans, editor.Span{
+				spans = append(spans, Span{
 					Start: start,
 					End:   i,
 					FG:    theme.Purple,
@@ -235,20 +233,20 @@ func HighlightSchemeLine(_ int, text string) []editor.Span {
 		}
 		tok := text[start:i]
 		if schemeHighlightKeywords[tok] {
-			spans = append(spans, editor.Span{
+			spans = append(spans, Span{
 				Start: start,
 				End:   i,
 				FG:    theme.Pink,
-				Attr:  editor.AttrBold,
+				Attr:  AttrBold,
 			})
 		} else if tok == "true" || tok == "false" || tok == "null" || isSchemeNumberToken(tok) {
-			spans = append(spans, editor.Span{
+			spans = append(spans, Span{
 				Start: start,
 				End:   i,
 				FG:    theme.Purple,
 			})
 		} else if schemeHighlightTypes[tok] || isPascalTypeName(tok) {
-			spans = append(spans, editor.Span{
+			spans = append(spans, Span{
 				Start: start,
 				End:   i,
 				FG:    theme.Cyan,

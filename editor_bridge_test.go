@@ -19,7 +19,9 @@ func newTestEditorApp(t *testing.T, name, content string) *EditorApp {
 		}
 		buf = editor.NewBuffer(name, content)
 	}
-	app, err := NewEditorApp(80, 24, buf)
+	opts := DefaultEditorOptions()
+	opts.NoInitFile = true
+	app, err := NewEditorAppWithOptions(80, 24, buf, opts)
 	if err != nil {
 		t.Fatalf("NewEditorApp failed: %v", err)
 	}
@@ -218,11 +220,11 @@ func TestEditorMxFuzzyCommandDispatchAndLiveDefineCommand(t *testing.T) {
 	}
 	sess := app.Session()
 
-	// M-x "sche" should preview and dispatch scheme-check-types.
+	// M-x "sche" should show scheme-check-types in ido candidates and dispatch it.
 	sendKeys(app, "M-x")
 	sendText(app, "sche")
-	if !strings.Contains(sess.Minibuffer().Prompt, "scheme-check-types") {
-		t.Fatalf("expected M-x prompt preview to contain scheme-check-types, got %q", sess.Minibuffer().Prompt)
+	if len(sess.Minibuffer().Candidates) == 0 || sess.Minibuffer().Candidates[sess.Minibuffer().ActiveCandidate] != "scheme-check-types" {
+		t.Fatalf("expected M-x ido active candidate to be scheme-check-types, got cands=%v idx=%d", sess.Minibuffer().Candidates, sess.Minibuffer().ActiveCandidate)
 	}
 	sendKeys(app, "RET")
 	if !strings.Contains(sess.Message(), "Integer") {
@@ -386,7 +388,7 @@ func TestEditorLiveTypedSchemeDiagnosticsAndGotoError(t *testing.T) {
 
 func TestEditorDraculaHighlightAndHeadlessANSIRender(t *testing.T) {
 	line := `(define (f [x : Integer]) (if #t (list 'ok "hi" 42) #f)) ; note`
-	spans := HighlightSchemeLine(0, line)
+	spans := editor.HighlightSchemeLine(0, line)
 	if len(spans) == 0 {
 		t.Fatal("expected non-empty syntax spans")
 	}
@@ -520,5 +522,610 @@ func TestEditorSchemePrimitivesSmoke(t *testing.T) {
 	want2 := `(ok "(listof abc killed (listof #t Prompt:  init) updated #f)")`
 	if text2 != want2 {
 		t.Fatalf("primitives smoke 2 = %s, want %s", text2, want2)
+	}
+}
+
+func TestEditorKittyScrollbackPagerAndOSC52(t *testing.T) {
+	// 1. Verify CLI flag parser for --edit flags.
+	parsed, err := parseEditorCLIArgs([]string{
+		"--input-line", "15",
+		"--cursor-line=4",
+		"--cursor-column", "5",
+		"--clipboard", "2",
+		"--mouse=2",
+		"-q",
+		"+42:7",
+		"demo.scm",
+	})
+	if err != nil {
+		t.Fatalf("parseEditorCLIArgs failed: %v", err)
+	}
+	if parsed.InputLine != 15 || parsed.CursorLine != 4 || parsed.CursorColumn != 5 ||
+		parsed.ClipboardMode != editor.OSC52ST || parsed.MouseMode != editor.MouseModeAllMotion ||
+		!parsed.NoInitFile || parsed.GotoLine != 42 || parsed.GotoCol != 7 || parsed.Path != "demo.scm" {
+		t.Fatalf("unexpected parsed options: %+v", parsed)
+	}
+
+	// 2. Build colored ANSI scrollback (40 lines) with 24-bit TrueColor + 16-color SGR.
+	var raw strings.Builder
+	for i := 1; i <= 40; i++ {
+		if i == 18 {
+			raw.WriteString("\x1b[38;2;80;250;123mhello kitty scrollback target\x1b[0m\n")
+		} else {
+			raw.WriteString("\x1b[31mline-")
+			raw.WriteString(strings.Repeat("x", i%5+1))
+			raw.WriteString("\x1b[0m\n")
+		}
+	}
+
+	pagerBuf := NewPagerBuffer([]byte(raw.String()))
+	if pagerBuf.Name() != "*scrollback*" || !pagerBuf.ReadOnly() {
+		t.Fatalf("pagerBuf name=%q ro=%v, want *scrollback* true", pagerBuf.Name(), pagerBuf.ReadOnly())
+	}
+
+	var clipBuf bytes.Buffer
+	opts := DefaultEditorOptions()
+	opts.PagerMode = true
+	opts.NoInitFile = true
+	opts.InputLine = 15
+	opts.CursorLine = 4
+	opts.CursorColumn = 5
+	opts.ClipboardMode = editor.OSC52BEL
+	opts.ClipboardWriter = &clipBuf
+
+	app, err := NewEditorAppWithOptions(80, 24, pagerBuf, opts)
+	if err != nil {
+		t.Fatalf("NewEditorAppWithOptions pager failed: %v", err)
+	}
+	app.ApplyInitialPosition(opts)
+	sess := app.Session()
+	buf := sess.ActiveBuffer()
+
+	// Verify Kitty cursor/viewport alignment:
+	// InputLine=15 (0-based top=14), CursorLine=4 (0-based line=17), CursorColumn=5 (0-based col=4).
+	line, col := buf.OffsetToLineCol(buf.Point())
+	if line != 17 || col != 4 {
+		t.Fatalf("aligned cursor = (line %d, col %d), want (17, 4)", line, col)
+	}
+	if sess.ActiveWindow().ScrollTop != 14 {
+		t.Fatalf("aligned ScrollTop = %d, want 14", sess.ActiveWindow().ScrollTop)
+	}
+
+	// Render ANSI and verify preserved ANSI color (80;250;123), transparent bg (\x1b[49m), and SCROLL MODE badge.
+	var ansi bytes.Buffer
+	if _, err := sess.RenderTo(&ansi); err != nil {
+		t.Fatalf("RenderTo failed: %v", err)
+	}
+	out := ansi.String()
+	if !strings.Contains(out, "38;2;80;250;123") {
+		t.Fatalf("expected preserved ANSI truecolor in pager render")
+	}
+	if !strings.Contains(out, "\x1b[49m") {
+		t.Fatalf("expected transparent background SGR 49 in pager render")
+	}
+	// Check SCROLL MODE badge appears on bottom-right of screen.
+	var badgeRow strings.Builder
+	for x := 0; x < 80; x++ {
+		badgeRow.WriteRune(sess.Screen().CellAt(x, 23).Rune)
+	}
+	if !strings.Contains(badgeRow.String(), "SCROLL MODE") {
+		t.Fatalf("expected SCROLL MODE badge on bottom row, got %q", badgeRow.String())
+	}
+
+	// Verify read-only prevents typing mutation.
+	origText := buf.Text()
+	sendText(app, "z")
+	if buf.Text() != origText {
+		t.Fatal("expected read-only pager buffer to reject text insertion")
+	}
+
+	// Select "kitty" with C-a, C-f x6, C-SPC, C-f x5, and copy with M-w -> emits OSC 52!
+	sendKeys(app, "C-a")
+	for i := 0; i < 6; i++ {
+		sendKeys(app, "C-f")
+	}
+	sendKeys(app, "C-SPC")
+	for i := 0; i < 5; i++ {
+		sendKeys(app, "C-f")
+	}
+	sendKeys(app, "M-w")
+	if app.LastClipboard() != "kitty" {
+		t.Fatalf("LastClipboard = %q, want %q", app.LastClipboard(), "kitty")
+	}
+	wantOSC52 := editor.OSC52Sequence("kitty", editor.OSC52BEL)
+	if clipBuf.String() != wantOSC52 {
+		t.Fatalf("OSC 52 output = %q, want %q", clipBuf.String(), wantOSC52)
+	}
+
+	// Verify 'q' exits read-only pager mode cleanly.
+	if !sess.Running() {
+		t.Fatal("expected pager running before q")
+	}
+	sendKeys(app, "q")
+	if sess.Running() {
+		t.Fatal("expected q to quit read-only pager mode")
+	}
+}
+
+func TestEditorIsearchAndFlashJump(t *testing.T) {
+	content := "alpha apple apricot arena\nBeta alpha ALPHA\nend line\n"
+	app := newTestEditorApp(t, "search.txt", content)
+	sess := app.Session()
+	buf := sess.ActiveBuffer()
+
+	// Basic C-s forward search, repeat C-s, backward C-r, and C-g restore origin.
+	buf.SetPoint(0)
+	sendKeys(app, "C-s")
+	sendText(app, "alpha")
+	if !sess.Minibuffer().Active {
+		t.Fatal("expected minibuffer active during isearch")
+	}
+	if buf.Point() != len("alpha") {
+		t.Fatalf("after C-s alpha point = %d, want %d", buf.Point(), len("alpha"))
+	}
+	// Repeat C-s finds second "alpha" on line 1.
+	sendKeys(app, "C-s")
+	line, _ := buf.OffsetToLineCol(buf.Point())
+	if line != 1 {
+		t.Fatalf("after second C-s line = %d, want 1", line)
+	}
+	// Toggle case-sensitive (M-c) and search next -> should skip "ALPHA" and wrap to line 0 "alpha".
+	sendKeys(app, "M-c", "C-s")
+	if !strings.Contains(sess.Minibuffer().Prompt, "[Case]") {
+		t.Fatalf("expected [Case] in prompt after M-c, got %q", sess.Minibuffer().Prompt)
+	}
+	// C-g aborts and restores origin point 0 and clears overlays.
+	sendKeys(app, "C-g")
+	if buf.Point() != 0 {
+		t.Fatalf("after C-g point = %d, want 0 (origin restored)", buf.Point())
+	}
+	if len(sess.SearchSpans()) != 0 || len(sess.Overlays()) != 0 {
+		t.Fatal("expected overlays and search spans cleared after C-g")
+	}
+
+	// Regexp isearch (M-r): match "ap[a-z]+".
+	sendKeys(app, "C-s", "M-r")
+	sendText(app, "ap[a-z]+")
+	if !strings.Contains(sess.Minibuffer().Prompt, "[Regex]") {
+		t.Fatalf("expected [Regex] in prompt, got %q", sess.Minibuffer().Prompt)
+	}
+	sendKeys(app, "RET")
+	if buf.Point() != strings.Index(content, "apple")+len("apple") {
+		t.Fatalf("regexp isearch point = %d, want %d", buf.Point(), strings.Index(content, "apple")+len("apple"))
+	}
+
+	// Flash jump (M-j): search "a" on line 0 ("alpha apple apricot arena").
+	// Turn off regex and back on case-fold via fresh search; start at 0.
+	buf.SetPoint(0)
+	sendKeys(app, "C-s", "M-r", "M-c") // restore literal + case-fold
+	sendText(app, "ap")
+	// Matches of "ap" on line 0: "apple" (succ 'p'), "apricot" (succ 'r').
+	sendKeys(app, "M-j")
+	if !strings.Contains(sess.Minibuffer().Prompt, "[Flash]") {
+		t.Fatalf("expected [Flash] in prompt after M-j, got %q", sess.Minibuffer().Prompt)
+	}
+	overlays := sess.Overlays()
+	if len(overlays) < 2 {
+		t.Fatalf("expected >= 2 Flash overlays for 'ap', got %d", len(overlays))
+	}
+	// Verify successor-character avoidance: neither 'p' nor 'r' may be assigned as a Flash label!
+	apricotOff := strings.Index(content, "apricot")
+	apricotCol := apricotOff + len("ap") // label placed on successor rune 'r'
+	var apricotLabel rune
+	for _, ov := range overlays {
+		if ov.Rune == 'p' || ov.Rune == 'r' {
+			t.Fatalf("Flash label %q collided with successor char of 'ap'!", ov.Rune)
+		}
+		if ov.BG != editor.DraculaTheme.Red {
+			t.Fatalf("expected Dracula red BG on Flash overlay, got %+v", ov.BG)
+		}
+		if ov.Line == 0 && ov.Col == apricotCol {
+			apricotLabel = ov.Rune
+		}
+	}
+	if apricotLabel == 0 {
+		t.Fatalf("could not locate Flash overlay for 'apricot' at col %d in %+v", apricotCol, overlays)
+	}
+
+	// Verify red overlay background renders into ANSI output.
+	var ansi bytes.Buffer
+	if _, err := sess.RenderTo(&ansi); err != nil {
+		t.Fatalf("RenderTo with Flash overlays failed: %v", err)
+	}
+	if !strings.Contains(ansi.String(), "48;2;255;85;85") {
+		t.Fatalf("expected red Flash label background (48;2;255;85;85) in ANSI output")
+	}
+
+	// Press the Flash label key -> must jump straight to "apricot" and exit isearch!
+	sendKeys(app, string(apricotLabel))
+	if buf.Point() != apricotOff {
+		t.Fatalf("after Flash jump point = %d, want %d (start of apricot)", buf.Point(), apricotOff)
+	}
+	if sess.Minibuffer().Active {
+		t.Fatal("expected isearch exited after Flash jump")
+	}
+	if len(sess.Overlays()) != 0 || len(sess.SearchSpans()) != 0 {
+		t.Fatal("expected overlays and search spans cleared after Flash jump")
+	}
+}
+
+func TestEditorQueryReplaceAndOccur(t *testing.T) {
+	// 1. Query replace (M-%): y (replace), n (skip), ! (replace all remaining).
+	app := newTestEditorApp(t, "qr.txt", "cat dog cat bird cat fish cat\n")
+	sess := app.Session()
+	buf := sess.ActiveBuffer()
+	buf.SetPoint(0)
+
+	sendKeys(app, "M-%")
+	sendText(app, "cat\r")
+	sendText(app, "FOX\r")
+	sendKeys(app, "y", "n", "!")
+	want := "FOX dog cat bird FOX fish FOX\n"
+	if got := buf.Text(); got != want {
+		t.Fatalf("after query-replace y/n/! text = %q, want %q", got, want)
+	}
+	if !strings.Contains(sess.Message(), "Replaced 3") {
+		t.Fatalf("query-replace message = %q, want Replaced 3", sess.Message())
+	}
+
+	// 2. Occur: creates *Occur* in split window and RET jumps to exact source line!
+	src := "line 0\nline 1\nTODO first task\nline 3\nline 4\nTODO second task\nline 6\n"
+	occApp := newTestEditorApp(t, "tasks.txt", src)
+	occSess := occApp.Session()
+	sendKeys(occApp, "M-x")
+	sendText(occApp, "occur\r")
+	sendText(occApp, "TODO\r")
+
+	if len(occSess.Windows()) != 2 {
+		t.Fatalf("expected 2 split windows after occur, got %d", len(occSess.Windows()))
+	}
+	if occSess.ActiveBuffer().Name() != "*Occur*" || !occSess.ActiveBuffer().ReadOnly() {
+		t.Fatalf("expected active read-only *Occur* buffer, got %q ro=%v", occSess.ActiveBuffer().Name(), occSess.ActiveBuffer().ReadOnly())
+	}
+	// Move down to 2nd occur entry ("TODO second task", 0-based line 5) and press RET.
+	sendKeys(occApp, "C-n", "RET")
+	if occSess.ActiveBuffer().Name() != "tasks.txt" {
+		t.Fatalf("after RET in *Occur* active buffer = %q, want tasks.txt", occSess.ActiveBuffer().Name())
+	}
+	jumpedLine, _ := occSess.ActiveBuffer().OffsetToLineCol(occSess.ActiveBuffer().Point())
+	if jumpedLine != 5 {
+		t.Fatalf("after RET in *Occur* line = %d, want 5", jumpedLine)
+	}
+
+	// 3. delete-matching-lines (flush-lines)
+	sendKeys(occApp, "M-x")
+	sendText(occApp, "delete-matching-lines\r")
+	sendText(occApp, "TODO\r")
+	if strings.Contains(occSess.ActiveBuffer().Text(), "TODO") {
+		t.Fatalf("expected all TODO lines deleted, got %q", occSess.ActiveBuffer().Text())
+	}
+}
+
+func TestEditorIdoModeEndToEnd(t *testing.T) {
+	// --- Part A: M-x ido-mode (inline candidates, C-s/C-r cycling, execution, MRU boost) ---
+	app := newTestEditorApp(t, "ido.txt", "hello world\nsecond line\n")
+	sess := app.Session()
+	buf := sess.ActiveBuffer()
+
+	sendKeys(app, "M-x")
+	sendText(app, "of-line")
+	mb := sess.Minibuffer()
+	if len(mb.Candidates) < 2 {
+		t.Fatalf("expected >= 2 M-x candidates for 'of-line', got %v", mb.Candidates)
+	}
+	// Verify rendered minibuffer displays "{cand1 | cand2}" inline.
+	sess.Render()
+	var mbRow strings.Builder
+	for x := 0; x < 80; x++ {
+		mbRow.WriteRune(sess.Screen().CellAt(x, 23).Rune)
+	}
+	if !strings.Contains(mbRow.String(), "{") || !strings.Contains(mbRow.String(), "|") {
+		t.Fatalf("expected inline ido candidates '{... | ...}' on bottom row, got %q", mbRow.String())
+	}
+
+	// Cycle forward with C-s, backward with C-r, then forward to select candidate[1] ("end-of-line").
+	first := mb.Candidates[0]
+	second := mb.Candidates[1]
+	sendKeys(app, "C-s")
+	if mb.ActiveCandidate != 1 {
+		t.Fatalf("after C-s ActiveCandidate = %d, want 1", mb.ActiveCandidate)
+	}
+	sendKeys(app, "C-r")
+	if mb.ActiveCandidate != 0 {
+		t.Fatalf("after C-r ActiveCandidate = %d, want 0", mb.ActiveCandidate)
+	}
+	sendKeys(app, "C-s", "RET") // runs second candidate ("end-of-line")
+	if second == "end-of-line" && buf.Point() != len("hello world") {
+		t.Fatalf("expected cycled end-of-line to move point to %d, got %d", len("hello world"), buf.Point())
+	}
+	_ = first
+
+	// Open M-x again with "of-line" -> MRU must now rank the recently executed command FIRST!
+	sendKeys(app, "M-x")
+	sendText(app, "of-line")
+	if len(mb.Candidates) == 0 || mb.Candidates[0] != second {
+		t.Fatalf("expected MRU-boosted %q first in M-x candidates, got %v", second, mb.Candidates)
+	}
+	sendKeys(app, "C-g")
+
+	// --- Part B: C-x C-f ido-find-file (subdirs, RET descend, DEL ascend, TAB LCP, C-j create new) ---
+	dir := t.TempDir()
+	subDir := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "nested.txt"), []byte("inside sub\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "alpha.txt"), []byte("alpha\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "alphanumeric.txt"), []byte("alphanum\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "beta.txt"), []byte("beta\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start with alpha.txt open so C-x C-f begins in dir.
+	if err := app.OpenInitialFile(filepath.Join(dir, "alpha.txt")); err != nil {
+		t.Fatal(err)
+	}
+	sendKeys(app, "C-x", "C-f")
+	if !strings.Contains(sess.Minibuffer().Prompt, dir) {
+		t.Fatalf("expected ido-find-file prompt to show dir %q, got %q", dir, sess.Minibuffer().Prompt)
+	}
+	// Filter "sub" -> RET descends into sub/ and stays in minibuffer!
+	sendText(app, "sub")
+	sendKeys(app, "RET")
+	if !sess.Minibuffer().Active || !strings.Contains(sess.Minibuffer().Prompt, "sub/") {
+		t.Fatalf("expected RET on dir to descend into sub/, active=%v prompt=%q", sess.Minibuffer().Active, sess.Minibuffer().Prompt)
+	}
+	// DEL on empty query ascends back to parent dir!
+	sendKeys(app, "DEL")
+	if strings.Contains(sess.Minibuffer().Prompt, "sub/") {
+		t.Fatalf("expected DEL on empty query to ascend to parent dir, prompt=%q", sess.Minibuffer().Prompt)
+	}
+	// TAB completes longest common prefix "alpha" for "alpha.txt" and "alphanumeric.txt".
+	sendText(app, "al")
+	sendKeys(app, "TAB")
+	if sess.Minibuffer().Input != "alpha" {
+		t.Fatalf("after TAB LCP input = %q, want %q", sess.Minibuffer().Input, "alpha")
+	}
+	// C-j creates/opens exact typed file "alpha" bypassing "alpha.txt" match!
+	sendKeys(app, "C-j")
+	if sess.ActiveBuffer().Name() != "alpha" {
+		t.Fatalf("after C-j active buffer = %q, want exact new file 'alpha'", sess.ActiveBuffer().Name())
+	}
+
+	// Open nested.txt by descending into sub/ and accepting.
+	sendKeys(app, "C-x", "C-f")
+	sendText(app, "sub")
+	sendKeys(app, "RET")
+	sendText(app, "nes")
+	sendKeys(app, "RET")
+	if sess.ActiveBuffer().Name() != "nested.txt" || sess.ActiveBuffer().Text() != "inside sub\n" {
+		t.Fatalf("expected nested.txt opened, got name=%q text=%q", sess.ActiveBuffer().Name(), sess.ActiveBuffer().Text())
+	}
+
+	// --- Part C: C-x b (MRU switch-buffer) & C-x k (kill-buffer) ---
+	// Current buffer is nested.txt; previous MRU buffer is alpha.
+	sendKeys(app, "C-x", "b", "RET")
+	if sess.ActiveBuffer().Name() != "alpha" {
+		t.Fatalf("after C-x b RET active buffer = %q, want MRU previous 'alpha'", sess.ActiveBuffer().Name())
+	}
+	// Kill current buffer ("alpha") with C-x k RET.
+	sendKeys(app, "C-x", "k", "RET")
+	if sess.FindBuffer("alpha") != nil {
+		t.Fatal("expected C-x k RET to kill current buffer 'alpha'")
+	}
+}
+
+func TestEditorMultiWindowAndSGRMouse(t *testing.T) {
+	app := newTestEditorApp(t, "left.txt", "hello mouse world\nline two\n")
+	sess := app.Session()
+
+	// Split below (C-x 2), split right (C-x 3) -> 3 windows.
+	sendKeys(app, "C-x", "2")
+	if len(sess.Windows()) != 2 {
+		t.Fatalf("after C-x 2 window count = %d, want 2", len(sess.Windows()))
+	}
+	sendKeys(app, "C-x", "3")
+	if len(sess.Windows()) != 3 {
+		t.Fatalf("after C-x 3 window count = %d, want 3", len(sess.Windows()))
+	}
+	// Delete active window (C-x 0) -> 2 windows.
+	sendKeys(app, "C-x", "0")
+	if len(sess.Windows()) != 2 {
+		t.Fatalf("after C-x 0 window count = %d, want 2", len(sess.Windows()))
+	}
+	// Delete other windows (C-x 1) -> 1 window.
+	sendKeys(app, "C-x", "1")
+	if len(sess.Windows()) != 1 {
+		t.Fatalf("after C-x 1 window count = %d, want 1", len(sess.Windows()))
+	}
+
+	// Side-by-side split (C-x 3), open second buffer in right pane, swap (C-x /), click via SGR mouse.
+	sendKeys(app, "C-x", "3", "C-x", "o")
+	sendKeys(app, "M-:")
+	sendText(app, `(editor-new-buffer! "right.txt" "right side text\n")`+"\r")
+	if sess.ActiveBuffer().Name() != "right.txt" {
+		t.Fatalf("expected right.txt in right pane, got %q", sess.ActiveBuffer().Name())
+	}
+	sendKeys(app, "C-x", "/")
+	// After swap, active right window now holds left.txt and left window holds right.txt.
+	if sess.ActiveBuffer().Name() != "left.txt" {
+		t.Fatalf("after C-x / active buffer = %q, want left.txt", sess.ActiveBuffer().Name())
+	}
+
+	// Render so window layout coordinates are settled.
+	sess.Render()
+	wins := sess.Windows()
+	leftWin := wins[0]
+	rightWin := wins[1]
+
+	// SGR mouse click on left window (1-based coords: x = leftWin.X + gw + 1, y = 1).
+	gw := leftWin.GutterWidth(false)
+	clickX := leftWin.X + gw + 1
+	sess.HandleBytes([]byte("\x1b[<0;" + itoa(clickX) + ";1M\x1b[<0;" + itoa(clickX) + ";1m"))
+	if sess.ActiveWindow() != leftWin || sess.ActiveBuffer().Name() != "right.txt" {
+		t.Fatalf("expected SGR click to focus left window (right.txt), got %q", sess.ActiveBuffer().Name())
+	}
+
+	// SGR mouse drag on right window from col 0 to col 5 selects "hello" and emits OSC 52 on release!
+	var clip bytes.Buffer
+	app.SetClipboardWriter(&clip)
+	rgw := rightWin.GutterWidth(false)
+	startX := rightWin.X + rgw + 1
+	endX := startX + 5
+	sess.HandleBytes([]byte(
+		"\x1b[<0;" + itoa(startX) + ";1M" +
+			"\x1b[<32;" + itoa(endX) + ";1M" +
+			"\x1b[<0;" + itoa(endX) + ";1m",
+	))
+	if sess.ActiveWindow() != rightWin {
+		t.Fatal("expected SGR drag to focus right window")
+	}
+	if app.LastClipboard() != "hello" {
+		t.Fatalf("after SGR mouse drag LastClipboard = %q, want %q", app.LastClipboard(), "hello")
+	}
+	if !strings.HasPrefix(clip.String(), "\x1b]52;c;") {
+		t.Fatalf("expected OSC 52 written on mouse drag release, got %q", clip.String())
+	}
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var digits []byte
+	for n > 0 {
+		digits = append([]byte{byte('0' + n%10)}, digits...)
+		n /= 10
+	}
+	return string(digits)
+}
+
+func TestEditorUniversalArgKbdMacroCaseHelpDisplayAndInitFile(t *testing.T) {
+	// 1. Universal argument: C-u 5 a -> "aaaaa", C-u 3 C-n -> moves 3 lines.
+	app := newTestEditorApp(t, "uarg.txt", "\nL1\nL2\nL3\nL4\n")
+	sess := app.Session()
+	buf := sess.ActiveBuffer()
+
+	sendKeys(app, "C-u", "5", "a")
+	if got := buf.Line(0); got != "aaaaa" {
+		t.Fatalf("after C-u 5 a line 0 = %q, want aaaaa", got)
+	}
+	sendKeys(app, "C-u", "3", "C-n")
+	line, _ := buf.OffsetToLineCol(buf.Point())
+	if line != 3 {
+		t.Fatalf("after C-u 3 C-n line = %d, want 3", line)
+	}
+
+	// 2. Keyboard macro: C-x ( "X" C-e "!" C-n C-a C-x ) then C-u 2 C-x e.
+	macApp := newTestEditorApp(t, "mac.txt", "one\ntwo\nthree\n")
+	macBuf := macApp.Session().ActiveBuffer()
+	sendKeys(macApp, "C-x", "(", "[", "C-e", "]", "C-n", "C-a", "C-x", ")")
+	sendKeys(macApp, "C-u", "2", "C-x", "e")
+	wantMac := "[one]\n[two]\n[three]\n"
+	if got := macBuf.Text(); got != wantMac {
+		t.Fatalf("after kbd macro text = %q, want %q", got, wantMac)
+	}
+
+	// 3. Word, case, region, kill-ring, yank-pop (M-y).
+	wApp := newTestEditorApp(t, "words.txt", "  hello world foo bar\n")
+	wSess := wApp.Session()
+	wBuf := wSess.ActiveBuffer()
+
+	sendKeys(wApp, "M-m") // back-to-indentation -> col 2
+	if wBuf.Point() != 2 {
+		t.Fatalf("after M-m point = %d, want 2", wBuf.Point())
+	}
+	sendKeys(wApp, "M-u") // upcase "hello" -> "HELLO"
+	sendKeys(wApp, "M-c") // capitalize "world" -> "World"
+	if got := wBuf.Line(0); got != "  HELLO World foo bar" {
+		t.Fatalf("after M-u M-c line = %q, want %q", got, "  HELLO World foo bar")
+	}
+
+	// Kill "foo" (M-d) -> kill ring [" foo"], then kill " bar" (M-d) -> kill ring [" foo", " bar"].
+	sendKeys(wApp, "M-d")
+	sendKeys(wApp, "M-d")
+	// Yank top (" bar"), then M-y (yank-pop) cycles to " foo"!
+	sendKeys(wApp, "C-y")
+	if !strings.HasSuffix(wBuf.Line(0), " bar") {
+		t.Fatalf("after C-y line = %q", wBuf.Line(0))
+	}
+	sendKeys(wApp, "M-y")
+	if !strings.HasSuffix(wBuf.Line(0), " foo") {
+		t.Fatalf("after M-y yank-pop line = %q, want suffix ' foo'", wBuf.Line(0))
+	}
+
+	// 4. Help: C-h k describe-key + F1 *Help*.
+	sendKeys(wApp, "C-h", "k", "C-x", "C-f")
+	if !strings.Contains(wSess.Message(), "ido-find-file") {
+		t.Fatalf("after C-h k C-x C-f message = %q, want ido-find-file", wSess.Message())
+	}
+	sendKeys(wApp, "F1")
+	if wSess.ActiveBuffer().Name() != "*Help*" || !wSess.ActiveBuffer().ReadOnly() {
+		t.Fatalf("after F1 expected read-only *Help*, got %q ro=%v", wSess.ActiveBuffer().Name(), wSess.ActiveBuffer().ReadOnly())
+	}
+
+	// 5. Display toggles: C-c m, C-c l, C-c t, C-c w.
+	sendKeys(wApp, "C-c", "m")
+	if wSess.ShowModeLine {
+		t.Fatal("expected C-c m to toggle ShowModeLine off")
+	}
+	sendKeys(wApp, "C-c", "l")
+	if wSess.ShowLineNumbers {
+		t.Fatal("expected C-c l to toggle ShowLineNumbers off")
+	}
+	sendKeys(wApp, "C-c", "t")
+	if wSess.TruncateLines {
+		t.Fatal("expected C-c t to toggle TruncateLines off")
+	}
+	sendKeys(wApp, "C-c", "w")
+	if !wSess.WordWrap {
+		t.Fatal("expected C-c w to toggle WordWrap on")
+	}
+
+	// 6. User init file (~/.calc-emacs.scm) auto-load + -q skip!
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(fakeHome, ".config"))
+	initSrc := `(define-command 'my-custom-greeting "Insert custom greeting." (lambda () (editor-insert! "HELLO-FROM-INIT")))`
+	if err := os.WriteFile(filepath.Join(fakeHome, ".calc-emacs.scm"), []byte(initSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Auto-loaded when NoInitFile == false.
+	initApp, err := NewEditorAppWithOptions(80, 24, editor.NewBuffer("init.txt", ""), DefaultEditorOptions())
+	if err != nil {
+		t.Fatalf("NewEditorAppWithOptions with init file failed: %v", err)
+	}
+	sendKeys(initApp, "M-x")
+	sendText(initApp, "my-custom-greeting\r")
+	if initApp.Session().ActiveBuffer().Text() != "HELLO-FROM-INIT" {
+		t.Fatalf("custom command from ~/.calc-emacs.scm did not run: %q", initApp.Session().ActiveBuffer().Text())
+	}
+
+	// Skipped when NoInitFile == true (-q).
+	noInitOpts := DefaultEditorOptions()
+	noInitOpts.NoInitFile = true
+	skipApp, err := NewEditorAppWithOptions(80, 24, editor.NewBuffer("skip.txt", ""), noInitOpts)
+	if err != nil {
+		t.Fatalf("NewEditorAppWithOptions -q failed: %v", err)
+	}
+	sendKeys(skipApp, "M-x")
+	sendText(skipApp, "my-custom-greeting\r")
+	if skipApp.Session().ActiveBuffer().Text() != "" {
+		t.Fatalf("expected -q to skip ~/.calc-emacs.scm, got text=%q", skipApp.Session().ActiveBuffer().Text())
+	}
+	// M-x load-init-file hot-reloads ~/.calc-emacs.scm on demand!
+	sendKeys(skipApp, "M-x")
+	sendText(skipApp, "load-init-file\r")
+	sendKeys(skipApp, "M-x")
+	sendText(skipApp, "my-custom-greeting\r")
+	if skipApp.Session().ActiveBuffer().Text() != "HELLO-FROM-INIT" {
+		t.Fatalf("after M-x load-init-file custom command did not run: %q", skipApp.Session().ActiveBuffer().Text())
 	}
 }
