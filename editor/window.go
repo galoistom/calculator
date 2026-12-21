@@ -692,6 +692,7 @@ type renderConfig struct {
 	showModeLine  bool
 	maxHLBytes    int
 	highlight     HighlightFunc
+	parenSpans    map[int][]Span
 	searchSpans   map[int][]Span
 	overlayByLine map[int]map[int]OverlayCell
 }
@@ -770,7 +771,7 @@ func renderWindowPane(
 			renderLineSlice(
 				scr, buf, lineIdx, lineStart, lineEnd, 0, lineEnd-lineStart, 0,
 				scrRow, textX, textW, w.ScrollLeft, w.tabWidth(),
-				hasSel, selStart, selEnd, true, baseBG, cfg,
+				isActive, hasSel, selStart, selEnd, true, baseBG, cfg,
 			)
 		}
 		if buf != nil && vh > 0 && isActive {
@@ -818,7 +819,7 @@ func renderWindowPane(
 					renderLineSlice(
 						scr, buf, lineIdx, lineStart, lineEnd, seg.startByte, seg.endByte, seg.startRuneCol,
 						scrRow, textX, textW, 0, tabW,
-						hasSel, selStart, selEnd, isLastSeg, baseBG, cfg,
+						isActive, hasSel, selStart, selEnd, isLastSeg, baseBG, cfg,
 					)
 				}
 				if isActive && lineIdx == curLine && !cursorVisible {
@@ -909,6 +910,7 @@ func renderLineSlice(
 	lineIdx, lineStart, lineEnd int,
 	segStartRel, segEndRel, startRuneCol int,
 	row, textX, textW, scrollLeft, tabW int,
+	isActive bool,
 	hasSel bool, selStart, selEnd int,
 	isLastSeg bool,
 	baseBG Color,
@@ -931,6 +933,11 @@ func renderLineSlice(
 		hlSpans = cfg.highlight(lineIdx, buf.ReadAt(lineStart, lineLen))
 	}
 
+	var parenSpans []Span
+	if isActive && cfg.parenSpans != nil {
+		parenSpans = cfg.parenSpans[lineIdx]
+	}
+
 	var searchSpans []Span
 	if cfg.searchSpans != nil {
 		searchSpans = cfg.searchSpans[lineIdx]
@@ -945,7 +952,7 @@ func renderLineSlice(
 	maxVisCol := scrollLeft + textW
 	byteOff := segStartRel
 	runeCol := startRuneCol
-	ansiIdx, hlIdx, searchIdx := 0, 0, 0
+	ansiIdx, hlIdx, parenIdx, searchIdx := 0, 0, 0, 0
 
 	resolveStyle := func(relByte int) (Color, Color, Attr) {
 		fg, bg, attr := theme.FG, baseBG, AttrNone
@@ -976,6 +983,28 @@ func renderLineSlice(
 				bg = sp.BG
 			}
 			attr = sp.Attr
+		}
+
+		for parenIdx < len(parenSpans) && parenSpans[parenIdx].End <= relByte {
+			parenIdx++
+		}
+		if parenIdx < len(parenSpans) && parenSpans[parenIdx].Start <= relByte && relByte < parenSpans[parenIdx].End {
+			sp := parenSpans[parenIdx]
+			if !sp.FG.Set && !sp.BG.Set {
+				fg = theme.BG
+				bg = theme.Cyan
+				attr = AttrBold
+			} else {
+				if sp.FG.Set {
+					fg = sp.FG
+				}
+				if sp.BG.Set && !sp.BG.Transparent {
+					bg = sp.BG
+				}
+				if sp.Attr != AttrNone {
+					attr = sp.Attr
+				}
+			}
 		}
 
 		if hasSel {
@@ -1475,6 +1504,53 @@ func (s *Session) WindowAt(col, row int) *Window {
 		}
 	}
 	return nil
+}
+
+// EnlargeWindow expands the active window by delta steps (adjusting its nearest split ratio,
+// clamped to [0.15, 0.85]) and re-lays out all windows immediately.
+func (s *Session) EnlargeWindow(delta int) bool {
+	if delta == 0 {
+		delta = 1
+	}
+	return s.resizeActiveWindow(delta)
+}
+
+// ShrinkWindow contracts the active window by delta steps (adjusting its nearest split ratio,
+// clamped to [0.15, 0.85]) and re-lays out all windows immediately.
+func (s *Session) ShrinkWindow(delta int) bool {
+	if delta == 0 {
+		delta = 1
+	}
+	return s.resizeActiveWindow(-delta)
+}
+
+func (s *Session) resizeActiveWindow(delta int) bool {
+	if s.activeWinNode == nil || s.activeWinNode.parent == nil {
+		return false
+	}
+	parent := s.activeWinNode.parent
+	step := float64(delta) * 0.05
+	if parent.left == s.activeWinNode {
+		parent.ratio += step
+	} else {
+		parent.ratio -= step
+	}
+	if parent.ratio < 0.15 {
+		parent.ratio = 0.15
+	}
+	if parent.ratio > 0.85 {
+		parent.ratio = 0.85
+	}
+	s.layoutWindows()
+	s.syncActiveToWindow()
+	for _, w := range s.Windows() {
+		w.EnsureCursorVisible(s.ShowModeLine, s.PagerMode)
+	}
+	if w := s.ActiveWindow(); w != nil {
+		s.frame.ScrollLine = w.ScrollTop
+		s.frame.ScrollCol = w.ScrollLeft
+	}
+	return true
 }
 
 // FormatWindowStatusLine builds the left and right mode-line text for window w.

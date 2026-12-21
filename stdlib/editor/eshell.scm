@@ -1,0 +1,201 @@
+;; stdlib/editor/eshell.scm — Emacs Eshell mode with full normal buffer navigation
+;; (C-p/C-n/C-f/C-b/C-s/C-r/C-o Flash/M-w all preserved!), M-p/M-n history,
+;; inline Scheme VM eval for (...), built-ins (cd/pwd/clear/exit), and async ANSI streaming.
+
+(define (eshell-emit-prompt!)
+  (let ((prompt (eshell-prompt)))
+    (editor-buffer-end!)
+    (editor-insert! prompt)
+    (eshell-set-prompt-offset! (editor-buffer-len))
+    (editor-buffer-end!)))
+
+(define (eshell-current-input)
+  (let ((poff (eshell-prompt-offset))
+        (blen (editor-buffer-len)))
+    (if (>= blen poff)
+        (editor-read-at poff (- blen poff))
+        "")))
+
+(define (eshell-replace-input! text)
+  (let ((poff (eshell-prompt-offset))
+        (blen (editor-buffer-len)))
+    (if (> blen poff)
+        (editor-delete! poff (- blen poff))
+        #f)
+    (editor-set-point! poff)
+    (if (> (string-length text) 0)
+        (editor-insert! text)
+        #f)
+    (editor-buffer-end!)))
+
+(define (eshell-strip-prompt line)
+  (let ((n (string-length line)))
+    (let loop ((i 0))
+      (cond
+       ((> (+ i 3) n) (string-trim line))
+       ((string=? (substring line i (+ i 3)) " $ ")
+        (string-trim (substring line (+ i 3) n)))
+       (else (loop (+ i 1)))))))
+
+(define (eshell-append-output-line! text)
+  (editor-buffer-end!)
+  (if (> (string-length text) 0)
+      (begin
+        (editor-insert! text)
+        (if (not (string-ends-with? text "\n"))
+            (editor-insert! "\n")
+            #f))
+      #f))
+
+(define-command 'eshell "Open or switch to the interactive *eshell* buffer (C-c e / M-x eshell)."
+  (lambda ()
+    (if (member "*eshell*" (editor-list-buffers))
+        (begin
+          (editor-switch-buffer! "*eshell*")
+          (editor-init-mode!)
+          (editor-message! "Switched to *eshell*"))
+        (let ((start-dir (let ((p (editor-buffer-path)))
+                           (if (> (string-length p) 0)
+                               (editor-path-dir p)
+                               (editor-cwd)))))
+          (editor-new-buffer! "*eshell*" "")
+          (eshell-init! start-dir)
+          (eshell-emit-prompt!)
+          (editor-init-mode!)
+          (editor-message! "Started *eshell* (M-p/M-n history, C-p/C-n move, C-c C-c interrupt)")))))
+
+(define-command 'eshell-send-input "Execute command at eshell prompt, or copy earlier line to bottom prompt (RET)."
+  (lambda ()
+    (cond
+     ((eshell-running?)
+      (editor-message! "Command still running (C-c C-c to interrupt)"))
+     ((< (editor-point) (eshell-prompt-offset))
+      ;; On an earlier line: copy that command down to the active prompt!
+      (let* ((line-no (car (editor-point-line-col)))
+             (line-text (editor-buffer-line line-no))
+             (cmd (eshell-strip-prompt line-text)))
+        (eshell-replace-input! cmd)))
+     (else
+      (let ((input (string-trim (eshell-current-input))))
+        (editor-buffer-end!)
+        (editor-insert! "\n")
+        (eshell-reset-history!)
+        (cond
+         ((= (string-length input) 0)
+          (eshell-emit-prompt!))
+         ;; Inline Scheme expression: evaluate directly on the Bytecode VM!
+         ((string-starts-with? input "(")
+          (eshell-add-history! input)
+          (let ((res (editor-eval-vm input)))
+            (if (eq? (car res) 'ok)
+                (eshell-append-output-line! (cadr res))
+                (eshell-append-output-line! (string-append "Error: " (cadr res))))
+            (eshell-emit-prompt!)))
+         (else
+          (eshell-add-history! input)
+          (let* ((bi (eshell-run-builtin input))
+                 (handled (car bi))
+                 (out (cadr bi))
+                 (clear? (caddr bi))
+                 (quit? (cadddr bi))
+                 (err (car (cddddr bi))))
+            (if handled
+                (cond
+                 (quit?
+                  (editor-kill-buffer! "*eshell*")
+                  (editor-init-mode!)
+                  (editor-message! "Exited *eshell*"))
+                 (clear?
+                  (if (> (editor-buffer-len) 0)
+                      (editor-delete! 0 (editor-buffer-len))
+                      #f)
+                  (eshell-emit-prompt!))
+                 (else
+                  (if err
+                      (eshell-append-output-line! (string-append "Error: " err))
+                      (eshell-append-output-line! out))
+                  (eshell-emit-prompt!)))
+                (let ((started (eshell-run-async! input)))
+                  (if (and (pair? started) (eq? (car started) 'error))
+                      (begin
+                        (eshell-append-output-line! (string-append "Error: " (cadr started)))
+                        (eshell-emit-prompt!))
+                      #t)))))))))))
+
+(define-command 'eshell-bol "Jump to start of eshell input after prompt; second press jumps to col 0 (C-a)."
+  (lambda ()
+    (maybe-clear-shift-mark!)
+    (let* ((pt (editor-point))
+           (poff (eshell-prompt-offset))
+           (cur-line (car (editor-point-line-col)))
+           (last-line (- (editor-buffer-line-count) 1)))
+      (if (= cur-line last-line)
+          (cond
+           ((> pt poff) (editor-set-point! poff))
+           ((= pt poff) (editor-line-start!))
+           (else (editor-set-point! poff)))
+          (editor-line-start!)))))
+
+(define-command 'eshell-previous-input "Recall previous eshell command from history (M-p)."
+  (lambda ()
+    (let ((prev (eshell-history-prev (eshell-current-input))))
+      (if prev
+          (eshell-replace-input! prev)
+          (editor-message! "Beginning of history")))))
+
+(define-command 'eshell-next-input "Recall next eshell command from history (M-n)."
+  (lambda ()
+    (let ((nxt (eshell-history-next)))
+      (if nxt
+          (eshell-replace-input! nxt)
+          (editor-message! "End of history")))))
+
+(define-command 'eshell-backspace "Delete backward char while respecting eshell prompt boundary (DEL)."
+  (lambda ()
+    (let ((pt (editor-point))
+          (poff (eshell-prompt-offset)))
+      (if (> pt poff)
+          (editor-delete-backward!)
+          (editor-message! "At prompt boundary")))))
+
+(define-command 'eshell-complete-input "Complete command or path token at eshell prompt (TAB)."
+  (lambda ()
+    (let* ((input (eshell-current-input))
+           (res (eshell-complete input))
+           (prefix (car res))
+           (cands (cadr res))
+           (n (length cands))
+           (in-len (string-length input))
+           (p-len (string-length prefix))
+           (base (if (>= in-len p-len) (substring input 0 (- in-len p-len)) "")))
+      (cond
+       ((= n 0)
+        (editor-message! "No completions"))
+       ((= n 1)
+        (eshell-replace-input! (string-append base (car cands))))
+       (else
+        (let ((lcp (ido-common-prefix cands)))
+          (if (> (string-length lcp) p-len)
+              (eshell-replace-input! (string-append base lcp))
+              #f)
+          (editor-message!
+           (string-append "Completions: " (join-key-sequence (ed-take cands 8))))))))))
+
+(define-command 'eshell-interrupt "Interrupt the active async eshell subprocess (C-c C-c)."
+  (lambda ()
+    (if (eshell-interrupt!)
+        (editor-message! "Interrupted")
+        (editor-message! "No running process"))))
+
+;; Global eshell entry point
+(cc-set-key! "e" 'eshell)
+
+;; eshell-mode bindings (deliberately preserving C-p/C-n/C-f/C-b/C-s/C-r/C-o/M-w!)
+(mode-set-key! 'eshell-mode "RET" 'eshell-send-input)
+(mode-set-key! 'eshell-mode "C-a" 'eshell-bol)
+(mode-set-key! 'eshell-mode "M-p" 'eshell-previous-input)
+(mode-set-key! 'eshell-mode "M-n" 'eshell-next-input)
+(mode-set-key! 'eshell-mode "TAB" 'eshell-complete-input)
+(mode-set-key! 'eshell-mode "DEL" 'eshell-backspace)
+(mode-set-key! 'eshell-mode "BACKSPACE" 'eshell-backspace)
+(mode-set-key! 'eshell-mode "C-c C-c" 'eshell-interrupt)

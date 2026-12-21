@@ -1251,3 +1251,628 @@ func TestEditorFastStartupNoCompilerBootstrap(t *testing.T) {
 		t.Fatalf("expected inferred type Integer after C-c C-t, got %q", app.Session().Message())
 	}
 }
+
+func TestEditorCompileGrepShellAndDiff(t *testing.T) {
+	dir := t.TempDir()
+	srcFile := filepath.Join(dir, "broken.go")
+	origSrc := "package main\n\nfunc main() {\n\tprintln(\"hello\")\n}\n"
+	if err := os.WriteFile(srcFile, []byte(origSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	app := newTestEditorApp(t, "*scratch*", "")
+	if err := app.OpenInitialFile(srcFile); err != nil {
+		t.Fatal(err)
+	}
+	sess := app.Session()
+
+	// 1. C-x c async compile emitting GNU/Go file:line:col diagnostic.
+	sendKeys(app, "C-x", "c")
+	if !sess.Minibuffer().Active {
+		t.Fatal("expected minibuffer active for C-x c")
+	}
+	sendKeys(app, "C-k")
+	sendText(app, `printf "broken.go:4:2: undefined: foo\nbroken.go:3:1: unused func\n"`+"\r")
+	if sess.ActiveBuffer().Name() != "*compilation*" {
+		t.Fatalf("expected active buffer *compilation*, got %q", sess.ActiveBuffer().Name())
+	}
+	if len(sess.Windows()) != 2 {
+		t.Fatalf("expected 2 split windows after compile, got %d", len(sess.Windows()))
+	}
+
+	// Wait for compile to finish and drain async UI events.
+	app.evalVMSource("(editor-compile-wait!)", DefaultEditorStepBudget)
+	compText := sess.ActiveBuffer().Text()
+	if !strings.Contains(compText, "broken.go:4:2: undefined: foo") {
+		t.Fatalf("missing compile output in *compilation*: %q", compText)
+	}
+
+	// 2. M-g n jumps to exact file:line:col (4:2 -> 0-based line 3, col 1)!
+	sendKeys(app, "M-g", "n")
+	if sess.ActiveBuffer().Name() != "broken.go" {
+		t.Fatalf("after M-g n active buffer = %q, want broken.go", sess.ActiveBuffer().Name())
+	}
+	line, col := sess.ActiveBuffer().OffsetToLineCol(sess.ActiveBuffer().Point())
+	if line != 3 || col != 1 {
+		t.Fatalf("after M-g n cursor = (%d,%d), want (3,1)", line, col)
+	}
+
+	// Switch back to *compilation*, move to second error line, press RET -> jumps to line 3 col 1 (0-based 2,0).
+	sendKeys(app, "C-x", "o")
+	if sess.ActiveBuffer().Name() != "*compilation*" {
+		t.Fatalf("expected *compilation* in other window, got %q", sess.ActiveBuffer().Name())
+	}
+	compBuf := sess.ActiveBuffer()
+	errLineIdx := -1
+	for i := 0; i < compBuf.LineCount(); i++ {
+		if strings.HasPrefix(compBuf.Line(i), "broken.go:3:1:") {
+			errLineIdx = i
+			break
+		}
+	}
+	if errLineIdx < 0 {
+		t.Fatalf("could not find second error line in *compilation*: %q", compBuf.Text())
+	}
+	compBuf.SetPoint(compBuf.LineColToOffset(errLineIdx, 0))
+	sendKeys(app, "RET")
+	if sess.ActiveBuffer().Name() != "broken.go" {
+		t.Fatalf("after RET in *compilation* buffer = %q, want broken.go", sess.ActiveBuffer().Name())
+	}
+	line2, col2 := sess.ActiveBuffer().OffsetToLineCol(sess.ActiveBuffer().Point())
+	if line2 != 2 || col2 != 0 {
+		t.Fatalf("after RET on error line cursor = (%d,%d), want (2,0)", line2, col2)
+	}
+
+	// 3. g recompiles in *compilation*.
+	sendKeys(app, "C-x", "o", "g")
+	app.evalVMSource("(editor-compile-wait!)", DefaultEditorStepBudget)
+	if !strings.Contains(sess.ActiveBuffer().Text(), "Compilation finished") {
+		t.Fatalf("expected recompile finished, got %q", sess.ActiveBuffer().Text())
+	}
+
+	// 4. C-c C-k kills a long-running compile (sleep 10).
+	sendKeys(app, "C-x", "c", "C-k")
+	sendText(app, "sleep 10\r")
+	sendKeys(app, "C-c", "C-k")
+	app.evalVMSource("(editor-compile-wait!)", DefaultEditorStepBudget)
+	if strings.Contains(sess.Message(), "No running") {
+		t.Fatalf("expected C-c C-k to kill running compile, got message %q", sess.Message())
+	}
+
+	// 5. M-x grep searches temp dir into *grep*.
+	sendKeys(app, "C-x", "1")
+	sendKeys(app, "C-x", "b")
+	sendText(app, "broken.go\r")
+	sendKeys(app, "M-x")
+	sendText(app, "grep\r")
+	sendKeys(app, "C-k")
+	sendText(app, "grep -rn hello .\r")
+	app.evalVMSource("(editor-compile-wait!)", DefaultEditorStepBudget)
+	if sess.ActiveBuffer().Name() != "*grep*" || !strings.Contains(sess.ActiveBuffer().Text(), "broken.go") {
+		t.Fatalf("expected *grep* buffer with broken.go match, got name=%q text=%q", sess.ActiveBuffer().Name(), sess.ActiveBuffer().Text())
+	}
+
+	// 6. M-! shell-command runs synchronous command.
+	sendKeys(app, "M-!")
+	sendText(app, "echo shell-cmd-ok\r")
+	if !strings.Contains(sess.Message(), "shell-cmd-ok") {
+		t.Fatalf("after M-! message = %q, want shell-cmd-ok", sess.Message())
+	}
+
+	// 7. C-c = diff-buffer-with-file opens *Diff* in diff-mode.
+	sendKeys(app, "C-x", "1")
+	sendKeys(app, "C-x", "b")
+	sendText(app, "broken.go\r")
+	sess.ActiveBuffer().SetPoint(0)
+	sendText(app, "// edited header\n")
+	sendKeys(app, "C-c", "=")
+	if sess.ActiveBuffer().Name() != "*Diff*" {
+		t.Fatalf("after C-c = active buffer = %q, want *Diff*", sess.ActiveBuffer().Name())
+	}
+	if sess.ModeName() != "Diff" {
+		t.Fatalf("expected Diff mode on *Diff*, got %q", sess.ModeName())
+	}
+	if !strings.Contains(sess.ActiveBuffer().Text(), "+// edited header") {
+		t.Fatalf("expected unified diff hunk in *Diff*, got %q", sess.ActiveBuffer().Text())
+	}
+}
+
+func TestEditorEshellNavigationAndExecution(t *testing.T) {
+	dir := t.TempDir()
+	subDir := filepath.Join(dir, "nested")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "sample.txt"), []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	anchorFile := filepath.Join(dir, "anchor.txt")
+	if err := os.WriteFile(anchorFile, []byte("anchor"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	app := newTestEditorApp(t, "*scratch*", "")
+	if err := app.OpenInitialFile(anchorFile); err != nil {
+		t.Fatal(err)
+	}
+	sess := app.Session()
+
+	// Open *eshell* via C-c e.
+	sendKeys(app, "C-c", "e")
+	if sess.ActiveBuffer().Name() != "*eshell*" || sess.ModeName() != "Eshell" {
+		t.Fatalf("expected *eshell* in Eshell mode, got name=%q mode=%q", sess.ActiveBuffer().Name(), sess.ModeName())
+	}
+	buf := sess.ActiveBuffer()
+	if !strings.Contains(buf.Text(), " $ ") {
+		t.Fatalf("expected initial eshell prompt, got %q", buf.Text())
+	}
+
+	// Built-in pwd.
+	sendText(app, "pwd\r")
+	if !strings.Contains(buf.Text(), dir) {
+		t.Fatalf("expected pwd output %q in eshell buffer: %q", dir, buf.Text())
+	}
+
+	// Built-in cd nested.
+	sendText(app, "cd nested\r")
+	if !strings.Contains(buf.Text(), subDir+" $ ") {
+		t.Fatalf("expected prompt updated to %q, got %q", subDir, buf.Text())
+	}
+
+	// External command echo hello-eshell (async stream + wait/drain).
+	sendText(app, "echo hello-eshell\r")
+	app.evalVMSource("(eshell-wait!)", DefaultEditorStepBudget)
+	if !strings.Contains(buf.Text(), "hello-eshell") {
+		t.Fatalf("expected external echo output in eshell: %q", buf.Text())
+	}
+
+	// Inline Scheme expression (+ 20 22) -> evaluates directly on Bytecode VM!
+	sendText(app, "(+ 20 22)\r")
+	if !strings.Contains(buf.Text(), "\n42\n") {
+		t.Fatalf("expected inline Scheme result 42 in eshell: %q", buf.Text())
+	}
+
+	// CRITICAL: C-p / C-n move cursor up/down through command output (normal Emacs navigation!).
+	bottomLine, _ := buf.OffsetToLineCol(buf.Point())
+	sendKeys(app, "C-p", "C-p")
+	upLine, _ := buf.OffsetToLineCol(buf.Point())
+	if upLine != bottomLine-2 {
+		t.Fatalf("expected C-p x2 to move cursor up 2 lines (from %d to %d), got %d", bottomLine, bottomLine-2, upLine)
+	}
+	sendKeys(app, "C-n", "C-n")
+	backLine, _ := buf.OffsetToLineCol(buf.Point())
+	if backLine != bottomLine {
+		t.Fatalf("expected C-n x2 to return to bottom line %d, got %d", bottomLine, backLine)
+	}
+
+	// M-p / M-n cycle command history without touching C-p/C-n!
+	sendKeys(app, "M-p")
+	if !strings.HasSuffix(buf.Line(bottomLine), "(+ 20 22)") {
+		t.Fatalf("after M-p expected '(+ 20 22)' at prompt, got line %q", buf.Line(bottomLine))
+	}
+	sendKeys(app, "M-p")
+	if !strings.HasSuffix(buf.Line(bottomLine), "echo hello-eshell") {
+		t.Fatalf("after second M-p expected 'echo hello-eshell', got line %q", buf.Line(bottomLine))
+	}
+	sendKeys(app, "M-n")
+	if !strings.HasSuffix(buf.Line(bottomLine), "(+ 20 22)") {
+		t.Fatalf("after M-n expected '(+ 20 22)', got line %q", buf.Line(bottomLine))
+	}
+	sendKeys(app, "M-n") // restores empty input
+
+	// C-a stops at prompt offset; second C-a jumps to col 0!
+	sendText(app, "abc")
+	resPoff := app.evalVMSource("(eshell-prompt-offset)", DefaultEditorStepBudget)
+	_ = resPoff
+	lineStart, _ := buf.LineBounds(bottomLine)
+	promptLen := len(buf.Line(bottomLine)) - 3
+	sendKeys(app, "C-a")
+	if buf.Point() != lineStart+promptLen {
+		t.Fatalf("first C-a point = %d, want prompt offset %d", buf.Point(), lineStart+promptLen)
+	}
+	sendKeys(app, "C-a")
+	if buf.Point() != lineStart {
+		t.Fatalf("second C-a point = %d, want lineStart %d", buf.Point(), lineStart)
+	}
+
+	// DEL respects prompt boundary (cannot delete into prompt prefix!).
+	sendKeys(app, "C-e", "DEL", "DEL", "DEL", "DEL", "DEL")
+	if !strings.HasSuffix(buf.Line(bottomLine), " $ ") {
+		t.Fatalf("DEL deleted into prompt prefix! line=%q", buf.Line(bottomLine))
+	}
+
+	// C-c C-c interrupts long-running async command (sleep 10).
+	sendText(app, "sleep 10\r")
+	sendKeys(app, "C-c", "C-c")
+	app.evalVMSource("(eshell-wait!)", DefaultEditorStepBudget)
+	if !strings.HasSuffix(buf.Text(), " $ ") {
+		t.Fatalf("expected prompt re-emitted after C-c C-c interrupt, got %q", buf.Text())
+	}
+}
+
+func TestEditorMultiLangHighlightParenAutoPairAndIndent(t *testing.T) {
+	// 1. Multi-language auto-detection + Dracula spans (Go, C, Python, Org, Diff) + (set-style!).
+	goSrc := "package main\n\nfunc add(a int) int {\n\treturn a + 1\n}\n"
+	app := newTestEditorApp(t, "main.go", goSrc)
+	sess := app.Session()
+	if sess.ModeName() != "Go" || sess.HighlightLine == nil {
+		t.Fatalf("expected Go mode + highlighter for main.go, got mode=%q hl=%v", sess.ModeName(), sess.HighlightLine != nil)
+	}
+	goSpans := sess.HighlightLine(2, "func add(a int) int {")
+	if len(goSpans) == 0 || goSpans[0].FG != editor.DraculaTheme.Pink {
+		t.Fatalf("expected Dracula Pink on 'func' keyword in Go, got spans=%+v", goSpans)
+	}
+
+	// Live (set-style! 'keyword "#00ff00") updates StyleTable immediately.
+	sendKeys(app, "M-:")
+	sendText(app, `(set-style! 'keyword "#00ff00")`+"\r")
+	goSpans2 := sess.HighlightLine(2, "func add(a int) int {")
+	wantGreen := editor.RGB(0x00, 0xff, 0x00)
+	if len(goSpans2) == 0 || goSpans2[0].FG != wantGreen {
+		t.Fatalf("expected updated #00ff00 keyword color after set-style!, got %+v", goSpans2)
+	}
+
+	// Check C, Python, Org, Diff auto-detection & highlighting.
+	modeCases := []struct {
+		name     string
+		content  string
+		wantMode string
+		lineIdx  int
+	}{
+		{"util.c", "#include <stdio.h>\nint main() { return 0; }\n", "C", 1},
+		{"script.py", "def greet(x):\n    return \"hi\"\n", "Python", 0},
+		{"notes.org", "* TODO Plan\nBody\n", "Org", 0},
+		{"patch.diff", "--- a/x\n+++ b/x\n@@ -1 +1 @@\n+added\n", "Diff", 3},
+	}
+	for _, tc := range modeCases {
+		mApp := newTestEditorApp(t, tc.name, tc.content)
+		mSess := mApp.Session()
+		if mSess.ModeName() != tc.wantMode || mSess.HighlightLine == nil {
+			t.Fatalf("%s: mode=%q (want %q), hl=%v", tc.name, mSess.ModeName(), tc.wantMode, mSess.HighlightLine != nil)
+		}
+		spans := mSess.HighlightLine(tc.lineIdx, mSess.ActiveBuffer().Line(tc.lineIdx))
+		if len(spans) == 0 {
+			t.Fatalf("%s: expected non-empty highlight spans on line %d", tc.name, tc.lineIdx)
+		}
+	}
+
+	// 2. show-paren matching bracket highlight.
+	parenApp := newTestEditorApp(t, "paren.scm", "(+ (* 2 3) 4)\n")
+	pSess := parenApp.Session()
+	pBuf := pSess.ActiveBuffer()
+	pBuf.SetPoint(0)
+	sendKeys(parenApp, "C-f", "C-b") // point back on '(' at offset 0
+	pSpans := pSess.ParenSpans()
+	if len(pSpans[0]) != 2 || pSpans[0][0].Start != 0 || pSpans[0][1].Start != 12 {
+		t.Fatalf("expected show-paren spans at 0 and 12, got %+v", pSpans)
+	}
+
+	// 3. auto-pair insert, skip-over, and paired backspace in code mode.
+	apApp := newTestEditorApp(t, "pair.go", "")
+	apBuf := apApp.Session().ActiveBuffer()
+	sendText(apApp, "(")
+	if apBuf.Text() != "()" || apBuf.Point() != 1 {
+		t.Fatalf("after auto-pair '(' got text=%q point=%d, want '()' at 1", apBuf.Text(), apBuf.Point())
+	}
+	sendKeys(apApp, "BACKSPACE")
+	if apBuf.Text() != "" {
+		t.Fatalf("after auto-pair BACKSPACE inside '()' got %q, want empty", apBuf.Text())
+	}
+	sendText(apApp, "(x)")
+	if apBuf.Text() != "(x)" || apBuf.Point() != 3 {
+		t.Fatalf("after typing '(x)' with auto-pair skip got text=%q point=%d", apBuf.Text(), apBuf.Point())
+	}
+
+	// 4. auto-indent on RET and C-c i indent-region in go-mode.
+	indApp := newTestEditorApp(t, "ind.go", "func main() {")
+	indBuf := indApp.Session().ActiveBuffer()
+	indBuf.SetPoint(indBuf.Len())
+	sendKeys(indApp, "RET")
+	if indBuf.Line(1) != "\t" {
+		t.Fatalf("after RET in go-mode line 1 = %q, want single tab", indBuf.Line(1))
+	}
+
+	regApp := newTestEditorApp(t, "reg.go", "func f() {\nx := 1\ny := 2\n}\n")
+	regBuf := regApp.Session().ActiveBuffer()
+	sendKeys(regApp, "C-x", "h", "C-c", "i") // mark-whole-buffer + indent-region
+	if regBuf.Line(1) != "\tx := 1" || regBuf.Line(2) != "\ty := 2" {
+		t.Fatalf("after C-c i indent-region got:\n%s", regBuf.Text())
+	}
+}
+
+func TestEditorDiredAndInteractiveBufed(t *testing.T) {
+	dir := t.TempDir()
+	fAlpha := filepath.Join(dir, "alpha.txt")
+	fBeta := filepath.Join(dir, "beta.txt")
+	if err := os.WriteFile(fAlpha, []byte("hello alpha\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fBeta, []byte("hello beta longer content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	app := newTestEditorApp(t, "*scratch*", "")
+	sess := app.Session()
+
+	// 1. Open temp dir via C-x d.
+	sendKeys(app, "C-x", "d", "C-k")
+	sendText(app, dir+"\r")
+	if sess.ActiveBuffer().Name() != "*dired*" || sess.ModeName() != "Dired" {
+		t.Fatalf("expected *dired* in Dired mode, got name=%q mode=%q", sess.ActiveBuffer().Name(), sess.ModeName())
+	}
+	if !strings.Contains(sess.ActiveBuffer().Text(), "alpha.txt") || !strings.Contains(sess.ActiveBuffer().Text(), "beta.txt") {
+		t.Fatalf("missing files in *dired*: %q", sess.ActiveBuffer().Text())
+	}
+
+	// Create subdirectory via '+'.
+	sendKeys(app, "+")
+	sendText(app, "mydir\r")
+	if _, err := os.Stat(filepath.Join(dir, "mydir")); err != nil {
+		t.Fatalf("expected '+' mkdir to create mydir: %v", err)
+	}
+
+	// Cycle sort mode with 's' (name -> time -> size -> name).
+	sendKeys(app, "s")
+	if !strings.Contains(sess.ActiveBuffer().Text(), "(sort: time)") {
+		t.Fatalf("expected sort: time after 's', got %q", sess.ActiveBuffer().Line(0))
+	}
+	sendKeys(app, "s")
+	if !strings.Contains(sess.ActiveBuffer().Text(), "(sort: size)") {
+		t.Fatalf("expected sort: size after second 's', got %q", sess.ActiveBuffer().Line(0))
+	}
+	sendKeys(app, "s") // back to name
+
+	// Navigate to beta.txt, flag 'd', execute 'x' -> deletes beta.txt from disk!
+	findDiredLine := func(needle string) int {
+		b := sess.ActiveBuffer()
+		for i := 0; i < b.LineCount(); i++ {
+			if strings.Contains(b.Line(i), needle) {
+				return i
+			}
+		}
+		return -1
+	}
+	betaLine := findDiredLine("beta.txt")
+	if betaLine < 0 {
+		t.Fatalf("could not find beta.txt in *dired*: %q", sess.ActiveBuffer().Text())
+	}
+	sess.ActiveBuffer().SetPoint(sess.ActiveBuffer().LineColToOffset(betaLine, 0))
+	sendKeys(app, "d")
+	if !strings.HasPrefix(sess.ActiveBuffer().Line(betaLine), "D ") {
+		t.Fatalf("expected 'D' delete flag on beta.txt line, got %q", sess.ActiveBuffer().Line(betaLine))
+	}
+	sendKeys(app, "x")
+	if _, err := os.Stat(fBeta); !os.IsNotExist(err) {
+		t.Fatalf("expected beta.txt deleted after 'x', stat err=%v", err)
+	}
+
+	// Navigate to alpha.txt and press RET to open it!
+	alphaLine := findDiredLine("alpha.txt")
+	if alphaLine < 0 {
+		t.Fatalf("could not find alpha.txt in *dired*")
+	}
+	sess.ActiveBuffer().SetPoint(sess.ActiveBuffer().LineColToOffset(alphaLine, 0))
+	sendKeys(app, "RET")
+	if sess.ActiveBuffer().Name() != "alpha.txt" || sess.ActiveBuffer().Text() != "hello alpha\n" {
+		t.Fatalf("expected RET in dired to open alpha.txt, got name=%q text=%q", sess.ActiveBuffer().Name(), sess.ActiveBuffer().Text())
+	}
+
+	// 2. Interactive bufed-mode on C-x C-b (*Buffer List*).
+	sendKeys(app, "M-:")
+	sendText(app, `(editor-new-buffer! "temp-buf" "temporary")`+"\r")
+	sendKeys(app, "C-x", "C-b")
+	if sess.ActiveBuffer().Name() != "*Buffer List*" || sess.ModeName() != "Bufed" {
+		t.Fatalf("expected *Buffer List* in Bufed mode, got name=%q mode=%q", sess.ActiveBuffer().Name(), sess.ModeName())
+	}
+
+	// Kill temp-buf from bufed using 'k'!
+	tempLine := findDiredLine("temp-buf")
+	if tempLine < 0 {
+		t.Fatalf("could not find temp-buf in *Buffer List*: %q", sess.ActiveBuffer().Text())
+	}
+	sess.ActiveBuffer().SetPoint(sess.ActiveBuffer().LineColToOffset(tempLine, 0))
+	sendKeys(app, "k")
+	if sess.FindBuffer("temp-buf") != nil {
+		t.Fatal("expected 'k' in bufed-mode to kill temp-buf")
+	}
+
+	// Switch to alpha.txt from bufed using RET!
+	aBufLine := findDiredLine("alpha.txt")
+	if aBufLine < 0 {
+		t.Fatalf("could not find alpha.txt in *Buffer List*")
+	}
+	sess.ActiveBuffer().SetPoint(sess.ActiveBuffer().LineColToOffset(aBufLine, 0))
+	sendKeys(app, "RET")
+	if sess.ActiveBuffer().Name() != "alpha.txt" {
+		t.Fatalf("expected RET in bufed to switch to alpha.txt, got %q", sess.ActiveBuffer().Name())
+	}
+}
+
+func TestEditorPrefixTreeHooksIdoPopupAndOrg(t *testing.T) {
+	dir := t.TempDir()
+	existingPath := filepath.Join(dir, "report-old.txt")
+	if err := os.WriteFile(existingPath, []byte("old report\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	app := newTestEditorApp(t, "*scratch*", "(define x 10)\n(+ x 32)\n")
+	sess := app.Session()
+
+	// 1. Arbitrary-depth prefix binding ("C-c w v" -> split-window-right) & C-x 4 0.
+	sendKeys(app, "M-:")
+	sendText(app, `(global-set-key! "C-c w v" 'split-window-right)`+"\r")
+	sendKeys(app, "C-c", "w", "v")
+	if len(sess.Windows()) != 2 {
+		t.Fatalf("expected C-c w v to split window right (2 windows), got %d", len(sess.Windows()))
+	}
+
+	// Enlarge & shrink window via C-x ^ and M-x shrink-window.
+	sess.Render()
+	wBefore := sess.ActiveWindow().Width
+	sendKeys(app, "C-x", "^")
+	if sess.ActiveWindow().Width <= wBefore {
+		t.Fatalf("expected C-x ^ to enlarge window: before=%d after=%d", wBefore, sess.ActiveWindow().Width)
+	}
+	wAfterEnlarge := sess.ActiveWindow().Width
+	sendKeys(app, "M-x")
+	sendText(app, "shrink-window\r")
+	if sess.ActiveWindow().Width >= wAfterEnlarge {
+		t.Fatalf("expected shrink-window to contract window: before=%d after=%d", wAfterEnlarge, sess.ActiveWindow().Width)
+	}
+	// C-x 4 0 kills buffer and window.
+	sendKeys(app, "M-:")
+	sendText(app, `(editor-new-buffer! "ephemeral.txt" "bye")`+"\r")
+	sendKeys(app, "C-x", "4", "0")
+	if len(sess.Windows()) != 1 || sess.FindBuffer("ephemeral.txt") != nil {
+		t.Fatalf("expected C-x 4 0 to kill buffer and window, wins=%d found=%v", len(sess.Windows()), sess.FindBuffer("ephemeral.txt") != nil)
+	}
+
+	// 2. eval-buffer, eval-region, save-excursion, when-mode, before-save hook.
+	sendKeys(app, "M-x")
+	sendText(app, "eval-buffer\r")
+	if sess.Message() != "=> 42" {
+		t.Fatalf("eval-buffer message = %q, want '=> 42'", sess.Message())
+	}
+
+	// eval-region on line 1 "(+ x 32)".
+	buf := sess.ActiveBuffer()
+	buf.SetPoint(buf.LineColToOffset(1, 0))
+	sendKeys(app, "C-SPC", "C-e", "M-x")
+	sendText(app, "eval-region\r")
+	if sess.Message() != "=> 42" {
+		t.Fatalf("eval-region message = %q, want '=> 42'", sess.Message())
+	}
+
+	// save-excursion preserves point.
+	buf.SetPoint(3)
+	app.evalVMSource(`(save-excursion (lambda () (editor-buffer-end!) (editor-point)))`, DefaultEditorStepBudget)
+	if buf.Point() != 3 {
+		t.Fatalf("save-excursion failed to restore point 3, got %d", buf.Point())
+	}
+
+	// C-. duplicate-line.
+	buf.SetPoint(0)
+	sendKeys(app, "C-.")
+	if buf.Line(0) != "(define x 10)" || buf.Line(1) != "(define x 10)" {
+		t.Fatalf("after C-. duplicate-line lines 0..1 = %q, %q", buf.Line(0), buf.Line(1))
+	}
+
+	// Hooks: before-save + when-mode + C-x C-w write-file (literal default!) + revert-buffer.
+	hookPath := filepath.Join(dir, "report.txt")
+	if err := app.OpenInitialFile(existingPath); err != nil {
+		t.Fatal(err)
+	}
+	sendKeys(app, "M-:")
+	sendText(app, `(define hook-ran #f) (add-hook! 'before-save (lambda () (set! hook-ran #t)))`+"\r")
+	sendKeys(app, "M-:")
+	sendText(app, `(define go-hook-ran #f) (when-mode "go-mode" (lambda () (set! go-hook-ran #t)))`+"\r")
+
+	// C-x C-w: type "report.txt" (which prefix-matches "report-old.txt" in dir!) and press RET.
+	// Safe literal-default must write "report.txt", NOT overwrite "report-old.txt"!
+	sendKeys(app, "C-x", "C-w")
+	sendText(app, "report.txt\r")
+	if _, err := os.Stat(hookPath); err != nil {
+		t.Fatalf("expected C-x C-w literal-default to create report.txt: %v", err)
+	}
+	resHook := app.evalVMSource("hook-ran", DefaultEditorStepBudget)
+	if txt, _ := render(resHook, writeMode); txt != `(ok "#t")` {
+		t.Fatalf("expected before-save hook to run, got %s", txt)
+	}
+
+	// External modification + revert-buffer!
+	if err := os.WriteFile(hookPath, []byte("externally modified!\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sendKeys(app, "M-x")
+	sendText(app, "revert-buffer\r")
+	if sess.ActiveBuffer().Text() != "externally modified!\n" {
+		t.Fatalf("after revert-buffer text = %q, want 'externally modified!\\n'", sess.ActiveBuffer().Text())
+	}
+
+	// Trigger when-mode "go-mode" by opening a .go buffer.
+	sendKeys(app, "M-:")
+	sendText(app, `(editor-new-buffer! "check.go" "package p\n") (editor-init-mode!)`+"\r")
+	resGoHook := app.evalVMSource("go-hook-ran", DefaultEditorStepBudget)
+	if txt, _ := render(resGoHook, writeMode); txt != `(ok "#t")` {
+		t.Fatalf("expected when-mode go-mode hook to run, got %s", txt)
+	}
+
+	// 3. ido C-o searchable popup + M-RET literal submit.
+	sendKeys(app, "M-x")
+	sendText(app, "of-line")
+	sendKeys(app, "C-o")
+	mb := sess.Minibuffer()
+	if !mb.PopupOpen || len(mb.PopupItems) < 2 {
+		t.Fatalf("expected C-o to open ido popup with >=2 items, open=%v items=%v", mb.PopupOpen, mb.PopupItems)
+	}
+	sendKeys(app, "C-n")
+	if mb.PopupIndex != 1 {
+		t.Fatalf("after C-n in popup PopupIndex = %d, want 1", mb.PopupIndex)
+	}
+	// First C-g closes popup ONLY (keeps minibuffer open!); second C-g aborts minibuffer.
+	sendKeys(app, "C-g")
+	if mb.PopupOpen || !mb.Active {
+		t.Fatalf("after first C-g expected popup closed & minibuffer still active, open=%v active=%v", mb.PopupOpen, mb.Active)
+	}
+	sendKeys(app, "C-g")
+	if mb.Active {
+		t.Fatal("expected second C-g to abort minibuffer")
+	}
+
+	// M-RET literal submit in C-x b creates exact literal buffer even when matches exist.
+	sendKeys(app, "C-x", "b")
+	sendText(app, "rep")
+	sendKeys(app, "M-RET")
+	if sess.ActiveBuffer().Name() != "rep" {
+		t.Fatalf("after C-x b 'rep' M-RET active buffer = %q, want literal 'rep'", sess.ActiveBuffer().Name())
+	}
+
+	// C-h b describe-bindings opens *Bindings*.
+	sendKeys(app, "C-h", "b")
+	if sess.ActiveBuffer().Name() != "*Bindings*" || !strings.Contains(sess.ActiveBuffer().Text(), "C-c w v") {
+		t.Fatalf("expected *Bindings* containing C-c w v, name=%q", sess.ActiveBuffer().Name())
+	}
+
+	// 4. org-mode outline navigation, TODO cycle, promote/demote, insert-heading.
+	orgApp := newTestEditorApp(t, "todo.org", "* First\nBody text\n** Second\n")
+	oSess := orgApp.Session()
+	oBuf := oSess.ActiveBuffer()
+	if oSess.ModeName() != "Org" {
+		t.Fatalf("expected Org mode for todo.org, got %q", oSess.ModeName())
+	}
+	oBuf.SetPoint(0)
+	sendKeys(orgApp, "C-c", "C-t") // "" -> TODO
+	if oBuf.Line(0) != "* TODO First" {
+		t.Fatalf("after first C-c C-t line 0 = %q, want '* TODO First'", oBuf.Line(0))
+	}
+	sendKeys(orgApp, "C-c", "C-t") // TODO -> DONE
+	if oBuf.Line(0) != "* DONE First" {
+		t.Fatalf("after second C-c C-t line 0 = %q, want '* DONE First'", oBuf.Line(0))
+	}
+	sendKeys(orgApp, "C-c", "C-t") // DONE -> ""
+	if oBuf.Line(0) != "* First" {
+		t.Fatalf("after third C-c C-t line 0 = %q, want '* First'", oBuf.Line(0))
+	}
+	sendKeys(orgApp, "C-c", "C-n") // jump to "** Second" on line 2
+	oLine, _ := oBuf.OffsetToLineCol(oBuf.Point())
+	if oLine != 2 {
+		t.Fatalf("after C-c C-n line = %d, want 2", oLine)
+	}
+	sendKeys(orgApp, "M-LEFT") // promote ** -> *
+	if oBuf.Line(2) != "* Second" {
+		t.Fatalf("after M-LEFT promote line 2 = %q, want '* Second'", oBuf.Line(2))
+	}
+	sendKeys(orgApp, "M-RIGHT") // demote * -> **
+	if oBuf.Line(2) != "** Second" {
+		t.Fatalf("after M-RIGHT demote line 2 = %q, want '** Second'", oBuf.Line(2))
+	}
+	sendKeys(orgApp, "M-RET") // insert new heading at same level (**)
+	if !strings.HasPrefix(oBuf.Line(3), "** ") {
+		t.Fatalf("after M-RET line 3 = %q, want prefix '** '", oBuf.Line(3))
+	}
+	sendKeys(orgApp, "C-c", "C-p") // jump back to "** Second" (line 2)
+	oLine2, _ := oBuf.OffsetToLineCol(oBuf.Point())
+	if oLine2 != 2 {
+		t.Fatalf("after C-c C-p line = %d, want 2", oLine2)
+	}
+}

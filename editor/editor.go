@@ -1,8 +1,10 @@
 package editor
 
 import (
+	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -32,6 +34,12 @@ type MinibufferState struct {
 	Candidates      []string
 	ActiveCandidate int
 	ExactMatch      bool
+
+	// Searchable ido popup overlay rendered above the minibuffer when PopupOpen is true.
+	PopupOpen   bool
+	PopupItems  []string
+	PopupIndex  int
+	PopupSearch string
 }
 
 // Frame manages viewport layout, scroll state, theming, and viewport-only buffer rendering.
@@ -48,6 +56,7 @@ type Frame struct {
 	TabWidth              int
 	Theme                 Theme
 	MaxHighlightLineBytes int
+	ParenSpans            map[int][]Span
 	SearchSpans           map[int][]Span
 	Overlays              []OverlayCell
 }
@@ -205,6 +214,7 @@ func (f *Frame) Render(scr *Screen, buf *Buffer, statusLeft, statusRight, messag
 		showModeLine:  f.ShowModeLine,
 		maxHLBytes:    f.MaxHighlightLineBytes,
 		highlight:     highlight,
+		parenSpans:    f.ParenSpans,
 		searchSpans:   f.SearchSpans,
 		overlayByLine: indexOverlays(f.Overlays),
 	}
@@ -216,6 +226,7 @@ func (f *Frame) Render(scr *Screen, buf *Buffer, statusLeft, statusRight, messag
 	}
 
 	if showMB {
+		renderMinibufferPopup(scr, f.Width, f.Height, mb, theme)
 		mbRow := f.Height - 1
 		if renderMinibufferRow(scr, mbRow, f.Width, message, mb, theme, baseBG) {
 			return
@@ -249,6 +260,86 @@ func drawPagerBadge(scr *Screen, width, height int, mbActive bool, theme Theme) 
 	badgeX := width - badgeW
 	// Distinct Dracula purple/pink badge for Kitty pager scroll mode.
 	scr.SetText(badgeX, badgeRow, badgeW, pagerBadgeText, theme.Chrome, theme.Purple, AttrBold)
+}
+
+// renderMinibufferPopup draws the searchable ido candidate popup box directly above
+// the minibuffer row when mb.PopupOpen is true and items are present.
+func renderMinibufferPopup(scr *Screen, width, height int, mb *MinibufferState, theme Theme) {
+	if scr == nil || mb == nil || !mb.Active || !mb.PopupOpen || len(mb.PopupItems) == 0 {
+		return
+	}
+	if width < 8 || height < 4 {
+		return
+	}
+	viewportH := height - 2
+	maxItemRows := viewportH - 2
+	if maxItemRows > 12 {
+		maxItemRows = 12
+	}
+	if maxItemRows < 1 {
+		maxItemRows = 1
+	}
+	total := len(mb.PopupItems)
+	visibleRows := total
+	if visibleRows > maxItemRows {
+		visibleRows = maxItemRows
+	}
+	boxH := visibleRows + 1 // 1 header row + visibleRows item rows
+	topY := height - 1 - boxH
+	if topY < 0 {
+		topY = 0
+		boxH = height - 1
+		visibleRows = boxH - 1
+		if visibleRows < 1 {
+			return
+		}
+	}
+
+	idx := mb.PopupIndex
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= total {
+		idx = total - 1
+	}
+	scroll := 0
+	if idx >= visibleRows {
+		scroll = idx - visibleRows + 1
+	}
+	if scroll+visibleRows > total {
+		scroll = total - visibleRows
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+
+	// Header row in Dracula surface chrome with purple/cyan accent.
+	scr.FillRect(0, topY, width, 1, theme.Purple, theme.Chrome, AttrBold)
+	header := fmt.Sprintf(" Candidates (%d/%d)", idx+1, total)
+	if mb.PopupSearch != "" {
+		header += fmt.Sprintf("  filter: %s", mb.PopupSearch)
+	}
+	header += "  [C-n/C-p: move  RET: select  C-g: close] "
+	scr.SetText(0, topY, width, header, theme.Purple, theme.Chrome, AttrBold)
+
+	// Candidate rows.
+	for i := 0; i < visibleRows; i++ {
+		itemIdx := scroll + i
+		rowY := topY + 1 + i
+		item := mb.PopupItems[itemIdx]
+		if itemIdx == idx {
+			scr.FillRect(0, rowY, width, 1, theme.Cyan, theme.Selection, AttrBold)
+			scr.SetText(0, rowY, min(3, width), " > ", theme.Purple, theme.Selection, AttrBold)
+			if width > 3 {
+				scr.SetText(3, rowY, width-3, item, theme.Cyan, theme.Selection, AttrBold)
+			}
+		} else {
+			scr.FillRect(0, rowY, width, 1, theme.FG, theme.Chrome, AttrNone)
+			if width > 3 {
+				scr.SetText(3, rowY, width-3, item, theme.FG, theme.Chrome, AttrNone)
+			}
+		}
+	}
 }
 
 // renderMinibufferRow draws the bottom minibuffer/echo row. Returns true when the
@@ -460,9 +551,15 @@ type Session struct {
 	syncedWordWrap        bool
 	syncedTabWidth        int
 
-	// Overlays & search highlights.
+	// Overlays, paren & search highlights.
+	parenSpans  map[int][]Span
 	searchSpans map[int][]Span
 	overlays    []OverlayCell
+
+	// Thread-safe async event pump for background process output.
+	eventMu     sync.Mutex
+	eventQueue  []func()
+	eventNotify chan struct{}
 
 	// Mouse drag tracking for built-in mouse selection.
 	mouseDragging   bool
@@ -512,6 +609,7 @@ func NewSession(width, height int, initial *Buffer) *Session {
 		syncedTruncateLines:   true,
 		syncedWordWrap:        false,
 		syncedTabWidth:        4,
+		eventNotify:           make(chan struct{}, 1),
 	}
 	s.initWindowTree(initial)
 	return s
@@ -584,6 +682,62 @@ func (s *Session) SetMouseMode(mode int) {
 		mode = MouseModeOff
 	}
 	s.MouseMode = mode
+}
+
+// ParenSpans returns the currently active per-line matching bracket spans.
+func (s *Session) ParenSpans() map[int][]Span { return s.parenSpans }
+
+// SetParenSpans sets per-line matching bracket spans rendered above syntax highlighting
+// and below selection/search/Flash overlays.
+func (s *Session) SetParenSpans(spans map[int][]Span) {
+	s.parenSpans = spans
+	s.frame.ParenSpans = spans
+}
+
+// PostEvent enqueues fn for execution on the UI goroutine and wakes Run(tty) immediately.
+// Safe to call concurrently from background goroutines without blocking or dropping events.
+func (s *Session) PostEvent(fn func()) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.eventMu.Lock()
+	if s.eventNotify == nil {
+		s.eventNotify = make(chan struct{}, 1)
+	}
+	notify := s.eventNotify
+	s.eventQueue = append(s.eventQueue, fn)
+	s.eventMu.Unlock()
+
+	select {
+	case notify <- struct{}{}:
+	default:
+	}
+}
+
+// DrainEvents executes all queued async UI events on the caller's goroutine and returns
+// the number of events processed.
+func (s *Session) DrainEvents() int {
+	if s == nil {
+		return 0
+	}
+	total := 0
+	for {
+		s.eventMu.Lock()
+		if len(s.eventQueue) == 0 {
+			s.eventMu.Unlock()
+			return total
+		}
+		batch := s.eventQueue
+		s.eventQueue = nil
+		s.eventMu.Unlock()
+
+		for _, fn := range batch {
+			if fn != nil {
+				fn()
+				total++
+			}
+		}
+	}
 }
 
 // SearchSpans returns the currently active per-line search highlight spans.
@@ -849,6 +1003,7 @@ func (s *Session) Render() {
 		showModeLine:  s.ShowModeLine,
 		maxHLBytes:    s.frame.MaxHighlightLineBytes,
 		highlight:     s.HighlightLine,
+		parenSpans:    s.parenSpans,
 		searchSpans:   s.searchSpans,
 		overlayByLine: indexOverlays(s.overlays),
 	}
@@ -893,8 +1048,9 @@ func (s *Session) Render() {
 		drawPagerBadge(s.screen, w, h, showMB, theme)
 	}
 
-	// Draw minibuffer / echo row when visible.
+	// Draw minibuffer popup & echo row when visible.
 	if showMB {
+		renderMinibufferPopup(s.screen, w, h, &s.minibuffer, theme)
 		if renderMinibufferRow(s.screen, h-1, w, s.message, &s.minibuffer, theme, baseBG) {
 			return
 		}
@@ -1362,6 +1518,14 @@ func (s *Session) Run(tty *TTY) error {
 		}
 	}()
 
+	s.eventMu.Lock()
+	if s.eventNotify == nil {
+		s.eventNotify = make(chan struct{}, 1)
+	}
+	eventNotify := s.eventNotify
+	s.eventMu.Unlock()
+
+	s.DrainEvents()
 	s.running = true
 	if _, err := s.RenderTo(tty); err != nil {
 		return err
@@ -1385,6 +1549,12 @@ func (s *Session) Run(tty *TTY) error {
 
 	for s.running {
 		select {
+		case <-eventNotify:
+			if s.DrainEvents() > 0 && s.running {
+				if _, err := s.RenderTo(tty); err != nil {
+					return err
+				}
+			}
 		case ws, ok := <-resizeCh:
 			if !ok {
 				resizeCh = nil

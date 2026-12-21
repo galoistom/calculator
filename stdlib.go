@@ -17,6 +17,10 @@ var editorSources = []string{
 	"stdlib/editor/core.scm",
 	"stdlib/editor/search.scm",
 	"stdlib/editor/ido.scm",
+	"stdlib/editor/compile.scm",
+	"stdlib/editor/eshell.scm",
+	"stdlib/editor/dired.scm",
+	"stdlib/editor/org.scm",
 	"stdlib/editor/scheme.scm",
 }
 

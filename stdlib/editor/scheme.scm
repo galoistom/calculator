@@ -5,29 +5,51 @@
 (define editor-last-type-error #f)
 
 ;; ---------------------------------------------------------------------------
-;; Mode detection & status formatting
+;; Multi-language Mode Detection, Display Names & Status Formatting
 ;; ---------------------------------------------------------------------------
 
-(define (scheme-buffer?)
-  (let ((name (editor-buffer-name))
-        (path (editor-buffer-path)))
-    (or (string=? name "*scratch*")
-        (string-suffix-ci? name ".scm")
-        (string-suffix-ci? path ".scm"))))
+(define editor-mode-display-names
+  (list
+   (cons "scheme-mode" "Scheme")
+   (cons "text-mode" "Text")
+   (cons "go-mode" "Go")
+   (cons "c-mode" "C")
+   (cons "cpp-mode" "C++")
+   (cons "python-mode" "Python")
+   (cons "rust-mode" "Rust")
+   (cons "js-mode" "JS")
+   (cons "ts-mode" "TS")
+   (cons "sh-mode" "Shell")
+   (cons "makefile-mode" "Makefile")
+   (cons "json-mode" "JSON")
+   (cons "yaml-mode" "YAML")
+   (cons "toml-mode" "TOML")
+   (cons "ini-mode" "INI")
+   (cons "markdown-mode" "Markdown")
+   (cons "org-mode" "Org")
+   (cons "compilation-mode" "Compilation")
+   (cons "diff-mode" "Diff")
+   (cons "dired-mode" "Dired")
+   (cons "eshell-mode" "Eshell")
+   (cons "bufed-mode" "Bufed")))
+
+(define (mode-display-name mode-str)
+  (or (alist-get editor-mode-display-names mode-str) mode-str))
 
 (define (set-editor-mode! mode)
-  (set! editor-current-mode mode)
-  (set! editor-last-type-error #f)
-  (editor-status! "")
-  (if (eq? mode 'scheme-mode)
-      (editor-mode-name! "Scheme")
-      (editor-mode-name! "Text")))
+  (let* ((mode-str (editor->string mode))
+         (mode-sym (string->symbol mode-str)))
+    (set! editor-current-mode mode-sym)
+    (set! editor-last-type-error #f)
+    (editor-status! "")
+    (editor-set-syntax-mode! mode-str)
+    (editor-mode-name! (mode-display-name mode-str))
+    (run-hooks! 'after-mode-change)))
 
 (set! editor-init-mode-fn
       (lambda ()
-        (if (scheme-buffer?)
-            (set-editor-mode! 'scheme-mode)
-            (set-editor-mode! 'text-mode))))
+        (let ((detected (editor-detect-mode)))
+          (set-editor-mode! detected))))
 
 (define (format-scheme-status suffix)
   (let ((dirty (if (editor-buffer-dirty?) "*" "-"))
@@ -181,6 +203,30 @@
                 (editor-message! (string-append "=> " (cadr res)))
                 (editor-message! (string-append "Eval error: " (cadr res)))))))))
 
+(define-command 'eval-buffer "Evaluate the entire current buffer on the bytecode VM."
+  (lambda ()
+    (let ((src (editor-buffer-text)))
+      (if (= (string-length (string-trim src)) 0)
+          (editor-message! "Buffer is empty")
+          (let ((res (editor-eval-vm src)))
+            (if (eq? (car res) 'ok)
+                (editor-message! (string-append "=> " (cadr res)))
+                (editor-message! (string-append "Eval error: " (cadr res)))))))))
+
+(define-command 'eval-region "Evaluate the active region on the bytecode VM."
+  (lambda ()
+    (let ((bounds (editor-region-bounds)))
+      (if (not bounds)
+          (editor-message! "The mark is not set now")
+          (let ((src (editor-region-text)))
+            (editor-clear-mark!)
+            (if (= (string-length (string-trim src)) 0)
+                (editor-message! "Region is empty")
+                (let ((res (editor-eval-vm src)))
+                  (if (eq? (car res) 'ok)
+                      (editor-message! (string-append "=> " (cadr res)))
+                      (editor-message! (string-append "Eval error: " (cadr res)))))))))))
+
 (define-command 'eval-expression "Evaluate a Scheme expression in the bytecode VM (M-:)."
   (lambda ()
     (simple-minibuffer-start!
@@ -201,15 +247,16 @@
           (editor-message! (string-append "Init file error: " (cadr res)))))))
 
 ;; ---------------------------------------------------------------------------
-;; Help & Introspection: C-h k / C-h c (describe-key), C-h C-h / F1 (*Help*)
+;; Help & Introspection: C-h k / C-h c (describe-key), C-h b (describe-bindings),
+;; C-h C-h / F1 (*Help*)
 ;; ---------------------------------------------------------------------------
 
 (define describe-key-active #f)
-(define describe-key-prefix #f)
+(define describe-key-seq null)
 
 (define (describe-key-report! seq target)
   (set! describe-key-active #f)
-  (set! describe-key-prefix #f)
+  (set! describe-key-seq null)
   (cond
    ((not target)
     (if (printable-key? seq)
@@ -223,64 +270,76 @@
           (editor-message! (string-append seq " runs the command " cmd)))))))
 
 (define (describe-key-handle key)
-  (if describe-key-prefix
-      (let* ((prefix describe-key-prefix)
-             (seq (string-append (prefix-display-name prefix) key))
-             (target (lookup-prefixed-binding prefix key)))
-        (describe-key-report! seq target))
-      (let ((target (lookup-top-binding key)))
-        (cond
-         ((or (eq? target 'prefix-cx)
-              (eq? target 'prefix-cc)
-              (eq? target 'prefix-ch)
-              (eq? target 'prefix-mg))
-          (set! describe-key-prefix target)
-          (editor-message! (string-append "Describe key: " (prefix-display-name target))))
-         (else
-          (describe-key-report! key target))))))
+  (let* ((seq (append describe-key-seq (list key)))
+         (target (lookup-key-sequence seq)))
+    (if (keymap-node? target)
+        (begin
+          (set! describe-key-seq seq)
+          (editor-message! (string-append "Describe key: " (join-key-sequence seq) " ")))
+        (describe-key-report! (join-key-sequence seq) target))))
 
 (register-special-handler! 'describe-key (lambda () describe-key-active) describe-key-handle)
 
 (define-command 'describe-key "Display the command and documentation bound to a key sequence (C-h k / C-h c)."
   (lambda ()
     (set! describe-key-active #t)
-    (set! describe-key-prefix #f)
+    (set! describe-key-seq null)
     (editor-message! "Describe key: ")))
 
-(define (format-keymap-section title prefix km)
-  (let loop ((rest (sort-list km (lambda (a b) (string<? (car a) (car b)))))
-             (acc (string-append title "\n")))
+(define (format-flat-keymap title flat)
+  (let loop ((rest flat) (lines (list (string-append title "\n"))))
     (if (null? rest)
-        (string-append acc "\n")
+        (apply string-append (reverse (cons "\n" lines)))
         (let* ((entry (car rest))
                (k (car entry))
-               (cmd (editor->string (cdr entry)))
+               (cmd (cdr entry))
                (doc (command-doc cmd))
-               (line (string-append "  " prefix k " -> " cmd
+               (line (string-append "  " k " -> " cmd
                                     (if (> (string-length doc) 0) (string-append " : " doc) "")
                                     "\n")))
-          (loop (cdr rest) (string-append acc line))))))
+          (loop (cdr rest) (cons line lines))))))
+
+(define-command 'describe-bindings "Open *Bindings* listing all active mode and global keybindings (C-h b)."
+  (lambda ()
+    (let* ((mode-str (editor->string editor-current-mode))
+           (mkm (or (alist-get editor-mode-keymaps editor-current-mode) null))
+           (ms (if (pair? mkm)
+                   (format-flat-keymap (string-append "Major Mode Bindings (" mode-str "):")
+                                       (keymap-flatten mkm ""))
+                   ""))
+           (gs (format-flat-keymap "Global Keybindings:" (keymap-flatten editor-global-keymap "")))
+           (content (string-append "=== Key Bindings (" mode-str ") ===\n\n" ms gs)))
+      (if (member "*Bindings*" (editor-list-buffers))
+          (editor-kill-buffer! "*Bindings*")
+          #f)
+      (editor-new-buffer! "*Bindings*" content)
+      (editor-set-read-only! #t)
+      (editor-buffer-start!)
+      (editor-init-mode!)
+      (editor-message! "Opened *Bindings*"))))
 
 (define-command 'help-for-help "Open *Help* buffer listing keybindings and commands (C-h C-h / F1)."
   (lambda ()
     (let* ((intro "=== Calculator Emacs Help ===\n\n")
-           (s1 (format-keymap-section "Global Keybindings:" "" editor-global-keymap))
-           (s2 (format-keymap-section "C-x Prefix Keybindings:" "C-x " editor-cx-keymap))
-           (s3 (format-keymap-section "C-c Prefix Keybindings:" "C-c " editor-cc-keymap))
-           (s4 (format-keymap-section "C-h Help Keybindings:" "C-h " editor-ch-keymap))
-           (s5 (format-keymap-section "M-g Goto Keybindings:" "M-g " editor-mg-keymap))
-           (cmds (let loop ((rest (list-commands)) (acc "Registered Commands (M-x):\n"))
+           (mkm (or (alist-get editor-mode-keymaps editor-current-mode) null))
+           (ms (if (pair? mkm)
+                   (format-flat-keymap (string-append "Mode Bindings (" (editor->string editor-current-mode) "):")
+                                       (keymap-flatten mkm ""))
+                   ""))
+           (gs (format-flat-keymap "Global Keybindings:" (keymap-flatten editor-global-keymap "")))
+           (cmds (let loop ((rest (list-commands)) (lines (list "Registered Commands (M-x):\n")))
                    (if (null? rest)
-                       acc
+                       (apply string-append (reverse lines))
                        (let* ((c (car rest))
                               (d (command-doc c)))
                          (loop (cdr rest)
-                               (string-append acc "  " c
-                                              (if (> (string-length d) 0)
-                                                  (string-append " — " d)
-                                                  "")
-                                              "\n"))))))
-           (content (string-append intro s1 s2 s3 s4 s5 cmds)))
+                               (cons (string-append "  " c
+                                                    (if (> (string-length d) 0)
+                                                        (string-append " — " d)
+                                                        "")
+                                                    "\n")
+                                     lines))))))
+           (content (string-append intro ms gs cmds)))
       (if (member "*Help*" (editor-list-buffers))
           (editor-kill-buffer! "*Help*")
           #f)
@@ -295,6 +354,7 @@
 (global-set-key! "F1" 'help-for-help)
 (ch-set-key! "k" 'describe-key)
 (ch-set-key! "c" 'describe-key)
+(ch-set-key! "b" 'describe-bindings)
 (ch-set-key! "C-h" 'help-for-help)
 (ch-set-key! "h" 'help-for-help)
 

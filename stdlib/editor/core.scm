@@ -134,13 +134,27 @@
                  (loop (+ ci 1) (+ qi 1) (if first first ci)))
                 (else (loop (+ ci 1) qi first)))))))
 
-(define (list-insert-sorted item xs less?)
-  (cond ((null? xs) (list item))
-        ((less? item (car xs)) (cons item xs))
-        (else (cons (car xs) (list-insert-sorted item (cdr xs) less?)))))
+(define (list-split-half xs)
+  (let loop ((slow xs) (fast xs) (left null))
+    (if (or (null? fast) (null? (cdr fast)))
+        (cons (reverse left) slow)
+        (loop (cdr slow) (cddr fast) (cons (car slow) left)))))
+
+(define (list-merge a b less?)
+  (let loop ((x a) (y b) (acc null))
+    (cond
+     ((null? x) (append (reverse acc) y))
+     ((null? y) (append (reverse acc) x))
+     ((less? (car y) (car x)) (loop x (cdr y) (cons (car y) acc)))
+     (else (loop (cdr x) y (cons (car x) acc))))))
 
 (define (sort-list xs less?)
-  (fold (lambda (acc x) (list-insert-sorted x acc less?)) null xs))
+  (if (or (null? xs) (null? (cdr xs)))
+      xs
+      (let ((halves (list-split-half xs)))
+        (list-merge (sort-list (car halves) less?)
+                    (sort-list (cdr halves) less?)
+                    less?))))
 
 (define (alist-set alist key val)
   (cond ((null? alist) (list (cons key val)))
@@ -151,11 +165,92 @@
   (let ((entry (assoc key alist)))
     (if entry (cdr entry) #f)))
 
+(define (alist-remove alist key)
+  (ed-filter (lambda (pair) (not (equal? (car pair) key))) alist))
+
+(define (ed-memq item xs)
+  (cond ((null? xs) #f)
+        ((eq? (car xs) item) #t)
+        (else (ed-memq item (cdr xs)))))
+
+(define (ed-remq item xs)
+  (ed-filter (lambda (x) (not (eq? x item))) xs))
+
+(define (split-key-sequence seq)
+  (let ((s (editor->string seq)))
+    (if (string=? s " ")
+        (list " ")
+        (let ((n (string-length s)))
+          (let loop ((i 0) (start #f) (acc null))
+            (cond
+             ((>= i n)
+              (let ((res (if start (cons (substring s start n) acc) acc)))
+                (reverse res)))
+             ((char=? (string-ref s i) #\space)
+              (if start
+                  (loop (+ i 1) #f (cons (substring s start i) acc))
+                  (loop (+ i 1) #f acc)))
+             (else
+              (loop (+ i 1) (if start start i) acc))))))))
+
+(define (join-key-sequence keys)
+  (let loop ((rest keys) (acc ""))
+    (cond ((null? rest) acc)
+          ((string=? acc "") (loop (cdr rest) (car rest)))
+          (else (loop (cdr rest) (string-append acc " " (car rest)))))))
+
+;; Arbitrary-depth prefix keymap tree helpers:
+;; Each keymap is an alist ((key-str . target-or-keymap-node) ...),
+;; where a prefix node is (cons 'keymap sub-alist).
+(define (keymap-node? v)
+  (and (pair? v) (eq? (car v) 'keymap)))
+
+(define (keymap-set km keys target)
+  (cond
+   ((null? keys) km)
+   ((null? (cdr keys))
+    (alist-set km (car keys) target))
+   (else
+    (let* ((k (car keys))
+           (existing (alist-get km k))
+           (sub (if (keymap-node? existing) (cdr existing) null))
+           (updated (keymap-set sub (cdr keys) target)))
+      (alist-set km k (cons 'keymap updated))))))
+
+(define (keymap-lookup km keys)
+  (cond
+   ((null? keys) (cons 'keymap km))
+   ((not (pair? km)) #f)
+   (else
+    (let ((val (alist-get km (car keys))))
+      (cond
+       ((not val) #f)
+       ((null? (cdr keys)) val)
+       ((keymap-node? val) (keymap-lookup (cdr val) (cdr keys)))
+       (else #f))))))
+
+(define (keymap-flatten-raw km prefix acc)
+  (let loop ((rest km) (out acc))
+    (if (null? rest)
+        out
+        (let* ((entry (car rest))
+               (k (car entry))
+               (v (cdr entry))
+               (full (if (string=? prefix "") k (string-append prefix " " k))))
+          (if (keymap-node? v)
+              (loop (cdr rest) (keymap-flatten-raw (cdr v) full out))
+              (loop (cdr rest) (cons (cons full (editor->string v)) out)))))))
+
+(define (keymap-flatten km prefix)
+  (sort-list (keymap-flatten-raw km prefix null)
+             (lambda (a b) (string<? (car a) (car b)))))
+
 ;; ---------------------------------------------------------------------------
 ;; Command registry & fuzzy scoring
 ;; ---------------------------------------------------------------------------
 
 (define editor-commands null)
+(define editor-commands-sorted-cache #f)
 
 ;; (define-command name proc) or (define-command name doc proc)
 (define (define-command name . rest)
@@ -163,6 +258,7 @@
          (doc (if (= (length rest) 2) (car rest) ""))
          (proc (if (= (length rest) 2) (cadr rest) (car rest))))
     (set! editor-commands (alist-set editor-commands cmd-name (cons doc proc)))
+    (set! editor-commands-sorted-cache #f)
     cmd-name))
 
 (define (command-doc name)
@@ -174,7 +270,11 @@
     (if entry (cdr entry) #f)))
 
 (define (list-commands)
-  (sort-list (map car editor-commands) string<?))
+  (if editor-commands-sorted-cache
+      editor-commands-sorted-cache
+      (let ((sorted (sort-list (map car editor-commands) string<?)))
+        (set! editor-commands-sorted-cache sorted)
+        sorted)))
 
 ;; Rank candidates by (tier, mru-rank, span, name):
 ;;   0 = exact match
@@ -209,17 +309,7 @@
           (else (string<? na nb)))))
 
 (define (fuzzy-match-list-mru items query mru-list)
-  (if (= (string-length query) 0)
-      (if (null? mru-list)
-          items
-          (let* ((mru-present (ed-filter (lambda (x) (member x items)) mru-list))
-                 (rest (ed-filter (lambda (x) (not (member x mru-present))) items)))
-            (append mru-present rest)))
-      (let loop ((rest items) (scored null))
-        (if (null? rest)
-            (map cadddr (sort-list scored fuzzy-mru-entry<?))
-            (let ((s (fuzzy-score-mru (car rest) query mru-list)))
-              (loop (cdr rest) (if s (cons s scored) scored)))))))
+  (editor-fuzzy-match-mru items query mru-list))
 
 (define (fuzzy-match-list items query)
   (fuzzy-match-list-mru items query null))
@@ -228,24 +318,94 @@
   (fuzzy-match-list (list-commands) query))
 
 ;; ---------------------------------------------------------------------------
-;; Keymaps & Editor State
+;; Keymaps, Hooks & Editor State
 ;; ---------------------------------------------------------------------------
 
 (define editor-global-keymap null)
-(define editor-cx-keymap null)
-(define editor-cc-keymap null)
-(define editor-ch-keymap null)
-(define editor-mg-keymap null)
 (define editor-mode-keymaps null)
-(define editor-mode-cx-keymaps null)
-(define editor-mode-cc-keymaps null)
+
+;; Hooks: 'before-save, 'after-save, 'after-mode-change, 'after-load-file
+(define editor-hooks null)
+
+(define (add-hook! hook-name proc)
+  (let* ((cur (or (alist-get editor-hooks hook-name) null))
+         (next (if (ed-memq proc cur) cur (append cur (list proc)))))
+    (set! editor-hooks (alist-set editor-hooks hook-name next))
+    hook-name))
+
+(define (remove-hook! hook-name proc)
+  (let* ((cur (or (alist-get editor-hooks hook-name) null))
+         (next (ed-remq proc cur)))
+    (set! editor-hooks (alist-set editor-hooks hook-name next))
+    hook-name))
+
+(define (run-hooks! hook-name)
+  (let loop ((fns (or (alist-get editor-hooks hook-name) null)))
+    (if (null? fns)
+        #t
+        (begin
+          ((car fns))
+          (loop (cdr fns))))))
+
+(define (when-mode mode-name proc)
+  (let ((target (editor->string mode-name)))
+    (add-hook! 'after-mode-change
+               (lambda ()
+                 (if (string=? (editor->string editor-current-mode) target)
+                     (proc)
+                     #f)))
+    (if (string=? (editor->string editor-current-mode) target)
+        (proc)
+        #f)))
+
+;; Higher-order buffer / excursion helpers (pure surface Scheme — no macros!)
+(define (save-excursion thunk)
+  (let ((saved-buf (editor-buffer-name))
+        (saved-pt (editor-point)))
+    (let ((res (thunk)))
+      (if (and (string? saved-buf) (> (string-length saved-buf) 0))
+          (if (member saved-buf (editor-list-buffers))
+              (begin
+                (if (not (string=? (editor-buffer-name) saved-buf))
+                    (editor-switch-buffer! saved-buf)
+                    #f)
+                (editor-set-point! saved-pt))
+              #f)
+          #f)
+      res)))
+
+(define (with-current-buffer name thunk)
+  (let ((saved-buf (editor-buffer-name))
+        (target (editor->string name)))
+    (if (and (member target (editor-list-buffers))
+             (not (string=? saved-buf target)))
+        (begin
+          (editor-switch-buffer! target)
+          (let ((res (thunk)))
+            (if (member saved-buf (editor-list-buffers))
+                (editor-switch-buffer! saved-buf)
+                #f)
+            res))
+        (thunk))))
 
 (define editor-current-mode 'text-mode)
-(define editor-pending-prefix #f)
+(define editor-pending-keys null)
 (define editor-last-command #f)
 (define editor-this-command #f)
 (define editor-last-repeatable-cmd #f)
 (define editor-last-repeatable-arg #f)
+
+;; Auto-pair & auto-indent toggles (default ON for code modes)
+(define editor-auto-pair-enabled #t)
+(define editor-auto-indent-enabled #t)
+
+(define (code-mode? mode)
+  (let ((m (editor->string mode)))
+    (if (member m (list "scheme-mode" "go-mode" "c-mode" "cpp-mode"
+                        "python-mode" "rust-mode" "js-mode" "ts-mode"
+                        "sh-mode" "json-mode"))
+        #t
+        #f)))
 
 ;; Universal argument state
 (define editor-arg-reading #f)
@@ -271,8 +431,9 @@
 (define editor-recenter-state 'center)
 (define editor-buffer-mru null)
 (define editor-buffer-list-map null)
+(define bufed-prev-buffer #f)
 
-;; Extension hooks populated by search.scm, ido.scm, scheme.scm
+;; Extension hooks populated by search.scm, ido.scm, compile.scm, eshell.scm, dired.scm, org.scm, scheme.scm
 (define editor-special-handlers null)
 (define editor-buffer-ret-handlers null)
 (define editor-on-save-hook #f)
@@ -313,36 +474,38 @@
   (set! editor-buffer-ret-handlers
         (alist-set editor-buffer-ret-handlers buf-name proc)))
 
-;; Keymap setters
-(define (global-set-key! key target)
-  (set! editor-global-keymap (alist-set editor-global-keymap key target)))
+;; Arbitrary-depth keymap setters + backwards-compatible prefix wrappers
+(define (global-set-key! key-seq target)
+  (let ((keys (split-key-sequence key-seq)))
+    (if (pair? keys)
+        (set! editor-global-keymap (keymap-set editor-global-keymap keys target))
+        #f)))
+
+(define (mode-set-key! mode key-seq target)
+  (let ((keys (split-key-sequence key-seq)))
+    (if (pair? keys)
+        (let* ((km (or (alist-get editor-mode-keymaps mode) null))
+               (km2 (keymap-set km keys target)))
+          (set! editor-mode-keymaps (alist-set editor-mode-keymaps mode km2)))
+        #f)))
 
 (define (cx-set-key! key target)
-  (set! editor-cx-keymap (alist-set editor-cx-keymap key target)))
+  (global-set-key! (string-append "C-x " key) target))
 
 (define (cc-set-key! key target)
-  (set! editor-cc-keymap (alist-set editor-cc-keymap key target)))
+  (global-set-key! (string-append "C-c " key) target))
 
 (define (ch-set-key! key target)
-  (set! editor-ch-keymap (alist-set editor-ch-keymap key target)))
+  (global-set-key! (string-append "C-h " key) target))
 
 (define (mg-set-key! key target)
-  (set! editor-mg-keymap (alist-set editor-mg-keymap key target)))
-
-(define (mode-set-key! mode key target)
-  (let* ((km (or (alist-get editor-mode-keymaps mode) null))
-         (km2 (alist-set km key target)))
-    (set! editor-mode-keymaps (alist-set editor-mode-keymaps mode km2))))
+  (global-set-key! (string-append "M-g " key) target))
 
 (define (mode-cx-set-key! mode key target)
-  (let* ((km (or (alist-get editor-mode-cx-keymaps mode) null))
-         (km2 (alist-set km key target)))
-    (set! editor-mode-cx-keymaps (alist-set editor-mode-cx-keymaps mode km2))))
+  (mode-set-key! mode (string-append "C-x " key) target))
 
 (define (mode-cc-set-key! mode key target)
-  (let* ((km (or (alist-get editor-mode-cc-keymaps mode) null))
-         (km2 (alist-set km key target)))
-    (set! editor-mode-cc-keymaps (alist-set editor-mode-cc-keymaps mode km2))))
+  (mode-set-key! mode (string-append "C-c " key) target))
 
 ;; Buffer MRU tracking
 (define (record-buffer-mru! name)
@@ -618,23 +781,81 @@
     (editor-mark-word!)
     (editor-message! "Mark set")))
 
-(define-command 'newline "Insert newline(s)."
+(define-command 'newline "Insert newline(s) with auto-indent in code modes."
   (lambda ()
     (if (editor-read-only?)
         (editor-message! "Buffer is read-only")
-        (repeat-n (current-prefix-arg) (lambda () (editor-insert! "\n"))))))
+        (let ((n (current-prefix-arg)))
+          (repeat-n n (lambda () (editor-insert! "\n")))
+          (if (and editor-auto-indent-enabled
+                   (= n 1)
+                   (code-mode? editor-current-mode))
+              (editor-indent-line! (editor->string editor-current-mode))
+              #f)))))
 
-(define-command 'indent-tab "Insert indentation spaces."
+(define-command 'indent-tab "Indent current line in code modes, or insert indentation spaces."
   (lambda ()
     (if (editor-read-only?)
         (editor-message! "Buffer is read-only")
-        (repeat-n (current-prefix-arg) (lambda () (editor-insert! "  "))))))
+        (if (and editor-auto-indent-enabled
+                 (code-mode? editor-current-mode)
+                 (= (current-prefix-arg) 1))
+            (let* ((line-no (car (editor-point-line-col)))
+                   (before (editor-buffer-line line-no)))
+              (editor-indent-line! (editor->string editor-current-mode))
+              (let ((after (editor-buffer-line line-no)))
+                (if (and (string=? before "") (string=? after ""))
+                    (editor-insert! "  ")
+                    #f)))
+            (repeat-n (current-prefix-arg) (lambda () (editor-insert! "  ")))))))
 
-(define-command 'delete-backward-char "Delete N characters before point."
+(define-command 'indent-region "Indent all lines in active region (or current line) according to major mode (C-c i)."
   (lambda ()
     (if (editor-read-only?)
         (editor-message! "Buffer is read-only")
-        (repeat-n (current-prefix-arg) editor-delete-backward!))))
+        (let ((mode-str (editor->string editor-current-mode))
+              (bounds (editor-region-bounds)))
+          (if bounds
+              (let ((n (editor-indent-region! mode-str (car bounds) (cdr bounds))))
+                (editor-clear-mark!)
+                (editor-message! (string-append "Indented " (number->string n) " lines")))
+              (begin
+                (editor-indent-line! mode-str)
+                (editor-message! "Indented line")))))))
+
+(define-command 'auto-pair-mode "Toggle electric auto-pair insertion and backspace for code modes."
+  (lambda ()
+    (set! editor-auto-pair-enabled (not editor-auto-pair-enabled))
+    (editor-message! (if editor-auto-pair-enabled "Auto-pair mode enabled" "Auto-pair mode disabled"))))
+
+(define-command 'auto-indent-mode "Toggle automatic indentation on RET and TAB in code modes."
+  (lambda ()
+    (set! editor-auto-indent-enabled (not editor-auto-indent-enabled))
+    (editor-message! (if editor-auto-indent-enabled "Auto-indent mode enabled" "Auto-indent mode disabled"))))
+
+(define-command 'duplicate-line "Duplicate the current line directly below (C-.)."
+  (lambda ()
+    (if (editor-read-only?)
+        (editor-message! "Buffer is read-only")
+        (let* ((lc (editor-point-line-col))
+               (line-no (car lc))
+               (col (cadr lc))
+               (text (editor-buffer-line line-no)))
+          (editor-line-end!)
+          (editor-insert! (string-append "\n" text))
+          (editor-set-point! (editor-line-col->offset (+ line-no 1) col))))))
+
+(define-command 'delete-backward-char "Delete N characters before point (auto-pair aware)."
+  (lambda ()
+    (if (editor-read-only?)
+        (editor-message! "Buffer is read-only")
+        (let ((n (current-prefix-arg)))
+          (if (and editor-auto-pair-enabled
+                   (= n 1)
+                   (code-mode? editor-current-mode)
+                   (editor-auto-pair-backspace!))
+              #t
+              (repeat-n n editor-delete-backward!))))))
 
 (define-command 'delete-forward-char "Delete N characters after point."
   (lambda ()
@@ -848,7 +1069,7 @@
 
 (define-command 'keyboard-quit "Abort current prefix, minibuffer, macro, or active region."
   (lambda ()
-    (set! editor-pending-prefix #f)
+    (set! editor-pending-keys null)
     (clear-prefix-arg!)
     (set! editor-simple-mb-active #f)
     (set! editor-shift-selecting #f)
@@ -963,6 +1184,65 @@
         (editor-init-mode!)
         (editor-message! "Only one window"))))
 
+(define-command 'enlarge-window "Enlarge the active split window (C-x ^)."
+  (lambda ()
+    (if (editor-enlarge-window! (current-prefix-arg))
+        (editor-message! "Enlarged window")
+        (editor-message! "Only one window"))))
+
+(define-command 'shrink-window "Shrink the active split window."
+  (lambda ()
+    (if (editor-shrink-window! (current-prefix-arg))
+        (editor-message! "Shrunk window")
+        (editor-message! "Only one window"))))
+
+(define-command 'kill-buffer-and-window "Kill the current buffer and delete its window (C-x 4 0)."
+  (lambda ()
+    (let ((name (editor-buffer-name)))
+      (editor-kill-buffer! name)
+      (editor-delete-window!)
+      (editor-init-mode!)
+      (editor-message! (string-append "Killed buffer " name " and window")))))
+
+(define (set-style! role hex)
+  (let ((res (editor-set-style! (editor->string role) hex)))
+    (if (eq? (car res) 'ok)
+        (begin
+          (editor-message! (string-append "Style " (cadr res) " -> " (caddr res)))
+          #t)
+        (begin
+          (editor-message! (string-append "Style error: " (cadr res)))
+          #f))))
+
+(define-command 'set-style "Set a syntax highlight role color (e.g. keyword -> #ff79c6)."
+  (lambda ()
+    (simple-minibuffer-start!
+     "Style role: " "" 'style-role
+     (lambda (role)
+       (if (> (string-length role) 0)
+           (simple-minibuffer-start!
+            (string-append "Hex color for " role " (#rrggbb): ") "#" 'style-color
+            (lambda (hex)
+              (if (> (string-length hex) 0)
+                  (set-style! role hex)
+                  #f)))
+           #f)))))
+
+(define-command 'revert-buffer "Reload the active buffer from disk, checking external modifications."
+  (lambda ()
+    (let ((path (editor-buffer-path)))
+      (if (string=? path "")
+          (editor-message! "Buffer is not visiting a file")
+          (let* ((changed? (editor-file-changed-on-disk?))
+                 (res (editor-revert-buffer!)))
+            (if (eq? res 'ok)
+                (begin
+                  (editor-init-mode!)
+                  (editor-message!
+                   (string-append "Reverted " path
+                                  (if changed? " (changed on disk)" ""))))
+                (editor-message! (string-append "Revert failed: " (cadr res)))))))))
+
 (define-command 'next-buffer "Switch to the next buffer in buffer list."
   (lambda ()
     (let ((name (editor-next-buffer!)))
@@ -975,45 +1255,136 @@
       (editor-init-mode!)
       (editor-message! (string-append "Switched to " name)))))
 
-(define-command 'list-buffers "Display open buffers in *Buffer List* (C-x C-b)."
-  (lambda ()
-    (let ((infos (editor-buffer-info)))
-      (set! editor-buffer-list-map null)
-      (let* ((header " MR  Buffer                    Size  Path\n --  ------                    ----  ----\n")
-             (body
-              (let loop ((rest infos) (line-no 2) (acc header))
-                (if (null? rest)
-                    acc
-                    (let* ((info (car rest))
-                           (bname (car info))
-                           (dirty? (cadr info))
-                           (ro? (caddr info))
-                           (blen (cadddr info))
-                           (bpath (car (cddddr info)))
-                           (flags (string-append (if dirty? "*" " ") (if ro? "%" " ")))
-                           (row (string-append " " flags "  " bname "  (" (number->string blen) "B)  " bpath "\n")))
-                      (set! editor-buffer-list-map
-                            (alist-set editor-buffer-list-map line-no bname))
-                      (loop (cdr rest) (+ line-no 1) (string-append acc row)))))))
-        (if (member "*Buffer List*" (editor-list-buffers))
-            (editor-kill-buffer! "*Buffer List*")
-            #f)
-        (editor-new-buffer! "*Buffer List*" body)
-        (editor-set-read-only! #t)
-        (editor-set-point! (editor-line-col->offset 2 0))
-        (editor-init-mode!)
-        (editor-message! "Press RET on a buffer line to switch")))))
+;; ---------------------------------------------------------------------------
+;; Interactive bufed-mode (*Buffer List* on C-x C-b)
+;; ---------------------------------------------------------------------------
 
-(register-buffer-ret-handler!
- "*Buffer List*"
- (lambda ()
-   (let* ((line (car (editor-point-line-col)))
-          (target (alist-get editor-buffer-list-map line)))
-     (if (and target (editor-switch-buffer! target))
-         (begin
-           (editor-init-mode!)
-           (editor-message! (string-append "Switched to " target)))
-         (editor-message! "No buffer on this line")))))
+(define (bufed-target-name)
+  (let ((line (car (editor-point-line-col))))
+    (alist-get editor-buffer-list-map line)))
+
+(define (bufed-render! keep-line)
+  (let ((infos (editor-buffer-info)))
+    (set! editor-buffer-list-map null)
+    (let* ((header " MR  Buffer                    Size  Path  [RET/SPC:open k/d:kill s:save %:ro g:refresh q:quit]\n --  ------                    ----  ----\n")
+           (body
+            (let loop ((rest infos) (line-no 2) (acc header))
+              (if (null? rest)
+                  acc
+                  (let* ((info (car rest))
+                         (bname (car info))
+                         (dirty? (cadr info))
+                         (ro? (caddr info))
+                         (blen (cadddr info))
+                         (bpath (car (cddddr info)))
+                         (flags (string-append (if dirty? "*" " ") (if ro? "%" " ")))
+                         (row (string-append " " flags "  " bname "  (" (number->string blen) "B)  " bpath "\n")))
+                    (set! editor-buffer-list-map
+                          (alist-set editor-buffer-list-map line-no bname))
+                    (loop (cdr rest) (+ line-no 1) (string-append acc row)))))))
+      (if (member "*Buffer List*" (editor-list-buffers))
+          (editor-kill-buffer! "*Buffer List*")
+          #f)
+      (editor-new-buffer! "*Buffer List*" body)
+      (editor-set-read-only! #t)
+      (let* ((max-line (max 2 (- (editor-buffer-line-count) 2)))
+             (target-line (if keep-line (min max-line (max 2 keep-line)) 2)))
+        (editor-set-point! (editor-line-col->offset target-line 0)))
+      (editor-init-mode!))))
+
+(define-command 'list-buffers "Display interactive *Buffer List* in bufed-mode (C-x C-b)."
+  (lambda ()
+    (let ((cur (editor-buffer-name)))
+      (if (not (string=? cur "*Buffer List*"))
+          (set! bufed-prev-buffer cur)
+          #f))
+    (bufed-render! 2)
+    (editor-message! "Buffer List: RET/SPC switch, k/d kill, s save, % read-only, g refresh, q quit")))
+
+(define-command 'bufed-select "Switch to buffer on current line in *Buffer List*."
+  (lambda ()
+    (let ((target (bufed-target-name)))
+      (if (and target (editor-switch-buffer! target))
+          (begin
+            (editor-init-mode!)
+            (editor-message! (string-append "Switched to " target)))
+          (editor-message! "No buffer on this line")))))
+
+(define-command 'bufed-kill "Kill buffer on current line and refresh *Buffer List*."
+  (lambda ()
+    (let ((target (bufed-target-name))
+          (line (car (editor-point-line-col))))
+      (cond
+       ((not target) (editor-message! "No buffer on this line"))
+       ((string=? target "*Buffer List*") (editor-message! "Use q to close *Buffer List*"))
+       (else
+        (editor-kill-buffer! target)
+        (bufed-render! line)
+        (editor-message! (string-append "Killed buffer " target)))))))
+
+(define-command 'bufed-save "Save buffer on current line and refresh *Buffer List*."
+  (lambda ()
+    (let ((target (bufed-target-name))
+          (line (car (editor-point-line-col))))
+      (if (not target)
+          (editor-message! "No buffer on this line")
+          (let ((saved?
+                 (with-current-buffer target
+                   (lambda ()
+                     (if (string=? (editor-buffer-path) "")
+                         #f
+                         (begin
+                           (run-hooks! 'before-save)
+                           (editor-save-buffer!)
+                           (run-hooks! 'after-save)
+                           #t))))))
+            (bufed-render! line)
+            (if saved?
+                (editor-message! (string-append "Saved " target))
+                (editor-message! (string-append "Buffer " target " has no file path"))))))))
+
+(define-command 'bufed-toggle-read-only "Toggle read-only flag on buffer at current line."
+  (lambda ()
+    (let ((target (bufed-target-name))
+          (line (car (editor-point-line-col))))
+      (if (not target)
+          (editor-message! "No buffer on this line")
+          (let ((next-ro
+                 (with-current-buffer target
+                   (lambda ()
+                     (let ((nxt (not (editor-read-only?))))
+                       (editor-set-read-only! nxt)
+                       nxt)))))
+            (bufed-render! line)
+            (editor-message! (string-append target (if next-ro " read-only" " writable"))))))))
+
+(define-command 'bufed-refresh "Refresh *Buffer List*."
+  (lambda ()
+    (bufed-render! (car (editor-point-line-col)))
+    (editor-message! "Refreshed *Buffer List*")))
+
+(define-command 'bufed-quit "Quit *Buffer List* and return to previous buffer."
+  (lambda ()
+    (let ((prev bufed-prev-buffer))
+      (if (and prev (not (string=? prev "*Buffer List*")) (member prev (editor-list-buffers)))
+          (begin
+            (editor-switch-buffer! prev)
+            (editor-init-mode!))
+          (begin
+            (editor-kill-buffer! "*Buffer List*")
+            (editor-init-mode!)))
+      (editor-message! ""))))
+
+(mode-set-key! 'bufed-mode "RET" 'bufed-select)
+(mode-set-key! 'bufed-mode " " 'bufed-select)
+(mode-set-key! 'bufed-mode "k" 'bufed-kill)
+(mode-set-key! 'bufed-mode "d" 'bufed-kill)
+(mode-set-key! 'bufed-mode "s" 'bufed-save)
+(mode-set-key! 'bufed-mode "%" 'bufed-toggle-read-only)
+(mode-set-key! 'bufed-mode "g" 'bufed-refresh)
+(mode-set-key! 'bufed-mode "q" 'bufed-quit)
+(mode-set-key! 'bufed-mode "n" 'next-line)
+(mode-set-key! 'bufed-mode "p" 'previous-line)
 
 (define-command 'save-buffer "Save the current buffer to disk (C-x C-s)."
   (lambda ()
@@ -1025,13 +1396,17 @@
              (if (string=? input "")
                  (editor-message! "Cancelled")
                  (begin
+                   (run-hooks! 'before-save)
                    (editor-save-buffer! input)
                    (editor-init-mode!)
+                   (run-hooks! 'after-save)
                    (if editor-on-save-hook
                        (editor-on-save-hook input)
                        (editor-message! (string-append "Saved " input)))))))
           (begin
+            (run-hooks! 'before-save)
             (editor-save-buffer!)
+            (run-hooks! 'after-save)
             (if editor-on-save-hook
                 (editor-on-save-hook path)
                 (editor-message! (string-append "Saved " path))))))))
@@ -1139,14 +1514,9 @@
 (global-set-key! "INSERT" 'overwrite-mode)
 (global-set-key! "C-/" 'undo)
 (global-set-key! "C-_" 'undo)
+(global-set-key! "C-." 'duplicate-line)
 (global-set-key! "C-g" 'keyboard-quit)
 (global-set-key! "C-u" 'universal-argument)
-
-;; Prefix maps
-(global-set-key! "C-x" 'prefix-cx)
-(global-set-key! "C-c" 'prefix-cc)
-(global-set-key! "C-h" 'prefix-ch)
-(global-set-key! "M-g" 'prefix-mg)
 
 ;; C-x bindings
 (cx-set-key! "C-s" 'save-buffer)
@@ -1171,6 +1541,8 @@
 (cx-set-key! "0" 'delete-window)
 (cx-set-key! "1" 'delete-other-windows)
 (cx-set-key! "/" 'window-swap-states)
+(cx-set-key! "^" 'enlarge-window)
+(global-set-key! "C-x 4 0" 'kill-buffer-and-window)
 (cx-set-key! "C-RIGHT" 'next-buffer)
 (cx-set-key! "C-right" 'next-buffer)
 (cx-set-key! "C-LEFT" 'previous-buffer)
@@ -1183,6 +1555,7 @@
 (cc-set-key! "t" 'toggle-truncate-lines)
 (cc-set-key! "w" 'word-wrap)
 (cc-set-key! "o" 'overwrite-mode)
+(cc-set-key! "i" 'indent-region)
 
 ;; M-g bindings
 (mg-set-key! "g" 'goto-line)
@@ -1190,7 +1563,7 @@
 (mg-set-key! "c" 'goto-char)
 
 ;; ---------------------------------------------------------------------------
-;; Key lookup & Dispatch Loop
+;; Key lookup & Dispatch Loop (arbitrary-depth prefix keymap tree)
 ;; ---------------------------------------------------------------------------
 
 (define (printable-key? key)
@@ -1217,33 +1590,14 @@
        (let ((cp (char->integer (string-ref key 2))))
          (and (>= cp 48) (<= cp 57)))))
 
-(define (lookup-prefixed-binding prefix key)
-  (cond
-   ((eq? prefix 'prefix-cx)
-    (or (let ((mkm (alist-get editor-mode-cx-keymaps editor-current-mode)))
-          (and mkm (alist-get mkm key)))
-        (alist-get editor-cx-keymap key)))
-   ((eq? prefix 'prefix-cc)
-    (or (let ((mkm (alist-get editor-mode-cc-keymaps editor-current-mode)))
-          (and mkm (alist-get mkm key)))
-        (alist-get editor-cc-keymap key)))
-   ((eq? prefix 'prefix-ch)
-    (alist-get editor-ch-keymap key))
-   ((eq? prefix 'prefix-mg)
-    (alist-get editor-mg-keymap key))
-   (else #f)))
-
-(define (prefix-display-name prefix)
-  (cond ((eq? prefix 'prefix-cx) "C-x ")
-        ((eq? prefix 'prefix-cc) "C-c ")
-        ((eq? prefix 'prefix-ch) "C-h ")
-        ((eq? prefix 'prefix-mg) "M-g ")
-        (else "")))
-
-(define (lookup-top-binding key)
-  (or (let ((mkm (alist-get editor-mode-keymaps editor-current-mode)))
-        (and mkm (alist-get mkm key)))
-      (alist-get editor-global-keymap key)))
+(define (lookup-key-sequence keys)
+  (let* ((mkm (alist-get editor-mode-keymaps editor-current-mode))
+         (mval (if mkm (keymap-lookup mkm keys) #f))
+         (gval (keymap-lookup editor-global-keymap keys)))
+    (cond
+     ((and mval (not (keymap-node? mval))) mval)
+     ((keymap-node? mval) mval)
+     (else gval))))
 
 (define (dispatch-simple-minibuffer-key key)
   (cond
@@ -1314,25 +1668,31 @@
 
 (define (dispatch-normal-key key)
   (cond
-   ;; Pending prefix key (C-x / C-c / C-h / M-g)
-   (editor-pending-prefix
-    (let ((prefix editor-pending-prefix))
-      (set! editor-pending-prefix #f)
-      (if (string=? key "C-g")
-          (begin
-            (clear-prefix-arg!)
-            (editor-message! "Quit")
+   ;; Pending arbitrary-depth prefix key sequence
+   ((pair? editor-pending-keys)
+    (if (string=? key "C-g")
+        (begin
+          (set! editor-pending-keys null)
+          (clear-prefix-arg!)
+          (editor-message! "Quit")
+          #t)
+        (let* ((seq (append editor-pending-keys (list key)))
+               (target (lookup-key-sequence seq)))
+          (cond
+           ((keymap-node? target)
+            (set! editor-pending-keys seq)
+            (editor-message! (string-append (join-key-sequence seq) "-"))
             #t)
-          (let ((target (lookup-prefixed-binding prefix key)))
-            (if target
-                (begin
-                  (editor-message! "")
-                  (call-command target)
-                  #t)
-                (begin
-                  (clear-prefix-arg!)
-                  (editor-message! (string-append (prefix-display-name prefix) key " is undefined"))
-                  #t))))))
+           (target
+            (set! editor-pending-keys null)
+            (editor-message! "")
+            (call-command target)
+            #t)
+           (else
+            (set! editor-pending-keys null)
+            (clear-prefix-arg!)
+            (editor-message! (string-append (join-key-sequence seq) " is undefined"))
+            #t)))))
    ;; Meta digit / M-- starts numeric prefix arg directly
    ((meta-digit-key? key)
     (let ((d (digit-key-value key)))
@@ -1351,7 +1711,7 @@
     (set! editor-arg-value -1)
     (editor-message! "C-u -")
     #t)
-   ;; Special read-only buffer RET handlers (*Occur*, *Buffer List*)
+   ;; Special read-only buffer RET handlers (*Occur*)
    ((and (string=? key "RET")
          (alist-get editor-buffer-ret-handlers (editor-buffer-name)))
     (let ((fn (alist-get editor-buffer-ret-handlers (editor-buffer-name))))
@@ -1366,14 +1726,11 @@
     #t)
    ;; Normal top-level key lookup
    (else
-    (let ((target (lookup-top-binding key)))
+    (let ((target (lookup-key-sequence (list key))))
       (cond
-       ((or (eq? target 'prefix-cx)
-            (eq? target 'prefix-cc)
-            (eq? target 'prefix-ch)
-            (eq? target 'prefix-mg))
-        (set! editor-pending-prefix target)
-        (editor-message! (string-append (string-trim (prefix-display-name target)) "-"))
+       ((keymap-node? target)
+        (set! editor-pending-keys (list key))
+        (editor-message! (string-append key "-"))
         #t)
        (target
         (editor-message! "")
@@ -1388,7 +1745,12 @@
             (let ((n (max 1 (current-prefix-arg))))
               (set! editor-last-was-yank #f)
               (set! editor-shift-selecting #f)
-              (repeat-n n (lambda () (editor-insert-char! key)))
+              (if (and editor-auto-pair-enabled
+                       (= n 1)
+                       (code-mode? editor-current-mode)
+                       (editor-auto-pair-insert! key))
+                  #t
+                  (repeat-n n (lambda () (editor-insert-char! key))))
               (clear-prefix-arg!)))
         #t)
        (else

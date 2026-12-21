@@ -340,6 +340,15 @@ func (b *Buffer) SetPath(path string) { b.path = path }
 // Dirty reports whether the buffer has unsaved edits.
 func (b *Buffer) Dirty() bool { return b.revision != b.savedRevision }
 
+// Revision returns the monotonic edit revision counter for cache invalidation.
+func (b *Buffer) Revision() uint64 { return b.revision }
+
+// MarkSaved marks the current buffer revision as clean (saved/reverted).
+func (b *Buffer) MarkSaved() {
+	b.savedRevision = b.revision
+	b.coalesceBreak = true
+}
+
 // ReadOnly reports whether the buffer rejects mutating edits.
 func (b *Buffer) ReadOnly() bool { return b.readOnly }
 

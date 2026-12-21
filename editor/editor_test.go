@@ -154,3 +154,86 @@ func TestTTYNonTerminalSafety(t *testing.T) {
 	for range ch {
 	}
 }
+
+func TestSessionEnlargeShrinkParenSpansEventsAndPopup(t *testing.T) {
+	sess := NewSession(80, 24, NewBuffer("demo.scm", "(+ 1 2)\n"))
+
+	// 1. Enlarge/Shrink window on single window returns false; on split adjusts layout.
+	if sess.EnlargeWindow(1) || sess.ShrinkWindow(1) {
+		t.Fatal("expected EnlargeWindow/ShrinkWindow false on sole window")
+	}
+	sess.SplitWindowRight()
+	sess.Render()
+	w0Before := sess.ActiveWindow().Width
+	if !sess.EnlargeWindow(2) {
+		t.Fatal("expected EnlargeWindow true on split window")
+	}
+	if sess.ActiveWindow().Width <= w0Before {
+		t.Fatalf("expected active window width to grow: before=%d after=%d", w0Before, sess.ActiveWindow().Width)
+	}
+	w0Grown := sess.ActiveWindow().Width
+	if !sess.ShrinkWindow(4) {
+		t.Fatal("expected ShrinkWindow true on split window")
+	}
+	if sess.ActiveWindow().Width >= w0Grown {
+		t.Fatalf("expected active window width to shrink: grown=%d after=%d", w0Grown, sess.ActiveWindow().Width)
+	}
+	// Clamping test: excessive shrink/enlarge must stay bounded (width >= 1).
+	for i := 0; i < 30; i++ {
+		sess.ShrinkWindow(5)
+	}
+	if sess.ActiveWindow().Width < 5 {
+		t.Fatalf("expected ratio clamped >= 0.15, got width=%d", sess.ActiveWindow().Width)
+	}
+	sess.DeleteOtherWindows()
+
+	// 2. Thread-safe PostEvent / DrainEvents.
+	done := make(chan struct{})
+	count := 0
+	go func() {
+		for i := 0; i < 20; i++ {
+			sess.PostEvent(func() { count++ })
+		}
+		close(done)
+	}()
+	<-done
+	drained := sess.DrainEvents()
+	if drained != 20 || count != 20 {
+		t.Fatalf("drained=%d count=%d, want 20/20", drained, count)
+	}
+
+	// 3. ParenSpans render above syntax highlight.
+	sess.SetParenSpans(map[int][]Span{
+		0: {
+			{Start: 0, End: 1, FG: DraculaTheme.BG, BG: DraculaTheme.Cyan, Attr: AttrBold},
+			{Start: 6, End: 7, FG: DraculaTheme.BG, BG: DraculaTheme.Cyan, Attr: AttrBold},
+		},
+	})
+	sess.Render()
+	gw := sess.ActiveWindow().GutterWidth(false)
+	openCell := sess.Screen().CellAt(gw, 0)
+	if openCell.Rune != '(' || openCell.BG != DraculaTheme.Cyan || openCell.Attr != AttrBold {
+		t.Fatalf("expected paren highlight on '(', got %+v", openCell)
+	}
+
+	// 4. Minibuffer popup rendering above minibuffer row.
+	sess.StartMinibuffer("M-x ", "foo", nil, nil)
+	mb := sess.Minibuffer()
+	mb.PopupOpen = true
+	mb.PopupItems = []string{"foo-alpha", "foo-beta", "foo-gamma"}
+	mb.PopupIndex = 1
+	mb.PopupSearch = "foo"
+	sess.Render()
+
+	// Popup occupies rows above row 23: 1 header + 3 items -> rows 19..22, with selected item "foo-beta" on row 21.
+	var selRow strings.Builder
+	for x := 0; x < 80; x++ {
+		selRow.WriteRune(sess.Screen().CellAt(x, 21).Rune)
+	}
+	if !strings.Contains(selRow.String(), "> foo-beta") {
+		t.Fatalf("expected selected popup item '> foo-beta' on row 21, got %q", selRow.String())
+	}
+	if sess.Screen().CellAt(4, 21).BG != DraculaTheme.Selection {
+		t.Fatalf("expected Dracula Selection BG on selected popup row, got %+v", sess.Screen().CellAt(4, 21).BG)
+	}
+}

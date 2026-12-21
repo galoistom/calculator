@@ -8,8 +8,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"calculator/editor"
@@ -207,6 +210,11 @@ func NewPagerBuffer(raw []byte) *editor.Buffer {
 	return buf
 }
 
+type bufHighlighter struct {
+	hl  *editor.SyntaxHighlighter
+	rev uint64
+}
+
 // EditorApp connects the zero-CGO editor.Session TUI with a live Scheme environment
 // running stdlib/editor/*.scm on the Core bytecode VM.
 type EditorApp struct {
@@ -220,6 +228,22 @@ type EditorApp struct {
 	lastClipboard    string
 	lastClipboardSeq string
 	noInitFile       bool
+
+	styles       *editor.StyleTable
+	highlighters map[*editor.Buffer]*bufHighlighter
+	fileStamps   map[*editor.Buffer]editor.FileStamp
+
+	compileMu      sync.Mutex
+	compileProc    *editor.AsyncProcess
+	compileNextID  int
+	lastCompileCmd string
+	compileDir     string
+	compileBufName string
+	compileErrIdx  int
+
+	eshellMu       sync.Mutex
+	eshellSessions map[*editor.Buffer]*editor.EshellSession
+	eshellNextID   int
 }
 
 // NewEditorApp creates a headless or interactive EditorApp with default options and its
@@ -264,6 +288,11 @@ func newEditorApp(baseEnv *Environment, evalOut *bytes.Buffer, width, height int
 		clipboardMode:   opts.ClipboardMode,
 		clipboardWriter: opts.ClipboardWriter,
 		noInitFile:      opts.NoInitFile,
+		styles:          editor.DefaultStyleTable(),
+		highlighters:    make(map[*editor.Buffer]*bufHighlighter),
+		fileStamps:      make(map[*editor.Buffer]editor.FileStamp),
+		compileErrIdx:   -1,
+		eshellSessions:  make(map[*editor.Buffer]*editor.EshellSession),
 	}
 	app.session.SetMouseMode(opts.MouseMode)
 	if opts.PagerMode {
@@ -289,10 +318,16 @@ func newEditorApp(baseEnv *Environment, evalOut *bytes.Buffer, width, height int
 
 	app.session.OnKey = app.dispatchKey
 
+	// Record initial file stamp if initial buffer has a path.
+	if b := app.session.ActiveBuffer(); b != nil && b.Path() != "" {
+		app.fileStamps[b] = editor.StatFileStamp(b.Path())
+	}
+
 	// Initialize buffer mode & syntax highlighter from Scheme.
 	if _, err := app.callSchemeFunc("editor-init-mode!", nil, app.stepBudget); err != nil {
 		return nil, fmt.Errorf("editor-init-mode!: %w", err)
 	}
+	app.refreshParenHighlights()
 
 	// Auto-load ~/.calc-emacs.scm (or $XDG_CONFIG_HOME/calculator/init.scm) unless -q/--no-init-file.
 	if !opts.NoInitFile {
@@ -310,6 +345,262 @@ func (a *EditorApp) Session() *editor.Session { return a.session }
 
 // Env returns the live Scheme environment hosting stdlib/editor/*.scm and user evaluations.
 func (a *EditorApp) Env() *Environment { return a.env }
+
+// Styles returns the live Dracula/custom StyleTable shared across syntax highlighters.
+func (a *EditorApp) Styles() *editor.StyleTable { return a.styles }
+
+func (a *EditorApp) detectBufferMode(buf *editor.Buffer) string {
+	if buf == nil {
+		return "text-mode"
+	}
+	firstLine := ""
+	if buf.LineCount() > 0 {
+		firstLine = buf.Line(0)
+	}
+	return editor.DetectMode(buf.Name(), buf.Path(), firstLine)
+}
+
+func (a *EditorApp) getHighlighter(buf *editor.Buffer) *bufHighlighter {
+	if buf == nil {
+		return nil
+	}
+	if bh, ok := a.highlighters[buf]; ok {
+		return bh
+	}
+	mode := a.detectBufferMode(buf)
+	bh := &bufHighlighter{
+		hl:  editor.NewSyntaxHighlighter(mode, a.styles),
+		rev: buf.Revision(),
+	}
+	a.highlighters[buf] = bh
+	return bh
+}
+
+func (a *EditorApp) setBufferSyntaxMode(buf *editor.Buffer, mode string) {
+	if buf == nil {
+		return
+	}
+	if mode == "" {
+		mode = "text-mode"
+	}
+	bh := a.highlighters[buf]
+	if bh == nil {
+		bh = &bufHighlighter{
+			hl:  editor.NewSyntaxHighlighter(mode, a.styles),
+			rev: buf.Revision(),
+		}
+		a.highlighters[buf] = bh
+	} else {
+		bh.hl.SetMode(mode)
+		bh.hl.SetStyles(a.styles)
+		bh.rev = buf.Revision()
+	}
+	if buf == a.session.ActiveBuffer() {
+		if mode == "text-mode" {
+			a.session.HighlightLine = nil
+		} else {
+			a.session.HighlightLine = a.highlightActiveLine
+		}
+	}
+}
+
+func (a *EditorApp) highlightActiveLine(line int, text string) []editor.Span {
+	buf := a.session.ActiveBuffer()
+	if buf == nil {
+		return nil
+	}
+	bh := a.getHighlighter(buf)
+	if bh == nil || bh.hl.Mode() == "text-mode" {
+		return nil
+	}
+	if rev := buf.Revision(); rev != bh.rev {
+		bh.hl.InvalidateFrom(0)
+		bh.rev = rev
+	}
+	return bh.hl.HighlightLine(buf, line, text)
+}
+
+func (a *EditorApp) refreshParenHighlights() {
+	buf := a.session.ActiveBuffer()
+	if buf == nil {
+		a.session.SetParenSpans(nil)
+		return
+	}
+	openOff, closeOff, matched := editor.FindMatchingParen(buf, buf.Point(), 0)
+	if !matched {
+		a.session.SetParenSpans(nil)
+		return
+	}
+	openLine := buf.OffsetToLine(openOff)
+	openLS, _ := buf.LineBounds(openLine)
+	closeLine := buf.OffsetToLine(closeOff)
+	closeLS, _ := buf.LineBounds(closeLine)
+
+	fg := editor.DraculaTheme.BG
+	bg := a.styles.Color("paren-match")
+	spans := make(map[int][]editor.Span, 2)
+	openSpan := editor.Span{Start: openOff - openLS, End: openOff - openLS + 1, FG: fg, BG: bg, Attr: editor.AttrBold}
+	closeSpan := editor.Span{Start: closeOff - closeLS, End: closeOff - closeLS + 1, FG: fg, BG: bg, Attr: editor.AttrBold}
+	if openLine == closeLine {
+		if openSpan.Start <= closeSpan.Start {
+			spans[openLine] = []editor.Span{openSpan, closeSpan}
+		} else {
+			spans[openLine] = []editor.Span{closeSpan, openSpan}
+		}
+	} else {
+		spans[openLine] = []editor.Span{openSpan}
+		spans[closeLine] = []editor.Span{closeSpan}
+	}
+	a.session.SetParenSpans(spans)
+}
+
+func (a *EditorApp) resolveCommandDir(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		if b := a.session.ActiveBuffer(); b != nil && b.Path() != "" {
+			dir = filepath.Dir(b.Path())
+		}
+	}
+	if dir == "" {
+		if wd, err := os.Getwd(); err == nil {
+			dir = wd
+		} else {
+			dir = "."
+		}
+	}
+	return editor.ExpandUserPath(dir)
+}
+
+func (a *EditorApp) startCompileOrGrep(bufName, title, cmd, dir string) error {
+	dir = a.resolveCommandDir(dir)
+	a.compileMu.Lock()
+	if a.compileProc != nil {
+		a.compileProc.Kill()
+		a.compileProc = nil
+	}
+	a.compileNextID++
+	procID := a.compileNextID
+	if bufName == "*compilation*" {
+		a.lastCompileCmd = cmd
+	}
+	a.compileDir = dir
+	a.compileBufName = bufName
+	a.compileErrIdx = -1
+	a.compileMu.Unlock()
+
+	// Display output buffer in a split window (reuse existing split if already open).
+	cur := a.session.ActiveBuffer()
+	if cur == nil || cur.Name() != bufName {
+		if len(a.session.Windows()) == 1 {
+			a.session.SplitWindowBelow()
+			a.session.OtherWindow(1)
+		} else {
+			switched := false
+			for _, w := range a.session.Windows() {
+				if w.Buffer != nil && w.Buffer.Name() == bufName {
+					a.session.SetActiveWindow(w)
+					switched = true
+					break
+				}
+			}
+			if !switched {
+				a.session.OtherWindow(1)
+			}
+		}
+	}
+	if a.session.FindBuffer(bufName) != nil {
+		a.session.KillBuffer(bufName)
+	}
+	header := fmt.Sprintf("-*- mode: compilation; default-directory: %q -*-\n%s started: %s\n\n", dir, title, cmd)
+	compBuf := editor.NewBuffer(bufName, header)
+	compBuf.SetReadOnly(true)
+	a.session.AddBuffer(compBuf)
+	a.setBufferSyntaxMode(compBuf, "compilation-mode")
+
+	proc, err := editor.StartProcess(procID, dir, cmd, func(ev editor.ProcessEvent) {
+		a.session.PostEvent(func() {
+			a.compileMu.Lock()
+			currentID := a.compileNextID
+			a.compileMu.Unlock()
+			if procID != currentID {
+				return
+			}
+			if len(ev.Chunk) > 0 {
+				editor.AppendANSIOutput(compBuf, ev.Chunk)
+			}
+			if ev.Done {
+				status := "finished"
+				if ev.ExitCode != 0 || ev.Err != nil {
+					status = "exited abnormally"
+				}
+				footer := fmt.Sprintf("\n%s %s (exit %d, %s)\n", title, status, ev.ExitCode, ev.Duration.Round(time.Millisecond))
+				editor.AppendANSIOutput(compBuf, []byte(footer))
+				a.session.SetMessage(fmt.Sprintf("%s %s (exit %d)", title, status, ev.ExitCode))
+			}
+		})
+	})
+	if err != nil {
+		editor.AppendANSIOutput(compBuf, []byte("Failed to start command: "+err.Error()+"\n"))
+		return err
+	}
+	a.compileMu.Lock()
+	if a.compileNextID == procID {
+		a.compileProc = proc
+	} else {
+		proc.Kill()
+	}
+	a.compileMu.Unlock()
+	return nil
+}
+
+func (a *EditorApp) resolveErrorBuffer(bufName string) (*editor.Buffer, string) {
+	a.compileMu.Lock()
+	dir := a.compileDir
+	defaultName := a.compileBufName
+	a.compileMu.Unlock()
+
+	if bufName != "" {
+		return a.session.FindBuffer(bufName), dir
+	}
+	if active := a.session.ActiveBuffer(); active != nil {
+		if active.Name() == "*compilation*" || active.Name() == "*grep*" {
+			return active, dir
+		}
+	}
+	if defaultName != "" {
+		if b := a.session.FindBuffer(defaultName); b != nil {
+			return b, dir
+		}
+	}
+	if b := a.session.FindBuffer("*compilation*"); b != nil {
+		return b, dir
+	}
+	if b := a.session.FindBuffer("*grep*"); b != nil {
+		return b, dir
+	}
+	return a.session.ActiveBuffer(), dir
+}
+
+func (a *EditorApp) getOrCreateEshell(buf *editor.Buffer, dir string) *editor.EshellSession {
+	if buf == nil {
+		return nil
+	}
+	a.eshellMu.Lock()
+	defer a.eshellMu.Unlock()
+	if es, ok := a.eshellSessions[buf]; ok {
+		return es
+	}
+	if dir == "" {
+		if wd, err := os.Getwd(); err == nil {
+			dir = wd
+		} else {
+			dir = "."
+		}
+	}
+	es := editor.NewEshellSession(dir)
+	a.eshellSessions[buf] = es
+	return es
+}
 
 // SetClipboardWriter sets the io.Writer receiving OSC 52 clipboard escape sequences.
 func (a *EditorApp) SetClipboardWriter(w io.Writer) { a.clipboardWriter = w }
@@ -489,10 +780,14 @@ func (a *EditorApp) OpenInitialFile(path string) error {
 		}
 	}
 	a.session.AddBuffer(buf)
+	if buf.Path() != "" {
+		a.fileStamps[buf] = editor.StatFileStamp(buf.Path())
+	}
 	if a.session.FindBuffer("*scratch*") != nil && len(a.session.Buffers()) > 1 {
 		a.session.KillBuffer("*scratch*")
 	}
 	_, err = a.callSchemeFunc("editor-init-mode!", nil, a.stepBudget)
+	a.refreshParenHighlights()
 	return err
 }
 
@@ -500,8 +795,10 @@ func (a *EditorApp) dispatchKey(key string) bool {
 	res, err := a.callSchemeFunc("editor-dispatch-key", []Expr{newString(key)}, a.stepBudget)
 	if err != nil {
 		a.session.SetMessage("Error: " + err.Error())
+		a.refreshParenHighlights()
 		return true
 	}
+	a.refreshParenHighlights()
 	return isTrue(res)
 }
 
@@ -954,10 +1251,12 @@ func (a *EditorApp) registerPrimitives() {
 				buf = editor.NewBuffer(name, "")
 				buf.SetPath(path)
 				a.session.AddBuffer(buf)
+				a.fileStamps[buf] = editor.StatFileStamp(path)
 				return newString(buf.Name()), nil
 			}
 			return nil, err
 		}
+		a.fileStamps[buf] = editor.StatFileStamp(buf.Path())
 		return newString(buf.Name()), nil
 	})
 	varPrim("editor-save-buffer!", func(args []Expr) (Expr, error) {
@@ -970,6 +1269,7 @@ func (a *EditorApp) registerPrimitives() {
 			if err := a.session.SaveActiveBuffer(); err != nil {
 				return nil, err
 			}
+			a.fileStamps[b] = editor.StatFileStamp(b.Path())
 			return Boolean(true), nil
 		case 1:
 			path, err := expectString("editor-save-buffer!", args[0])
@@ -980,6 +1280,7 @@ func (a *EditorApp) registerPrimitives() {
 			if err := b.SaveFile(path); err != nil {
 				return nil, err
 			}
+			a.fileStamps[b] = editor.StatFileStamp(b.Path())
 			return Boolean(true), nil
 		default:
 			return nil, fmt.Errorf("editor-save-buffer! expects 0 or 1 arguments")
@@ -1965,11 +2266,15 @@ func (a *EditorApp) registerPrimitives() {
 			return nil, err
 		}
 		a.session.SetModeName(name)
-		lower := strings.ToLower(name)
-		if lower == "scheme" || lower == "scheme-mode" {
-			a.session.HighlightLine = editor.HighlightSchemeLine
-		} else {
-			a.session.HighlightLine = nil
+		if b := a.session.ActiveBuffer(); b != nil {
+			if _, ok := a.highlighters[b]; !ok {
+				lower := strings.ToLower(name)
+				if lower == "scheme" || lower == "scheme-mode" {
+					a.setBufferSyntaxMode(b, "scheme-mode")
+				} else if lower == "text" || lower == "text-mode" {
+					a.setBufferSyntaxMode(b, "text-mode")
+				}
+			}
 		}
 		return okSym, nil
 	})
@@ -2152,4 +2457,981 @@ func (a *EditorApp) registerPrimitives() {
 	primitive(env, "editor-type-check-buffer", 0, func(_ []Expr) (Expr, error) {
 		return a.typeCheckActiveBuffer(), nil
 	})
+
+	// --- Styling, Multi-Language Syntax Highlighting & Show-Paren ---
+	varPrim("editor-detect-mode", func(args []Expr) (Expr, error) {
+		switch len(args) {
+		case 0:
+			return newString(a.detectBufferMode(a.session.ActiveBuffer())), nil
+		case 3:
+			name, err := expectString("editor-detect-mode", args[0])
+			if err != nil {
+				return nil, err
+			}
+			path, err := expectString("editor-detect-mode", args[1])
+			if err != nil {
+				return nil, err
+			}
+			firstLine, err := expectString("editor-detect-mode", args[2])
+			if err != nil {
+				return nil, err
+			}
+			return newString(editor.DetectMode(name, path, firstLine)), nil
+		default:
+			return nil, fmt.Errorf("editor-detect-mode expects 0 or 3 arguments")
+		}
+	})
+	primitive(env, "editor-set-syntax-mode!", 1, func(args []Expr) (Expr, error) {
+		var mode string
+		switch v := args[0].(type) {
+		case *String:
+			mode = v.Print()
+		case Symbol:
+			mode = v.content
+		default:
+			return nil, fmt.Errorf("editor-set-syntax-mode! expects a string or symbol")
+		}
+		if b := a.session.ActiveBuffer(); b != nil {
+			a.setBufferSyntaxMode(b, mode)
+		}
+		a.refreshParenHighlights()
+		return okSym, nil
+	})
+	primitive(env, "editor-set-style!", 2, func(args []Expr) (Expr, error) {
+		var role string
+		switch v := args[0].(type) {
+		case *String:
+			role = v.Print()
+		case Symbol:
+			role = v.content
+		default:
+			return nil, fmt.Errorf("editor-set-style! expects a string or symbol role")
+		}
+		hex, err := expectString("editor-set-style!", args[1])
+		if err != nil {
+			return nil, err
+		}
+		if err := a.styles.SetColor(role, hex); err != nil {
+			return makeList(Symbol{content: "error"}, newString(err.Error())), nil
+		}
+		a.session.Screen().Invalidate()
+		a.refreshParenHighlights()
+		return makeList(okSym, newString(role), newString(hex)), nil
+	})
+	primitive(env, "editor-refresh-paren!", 0, func(_ []Expr) (Expr, error) {
+		a.refreshParenHighlights()
+		return okSym, nil
+	})
+	primitive(env, "editor-drain-events!", 0, func(_ []Expr) (Expr, error) {
+		return integer(a.session.DrainEvents()), nil
+	})
+
+	// --- Compile / Grep / Shell / Diff primitives ---
+	varPrim("editor-compile-start!", func(args []Expr) (Expr, error) {
+		if len(args) < 1 || len(args) > 2 {
+			return nil, fmt.Errorf("editor-compile-start! expects 1 or 2 arguments")
+		}
+		cmd, err := expectString("editor-compile-start!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		dir := ""
+		if len(args) == 2 {
+			dir, err = expectString("editor-compile-start!", args[1])
+			if err != nil {
+				return nil, err
+			}
+		}
+		if err := a.startCompileOrGrep("*compilation*", "Compilation", cmd, dir); err != nil {
+			return makeList(Symbol{content: "error"}, newString(err.Error())), nil
+		}
+		return okSym, nil
+	})
+	primitive(env, "editor-compile-kill!", 0, func(_ []Expr) (Expr, error) {
+		a.compileMu.Lock()
+		p := a.compileProc
+		a.compileMu.Unlock()
+		if p != nil && p.Running() {
+			p.Kill()
+			return Boolean(true), nil
+		}
+		return Boolean(false), nil
+	})
+	primitive(env, "editor-compile-running?", 0, func(_ []Expr) (Expr, error) {
+		a.compileMu.Lock()
+		p := a.compileProc
+		a.compileMu.Unlock()
+		return truth(p != nil && p.Running()), nil
+	})
+	primitive(env, "editor-compile-last-cmd", 0, func(_ []Expr) (Expr, error) {
+		a.compileMu.Lock()
+		cmd := a.lastCompileCmd
+		a.compileMu.Unlock()
+		return newString(cmd), nil
+	})
+	varPrim("editor-compile-wait!", func(args []Expr) (Expr, error) {
+		if len(args) > 1 {
+			return nil, fmt.Errorf("editor-compile-wait! expects 0 or 1 arguments")
+		}
+		a.compileMu.Lock()
+		p := a.compileProc
+		a.compileMu.Unlock()
+		if p == nil {
+			a.session.DrainEvents()
+			return Boolean(false), nil
+		}
+		exitCode, _ := p.Wait()
+		a.session.DrainEvents()
+		return integer(exitCode), nil
+	})
+	varPrim("editor-grep-start!", func(args []Expr) (Expr, error) {
+		if len(args) < 1 || len(args) > 2 {
+			return nil, fmt.Errorf("editor-grep-start! expects 1 or 2 arguments")
+		}
+		cmd, err := expectString("editor-grep-start!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		dir := ""
+		if len(args) == 2 {
+			dir, err = expectString("editor-grep-start!", args[1])
+			if err != nil {
+				return nil, err
+			}
+		}
+		if err := a.startCompileOrGrep("*grep*", "Grep", cmd, dir); err != nil {
+			return makeList(Symbol{content: "error"}, newString(err.Error())), nil
+		}
+		return okSym, nil
+	})
+	varPrim("editor-parse-errors", func(args []Expr) (Expr, error) {
+		bufName := ""
+		if len(args) == 1 {
+			var err error
+			bufName, err = expectString("editor-parse-errors", args[0])
+			if err != nil {
+				return nil, err
+			}
+		} else if len(args) > 1 {
+			return nil, fmt.Errorf("editor-parse-errors expects 0 or 1 arguments")
+		}
+		buf, dir := a.resolveErrorBuffer(bufName)
+		if buf == nil {
+			return Nil{}, nil
+		}
+		locs := editor.ParseErrorLocations(buf, dir)
+		items := make([]Expr, len(locs))
+		for i, loc := range locs {
+			items[i] = makeList(
+				integer(loc.CompileLine),
+				newString(loc.File),
+				integer(loc.Line),
+				integer(loc.Col),
+				newString(loc.Message),
+			)
+		}
+		return makeList(items...), nil
+	})
+	primitive(env, "editor-error-at-line", 1, func(args []Expr) (Expr, error) {
+		line, err := expectInt("editor-error-at-line", args[0])
+		if err != nil {
+			return nil, err
+		}
+		buf, dir := a.resolveErrorBuffer("")
+		if buf == nil {
+			return Boolean(false), nil
+		}
+		locs := editor.ParseErrorLocations(buf, dir)
+		loc, idx, ok := editor.ErrorAtLine(locs, line)
+		if !ok {
+			return Boolean(false), nil
+		}
+		a.compileMu.Lock()
+		a.compileErrIdx = idx
+		a.compileMu.Unlock()
+		return makeList(
+			newString(loc.File),
+			integer(loc.Line),
+			integer(loc.Col),
+			newString(loc.Message),
+			integer(idx),
+		), nil
+	})
+	primitive(env, "editor-next-error!", 0, func(_ []Expr) (Expr, error) {
+		buf, dir := a.resolveErrorBuffer("")
+		if buf == nil {
+			return Boolean(false), nil
+		}
+		locs := editor.ParseErrorLocations(buf, dir)
+		a.compileMu.Lock()
+		curIdx := a.compileErrIdx
+		a.compileMu.Unlock()
+		loc, idx, ok := editor.NextError(locs, curIdx)
+		if !ok {
+			return Boolean(false), nil
+		}
+		a.compileMu.Lock()
+		a.compileErrIdx = idx
+		a.compileMu.Unlock()
+		return makeList(
+			newString(loc.File),
+			integer(loc.Line),
+			integer(loc.Col),
+			newString(loc.Message),
+			integer(idx),
+		), nil
+	})
+	primitive(env, "editor-prev-error!", 0, func(_ []Expr) (Expr, error) {
+		buf, dir := a.resolveErrorBuffer("")
+		if buf == nil {
+			return Boolean(false), nil
+		}
+		locs := editor.ParseErrorLocations(buf, dir)
+		a.compileMu.Lock()
+		curIdx := a.compileErrIdx
+		a.compileMu.Unlock()
+		loc, idx, ok := editor.PrevError(locs, curIdx)
+		if !ok {
+			return Boolean(false), nil
+		}
+		a.compileMu.Lock()
+		a.compileErrIdx = idx
+		a.compileMu.Unlock()
+		return makeList(
+			newString(loc.File),
+			integer(loc.Line),
+			integer(loc.Col),
+			newString(loc.Message),
+			integer(idx),
+		), nil
+	})
+	varPrim("editor-shell-command", func(args []Expr) (Expr, error) {
+		if len(args) < 1 || len(args) > 2 {
+			return nil, fmt.Errorf("editor-shell-command expects 1 or 2 arguments")
+		}
+		cmd, err := expectString("editor-shell-command", args[0])
+		if err != nil {
+			return nil, err
+		}
+		dir := ""
+		if len(args) == 2 {
+			dir, err = expectString("editor-shell-command", args[1])
+			if err != nil {
+				return nil, err
+			}
+		}
+		dir = a.resolveCommandDir(dir)
+		out, exitCode, runErr := editor.RunShellCommand(dir, cmd, 30*time.Second)
+		var errVal Expr = Boolean(false)
+		if runErr != nil {
+			errVal = newString(runErr.Error())
+		}
+		return makeList(integer(exitCode), newString(out), errVal), nil
+	})
+	primitive(env, "editor-diff-buffer-with-file", 0, func(_ []Expr) (Expr, error) {
+		buf := a.session.ActiveBuffer()
+		if buf == nil {
+			return makeList(Symbol{content: "error"}, newString("No active buffer")), nil
+		}
+		path := buf.Path()
+		if path == "" {
+			return makeList(Symbol{content: "error"}, newString("Buffer is not visiting a file")), nil
+		}
+		diskData, err := os.ReadFile(path)
+		if err != nil {
+			return makeList(Symbol{content: "error"}, newString(err.Error())), nil
+		}
+		diff := editor.UnifiedDiff(path+" (disk)", string(diskData), buf.Name()+" (buffer)", buf.Text(), 3)
+		return makeList(okSym, newString(diff)), nil
+	})
+
+	// --- Eshell primitives ---
+	varPrim("eshell-init!", func(args []Expr) (Expr, error) {
+		if len(args) > 1 {
+			return nil, fmt.Errorf("eshell-init! expects 0 or 1 arguments")
+		}
+		dir := ""
+		if len(args) == 1 {
+			var err error
+			dir, err = expectString("eshell-init!", args[0])
+			if err != nil {
+				return nil, err
+			}
+		}
+		buf := a.session.ActiveBuffer()
+		if buf == nil {
+			return newString(""), nil
+		}
+		es := a.getOrCreateEshell(buf, dir)
+		return newString(es.Cwd()), nil
+	})
+	primitive(env, "eshell-cwd", 0, func(_ []Expr) (Expr, error) {
+		es := a.getOrCreateEshell(a.session.ActiveBuffer(), "")
+		if es == nil {
+			return newString(""), nil
+		}
+		return newString(es.Cwd()), nil
+	})
+	primitive(env, "eshell-prompt", 0, func(_ []Expr) (Expr, error) {
+		es := a.getOrCreateEshell(a.session.ActiveBuffer(), "")
+		if es == nil {
+			return newString("$ "), nil
+		}
+		return newString(es.Prompt()), nil
+	})
+	primitive(env, "eshell-prompt-offset", 0, func(_ []Expr) (Expr, error) {
+		es := a.getOrCreateEshell(a.session.ActiveBuffer(), "")
+		if es == nil {
+			return integer(0), nil
+		}
+		return integer(es.PromptOffset()), nil
+	})
+	primitive(env, "eshell-set-prompt-offset!", 1, func(args []Expr) (Expr, error) {
+		off, err := expectInt("eshell-set-prompt-offset!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		if es := a.getOrCreateEshell(a.session.ActiveBuffer(), ""); es != nil {
+			es.SetPromptOffset(off)
+		}
+		return okSym, nil
+	})
+	primitive(env, "eshell-add-history!", 1, func(args []Expr) (Expr, error) {
+		cmd, err := expectString("eshell-add-history!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		if es := a.getOrCreateEshell(a.session.ActiveBuffer(), ""); es != nil {
+			es.AddHistory(cmd)
+		}
+		return okSym, nil
+	})
+	primitive(env, "eshell-history-prev", 1, func(args []Expr) (Expr, error) {
+		cur, err := expectString("eshell-history-prev", args[0])
+		if err != nil {
+			return nil, err
+		}
+		es := a.getOrCreateEshell(a.session.ActiveBuffer(), "")
+		if es == nil {
+			return Boolean(false), nil
+		}
+		if val, ok := es.HistoryPrev(cur); ok {
+			return newString(val), nil
+		}
+		return Boolean(false), nil
+	})
+	primitive(env, "eshell-history-next", 0, func(_ []Expr) (Expr, error) {
+		es := a.getOrCreateEshell(a.session.ActiveBuffer(), "")
+		if es == nil {
+			return Boolean(false), nil
+		}
+		if val, ok := es.HistoryNext(); ok {
+			return newString(val), nil
+		}
+		return Boolean(false), nil
+	})
+	primitive(env, "eshell-reset-history!", 0, func(_ []Expr) (Expr, error) {
+		if es := a.getOrCreateEshell(a.session.ActiveBuffer(), ""); es != nil {
+			es.ResetHistoryCursor()
+		}
+		return okSym, nil
+	})
+	primitive(env, "eshell-run-builtin", 1, func(args []Expr) (Expr, error) {
+		cmd, err := expectString("eshell-run-builtin", args[0])
+		if err != nil {
+			return nil, err
+		}
+		es := a.getOrCreateEshell(a.session.ActiveBuffer(), "")
+		if es == nil {
+			return makeList(Boolean(false), newString(""), Boolean(false), Boolean(false), Boolean(false)), nil
+		}
+		handled, out, clearBuf, quitBuf, runErr := es.RunBuiltin(cmd)
+		var errVal Expr = Boolean(false)
+		if runErr != nil {
+			errVal = newString(runErr.Error())
+		}
+		return makeList(truth(handled), newString(out), truth(clearBuf), truth(quitBuf), errVal), nil
+	})
+	primitive(env, "eshell-run-async!", 1, func(args []Expr) (Expr, error) {
+		cmd, err := expectString("eshell-run-async!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		buf := a.session.ActiveBuffer()
+		if buf == nil {
+			return makeList(Symbol{content: "error"}, newString("No active buffer")), nil
+		}
+		es := a.getOrCreateEshell(buf, "")
+		a.eshellMu.Lock()
+		a.eshellNextID++
+		procID := a.eshellNextID
+		a.eshellMu.Unlock()
+
+		proc, err := editor.StartProcess(procID, es.Cwd(), cmd, func(ev editor.ProcessEvent) {
+			a.session.PostEvent(func() {
+				if len(ev.Chunk) > 0 {
+					editor.AppendANSIOutput(buf, ev.Chunk)
+					buf.SetPoint(buf.Len())
+					if w := a.session.ActiveWindow(); w != nil && w.Buffer == buf {
+						w.Point = buf.Point()
+					}
+				}
+				if ev.Done {
+					if buf.Len() > 0 && buf.ReadAt(buf.Len()-1, 1) != "\n" {
+						editor.AppendANSIOutput(buf, []byte("\n"))
+					}
+					if ev.Err != nil && ev.ExitCode != 0 {
+						low := strings.ToLower(ev.Err.Error())
+						if strings.Contains(low, "killed") || strings.Contains(low, "signal") || strings.Contains(low, "interrupt") {
+							editor.AppendANSIOutput(buf, []byte("[interrupted]\n"))
+						}
+					}
+					prompt := es.Prompt()
+					editor.AppendANSIOutput(buf, []byte(prompt))
+					es.SetPromptOffset(buf.Len())
+					buf.SetPoint(buf.Len())
+					if w := a.session.ActiveWindow(); w != nil && w.Buffer == buf {
+						w.Point = buf.Point()
+					}
+				}
+			})
+		})
+		if err != nil {
+			return makeList(Symbol{content: "error"}, newString(err.Error())), nil
+		}
+		es.SetActiveProcess(proc)
+		return Boolean(true), nil
+	})
+	primitive(env, "eshell-interrupt!", 0, func(_ []Expr) (Expr, error) {
+		es := a.getOrCreateEshell(a.session.ActiveBuffer(), "")
+		if es == nil {
+			return Boolean(false), nil
+		}
+		return truth(es.Interrupt()), nil
+	})
+	primitive(env, "eshell-running?", 0, func(_ []Expr) (Expr, error) {
+		es := a.getOrCreateEshell(a.session.ActiveBuffer(), "")
+		if es == nil {
+			return Boolean(false), nil
+		}
+		p := es.ActiveProcess()
+		return truth(p != nil && p.Running()), nil
+	})
+	primitive(env, "eshell-complete", 1, func(args []Expr) (Expr, error) {
+		input, err := expectString("eshell-complete", args[0])
+		if err != nil {
+			return nil, err
+		}
+		es := a.getOrCreateEshell(a.session.ActiveBuffer(), "")
+		if es == nil {
+			return makeList(newString(""), Nil{}), nil
+		}
+		prefix, cands := es.CompleteToken(input)
+		items := make([]Expr, len(cands))
+		for i, c := range cands {
+			items[i] = newString(c)
+		}
+		return makeList(newString(prefix), makeList(items...)), nil
+	})
+	varPrim("eshell-wait!", func(args []Expr) (Expr, error) {
+		if len(args) > 1 {
+			return nil, fmt.Errorf("eshell-wait! expects 0 or 1 arguments")
+		}
+		es := a.getOrCreateEshell(a.session.ActiveBuffer(), "")
+		if es == nil {
+			a.session.DrainEvents()
+			return Boolean(false), nil
+		}
+		p := es.ActiveProcess()
+		if p == nil {
+			a.session.DrainEvents()
+			return Boolean(false), nil
+		}
+		p.Wait()
+		a.session.DrainEvents()
+		return Boolean(true), nil
+	})
+
+	// --- Dired primitives ---
+	varPrim("editor-dired-read", func(args []Expr) (Expr, error) {
+		if len(args) < 1 || len(args) > 3 {
+			return nil, fmt.Errorf("editor-dired-read expects 1 to 3 arguments")
+		}
+		dir, err := expectString("editor-dired-read", args[0])
+		if err != nil {
+			return nil, err
+		}
+		sortBy := editor.DiredSortName
+		if len(args) >= 2 {
+			sortBy, err = expectString("editor-dired-read", args[1])
+			if err != nil {
+				return nil, err
+			}
+		}
+		marks := make(map[string]rune)
+		if len(args) == 3 {
+			cur := args[2]
+			for cur != nil && !isNull(cur) {
+				pair, ok := cur.(*Pair)
+				if !ok {
+					break
+				}
+				if entry, ok := pair.car.(*Pair); ok {
+					k, err1 := expectString("editor-dired-read", entry.car)
+					v, err2 := expectString("editor-dired-read", entry.cdr)
+					if err1 == nil && err2 == nil && len(v) > 0 {
+						marks[k] = rune(v[0])
+					}
+				}
+				cur = pair.cdr
+			}
+		}
+		absDir, entries, err := editor.ReadDiredEntries(dir, sortBy)
+		if err != nil {
+			return nil, err
+		}
+		for i := range entries {
+			if m, ok := marks[entries[i].Path]; ok {
+				entries[i].Mark = m
+			}
+		}
+		text, lineToEntry := editor.FormatDiredBuffer(absDir, entries, sortBy)
+
+		lineKeys := make([]int, 0, len(lineToEntry))
+		for ln := range lineToEntry {
+			lineKeys = append(lineKeys, ln)
+		}
+		sort.Ints(lineKeys)
+		linePairs := make([]Expr, len(lineKeys))
+		for i, ln := range lineKeys {
+			linePairs[i] = &Pair{car: integer(ln), cdr: integer(lineToEntry[ln])}
+		}
+
+		entryPairs := make([]Expr, len(entries))
+		for i, e := range entries {
+			entryPairs[i] = &Pair{
+				car: integer(i),
+				cdr: makeList(newString(e.Name), newString(e.Path), truth(e.IsDir)),
+			}
+		}
+		return makeList(
+			newString(absDir),
+			newString(text),
+			makeList(linePairs...),
+			makeList(entryPairs...),
+		), nil
+	})
+	primitive(env, "editor-dired-delete!", 1, func(args []Expr) (Expr, error) {
+		p, err := expectString("editor-dired-delete!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		if err := editor.DiredDelete(p); err != nil {
+			return makeList(Symbol{content: "error"}, newString(err.Error())), nil
+		}
+		return makeList(okSym), nil
+	})
+	primitive(env, "editor-dired-copy!", 2, func(args []Expr) (Expr, error) {
+		src, err := expectString("editor-dired-copy!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		dst, err := expectString("editor-dired-copy!", args[1])
+		if err != nil {
+			return nil, err
+		}
+		if err := editor.DiredCopy(src, dst); err != nil {
+			return makeList(Symbol{content: "error"}, newString(err.Error())), nil
+		}
+		return makeList(okSym), nil
+	})
+	primitive(env, "editor-dired-rename!", 2, func(args []Expr) (Expr, error) {
+		src, err := expectString("editor-dired-rename!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		dst, err := expectString("editor-dired-rename!", args[1])
+		if err != nil {
+			return nil, err
+		}
+		if err := editor.DiredRename(src, dst); err != nil {
+			return makeList(Symbol{content: "error"}, newString(err.Error())), nil
+		}
+		return makeList(okSym), nil
+	})
+	primitive(env, "editor-dired-mkdir!", 1, func(args []Expr) (Expr, error) {
+		p, err := expectString("editor-dired-mkdir!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		if err := editor.DiredMkdir(p); err != nil {
+			return makeList(Symbol{content: "error"}, newString(err.Error())), nil
+		}
+		return makeList(okSym), nil
+	})
+
+	// --- Org / Auto-Pair / Auto-Indent / File / Window / Popup primitives ---
+	primitive(env, "editor-org-next-heading", 0, func(_ []Expr) (Expr, error) {
+		b := a.session.ActiveBuffer()
+		if b == nil {
+			return Boolean(false), nil
+		}
+		curLine := b.OffsetToLine(b.Point())
+		if next, ok := editor.OrgNextHeading(b, curLine); ok {
+			return integer(next), nil
+		}
+		return Boolean(false), nil
+	})
+	primitive(env, "editor-org-prev-heading", 0, func(_ []Expr) (Expr, error) {
+		b := a.session.ActiveBuffer()
+		if b == nil {
+			return Boolean(false), nil
+		}
+		curLine := b.OffsetToLine(b.Point())
+		if prev, ok := editor.OrgPrevHeading(b, curLine); ok {
+			return integer(prev), nil
+		}
+		return Boolean(false), nil
+	})
+	primitive(env, "editor-org-cycle-todo!", 0, func(_ []Expr) (Expr, error) {
+		b := a.session.ActiveBuffer()
+		if b == nil {
+			return Boolean(false), nil
+		}
+		curLine := b.OffsetToLine(b.Point())
+		if state, ok := editor.OrgCycleTodo(b, curLine); ok {
+			return newString(state), nil
+		}
+		return Boolean(false), nil
+	})
+	primitive(env, "editor-org-promote!", 0, func(_ []Expr) (Expr, error) {
+		b := a.session.ActiveBuffer()
+		if b == nil {
+			return Boolean(false), nil
+		}
+		return truth(editor.OrgPromoteHeading(b, b.OffsetToLine(b.Point()))), nil
+	})
+	primitive(env, "editor-org-demote!", 0, func(_ []Expr) (Expr, error) {
+		b := a.session.ActiveBuffer()
+		if b == nil {
+			return Boolean(false), nil
+		}
+		return truth(editor.OrgDemoteHeading(b, b.OffsetToLine(b.Point()))), nil
+	})
+	primitive(env, "editor-org-insert-heading!", 0, func(_ []Expr) (Expr, error) {
+		b := a.session.ActiveBuffer()
+		if b == nil {
+			return integer(0), nil
+		}
+		pt := editor.OrgInsertHeading(b, b.OffsetToLine(b.Point()))
+		b.SetPoint(pt)
+		if w := a.session.ActiveWindow(); w != nil && w.Buffer == b {
+			w.Point = pt
+		}
+		return integer(pt), nil
+	})
+	primitive(env, "editor-auto-pair-insert!", 1, func(args []Expr) (Expr, error) {
+		b := a.session.ActiveBuffer()
+		if b == nil {
+			return Boolean(false), nil
+		}
+		var r rune
+		switch v := args[0].(type) {
+		case *String:
+			s := v.Print()
+			var sz int
+			r, sz = utf8.DecodeRuneInString(s)
+			if sz <= 0 {
+				return Boolean(false), nil
+			}
+		case Character:
+			r = rune(v)
+		default:
+			return nil, fmt.Errorf("editor-auto-pair-insert! expects a string or char")
+		}
+		return truth(editor.AutoPairInsert(b, r)), nil
+	})
+	primitive(env, "editor-auto-pair-backspace!", 0, func(_ []Expr) (Expr, error) {
+		b := a.session.ActiveBuffer()
+		if b == nil {
+			return Boolean(false), nil
+		}
+		return truth(editor.AutoPairBackspace(b)), nil
+	})
+	primitive(env, "editor-indent-line!", 1, func(args []Expr) (Expr, error) {
+		b := a.session.ActiveBuffer()
+		if b == nil {
+			return integer(0), nil
+		}
+		mode, err := expectString("editor-indent-line!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		useTabs := mode == "go-mode" || mode == "makefile-mode"
+		curLine := b.OffsetToLine(b.Point())
+		newOff := editor.IndentLine(b, mode, curLine, a.session.TabWidth, useTabs)
+		b.SetPoint(newOff)
+		if w := a.session.ActiveWindow(); w != nil && w.Buffer == b {
+			w.Point = newOff
+		}
+		return integer(newOff), nil
+	})
+	primitive(env, "editor-indent-region!", 3, func(args []Expr) (Expr, error) {
+		b := a.session.ActiveBuffer()
+		if b == nil {
+			return integer(0), nil
+		}
+		mode, err := expectString("editor-indent-region!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		startOff, err := expectInt("editor-indent-region!", args[1])
+		if err != nil {
+			return nil, err
+		}
+		endOff, err := expectInt("editor-indent-region!", args[2])
+		if err != nil {
+			return nil, err
+		}
+		useTabs := mode == "go-mode" || mode == "makefile-mode"
+		count := editor.IndentRegion(b, mode, startOff, endOff, a.session.TabWidth, useTabs)
+		return integer(count), nil
+	})
+	varPrim("editor-enlarge-window!", func(args []Expr) (Expr, error) {
+		delta := 1
+		if len(args) == 1 {
+			var err error
+			delta, err = expectInt("editor-enlarge-window!", args[0])
+			if err != nil {
+				return nil, err
+			}
+		} else if len(args) > 1 {
+			return nil, fmt.Errorf("editor-enlarge-window! expects 0 or 1 arguments")
+		}
+		return truth(a.session.EnlargeWindow(delta)), nil
+	})
+	varPrim("editor-shrink-window!", func(args []Expr) (Expr, error) {
+		delta := 1
+		if len(args) == 1 {
+			var err error
+			delta, err = expectInt("editor-shrink-window!", args[0])
+			if err != nil {
+				return nil, err
+			}
+		} else if len(args) > 1 {
+			return nil, fmt.Errorf("editor-shrink-window! expects 0 or 1 arguments")
+		}
+		return truth(a.session.ShrinkWindow(delta)), nil
+	})
+	primitive(env, "editor-write-file!", 1, func(args []Expr) (Expr, error) {
+		b := a.session.ActiveBuffer()
+		if b == nil {
+			return Boolean(false), nil
+		}
+		path, err := expectString("editor-write-file!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		path = editor.ExpandUserPath(path)
+		if err := b.SaveFile(path); err != nil {
+			return nil, err
+		}
+		if base := filepath.Base(path); base != "" && base != "." && base != string(filepath.Separator) {
+			b.SetName(base)
+		}
+		a.fileStamps[b] = editor.StatFileStamp(b.Path())
+		return Boolean(true), nil
+	})
+	primitive(env, "editor-revert-buffer!", 0, func(_ []Expr) (Expr, error) {
+		b := a.session.ActiveBuffer()
+		if b == nil {
+			return makeList(Symbol{content: "error"}, newString("No active buffer")), nil
+		}
+		path := b.Path()
+		if path == "" {
+			return makeList(Symbol{content: "error"}, newString("Buffer is not visiting a file")), nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return makeList(Symbol{content: "error"}, newString(err.Error())), nil
+		}
+		oldPt := b.Point()
+		wasRO := b.ReadOnly()
+		if wasRO {
+			b.SetReadOnly(false)
+		}
+		b.BeginUndoGroup()
+		if b.Len() > 0 {
+			b.Delete(0, b.Len())
+		}
+		if len(data) > 0 {
+			b.Insert(0, string(data))
+		}
+		b.EndUndoGroup()
+		b.MarkSaved()
+		if wasRO {
+			b.SetReadOnly(true)
+		}
+		if oldPt > b.Len() {
+			oldPt = b.Len()
+		}
+		b.SetPoint(oldPt)
+		if w := a.session.ActiveWindow(); w != nil && w.Buffer == b {
+			w.Point = oldPt
+		}
+		a.fileStamps[b] = editor.StatFileStamp(path)
+		return okSym, nil
+	})
+	primitive(env, "editor-file-changed-on-disk?", 0, func(_ []Expr) (Expr, error) {
+		b := a.session.ActiveBuffer()
+		if b == nil || b.Path() == "" {
+			return Boolean(false), nil
+		}
+		prev, ok := a.fileStamps[b]
+		if !ok {
+			return Boolean(false), nil
+		}
+		return truth(editor.HasFileChangedOnDisk(b.Path(), prev)), nil
+	})
+	primitive(env, "editor-record-file-stamp!", 0, func(_ []Expr) (Expr, error) {
+		if b := a.session.ActiveBuffer(); b != nil && b.Path() != "" {
+			a.fileStamps[b] = editor.StatFileStamp(b.Path())
+		}
+		return okSym, nil
+	})
+	primitive(env, "editor-minibuffer-set-popup!", 4, func(args []Expr) (Expr, error) {
+		open := isTrue(args[0])
+		items, err := exprToStringList("editor-minibuffer-set-popup!", args[1])
+		if err != nil {
+			return nil, err
+		}
+		idx, err := expectInt("editor-minibuffer-set-popup!", args[2])
+		if err != nil {
+			return nil, err
+		}
+		search, err := expectString("editor-minibuffer-set-popup!", args[3])
+		if err != nil {
+			return nil, err
+		}
+		mb := a.session.Minibuffer()
+		mb.PopupOpen = open
+		mb.PopupItems = items
+		mb.PopupIndex = idx
+		mb.PopupSearch = search
+		return okSym, nil
+	})
+	primitive(env, "editor-fuzzy-match-mru", 3, func(args []Expr) (Expr, error) {
+		items, err := exprToStringList("editor-fuzzy-match-mru", args[0])
+		if err != nil {
+			return nil, err
+		}
+		query, err := expectString("editor-fuzzy-match-mru", args[1])
+		if err != nil {
+			return nil, err
+		}
+		mru, err := exprToStringList("editor-fuzzy-match-mru", args[2])
+		if err != nil {
+			return nil, err
+		}
+		ranked := fuzzyMatchMRU(items, query, mru)
+		out := make([]Expr, len(ranked))
+		for i, s := range ranked {
+			out[i] = newString(s)
+		}
+		return makeList(out...), nil
+	})
+}
+
+func fuzzyMatchMRU(items []string, query string, mru []string) []string {
+	mruRank := make(map[string]int, len(mru))
+	for i, s := range mru {
+		if _, exists := mruRank[s]; !exists {
+			mruRank[s] = i
+		}
+	}
+	if query == "" {
+		if len(mru) == 0 {
+			return items
+		}
+		present := make(map[string]bool, len(items))
+		for _, it := range items {
+			present[it] = true
+		}
+		used := make(map[string]bool, len(mru))
+		out := make([]string, 0, len(items))
+		for _, m := range mru {
+			if present[m] && !used[m] {
+				out = append(out, m)
+				used[m] = true
+			}
+		}
+		for _, it := range items {
+			if !used[it] {
+				out = append(out, it)
+			}
+		}
+		return out
+	}
+
+	type scored struct {
+		tier int
+		mru  int
+		span int
+		name string
+	}
+	qLower := strings.ToLower(query)
+	qRunes := []rune(qLower)
+	results := make([]scored, 0, len(items))
+	for _, cand := range items {
+		rank, ok := mruRank[cand]
+		if !ok {
+			rank = 1000000
+		}
+		cLower := strings.ToLower(cand)
+		switch {
+		case cLower == qLower:
+			results = append(results, scored{0, rank, 0, cand})
+		case strings.HasPrefix(cLower, qLower):
+			results = append(results, scored{1, rank, 0, cand})
+		default:
+			if idx := strings.Index(cLower, qLower); idx >= 0 {
+				results = append(results, scored{2, rank, idx, cand})
+				continue
+			}
+			// Fuzzy subsequence match.
+			cRunes := []rune(cLower)
+			qi := 0
+			first := -1
+			for ci, r := range cRunes {
+				if r == qRunes[qi] {
+					if first < 0 {
+						first = ci
+					}
+					qi++
+					if qi == len(qRunes) {
+						results = append(results, scored{3, rank, ci + 1 - first, cand})
+						break
+					}
+				}
+			}
+		}
+	}
+	sort.Slice(results, func(i, j int) bool {
+		a, b := results[i], results[j]
+		if a.tier != b.tier {
+			return a.tier < b.tier
+		}
+		if a.mru != b.mru {
+			return a.mru < b.mru
+		}
+		if a.span != b.span {
+			return a.span < b.span
+		}
+		return a.name < b.name
+	})
+	out := make([]string, len(results))
+	for i, r := range results {
+		out[i] = r.name
+	}
+	return out
 }
