@@ -10,9 +10,10 @@ type Options struct {
 	FontPath             string
 	CJKFontPath          string
 	FontSize             int
-	MacCmdAsMeta         bool
-	CursorTrailMs        int // <0 uses default (180ms); 0 disables cursor trail
-	CursorTrailThreshold int // <0 uses default (1 cell)
+	MacNoSwapCmdOpt      bool // false (default) swaps Left Command <-> Left Option on macOS
+	InvertScroll         bool // true flips vertical mouse/trackpad scroll direction
+	CursorTrailMs        int  // <0 uses default (180ms); 0 disables cursor trail
+	CursorTrailThreshold int  // <0 uses default (1 cell)
 	OnOpenFile           func(path string) error
 	OnClipboardReady     func(setter func(text string))
 }

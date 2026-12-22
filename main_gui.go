@@ -57,7 +57,8 @@ func runEditorGUI(args []string, opt, bootstrap bool) error {
 		FontPath:             opts.FontPath,
 		CJKFontPath:          opts.CJKFontPath,
 		FontSize:             opts.FontSize,
-		MacCmdAsMeta:         opts.MacCmdAsMeta,
+		MacNoSwapCmdOpt:      opts.MacNoSwapCmdOpt,
+		InvertScroll:         opts.InvertScroll,
 		CursorTrailMs:        opts.CursorTrailMs,
 		CursorTrailThreshold: opts.CursorTrailThreshold,
 		OnOpenFile: func(path string) error {

@@ -257,15 +257,21 @@ func TestTranslateKeyLinuxAndMac(t *testing.T) {
 		{"linux Ctrl+- zoom out", ScancodeMinus, 0, KmodLCtrl, false, false, "", 0, ActionZoomOut},
 		{"linux Ctrl+0 zoom reset", Scancode0, 0, KmodLCtrl, false, false, "", 0, ActionZoomReset},
 		{"linux plain letter defers to TEXT_INPUT", ScancodeA, 0, 0, false, false, "", 0, ActionNone},
-		{"mac Cmd+C copy (default)", ScancodeC, 0, KmodLGUI, true, false, "", 0, ActionCopy},
-		{"mac Cmd+V paste (default)", ScancodeV, 0, KmodLGUI, true, false, "", 0, ActionPaste},
-		{"mac Cmd+Q quit (default)", ScancodeQ, 0, KmodLGUI, true, false, "", 0, ActionQuit},
-		{"mac Cmd+- zoom out (default)", ScancodeMinus, 0, KmodLGUI, true, false, "", 0, ActionZoomOut},
-		{"mac Cmd+0 zoom reset (default)", Scancode0, 0, KmodLGUI, true, false, "", 0, ActionZoomReset},
-		{"mac Opt+x -> M-x (default)", ScancodeX, 0, KmodLAlt, true, false, "M-x", 'x', ActionNone},
-		{"mac Cmd+x -> M-x (macCmdAsMeta)", ScancodeX, 0, KmodLGUI, true, true, "M-x", 'x', ActionNone},
-		{"mac LAlt+c -> copy (macCmdAsMeta)", ScancodeC, 0, KmodLAlt, true, true, "", 0, ActionCopy},
-		{"mac RAlt+e -> M-e (macCmdAsMeta)", ScancodeE, 0, KmodRAlt, true, true, "M-e", 'e', ActionNone},
+		{"mac Opt+x -> M-x (no swap opt-out)", ScancodeX, 0, KmodLAlt, true, false, "M-x", 'x', ActionNone},
+		{"mac Cmd+C copy (no swap opt-out)", ScancodeC, 0, KmodLGUI, true, false, "", 0, ActionCopy},
+		{"mac Cmd+V paste (no swap opt-out)", ScancodeV, 0, KmodLGUI, true, false, "", 0, ActionPaste},
+		{"mac Cmd+Q quit (no swap opt-out)", ScancodeQ, 0, KmodLGUI, true, false, "", 0, ActionQuit},
+		{"mac Cmd+- zoom out (no swap opt-out)", ScancodeMinus, 0, KmodLGUI, true, false, "", 0, ActionZoomOut},
+		{"mac Cmd+0 zoom reset (no swap opt-out)", Scancode0, 0, KmodLGUI, true, false, "", 0, ActionZoomReset},
+		{"mac LCmd+x -> M-x (default swap)", ScancodeX, 0, KmodLGUI, true, true, "M-x", 'x', ActionNone},
+		{"mac LCmd+e -> M-e (default swap)", ScancodeE, 0, KmodLGUI, true, true, "M-e", 'e', ActionNone},
+		{"mac LCmd+- -> M-- (default swap)", ScancodeMinus, 0, KmodLGUI, true, true, "M--", '-', ActionNone},
+		{"mac LOpt+c -> copy (default swap)", ScancodeC, 0, KmodLAlt, true, true, "", 0, ActionCopy},
+		{"mac LOpt+v -> paste (default swap)", ScancodeV, 0, KmodLAlt, true, true, "", 0, ActionPaste},
+		{"mac LOpt+q -> quit (default swap)", ScancodeQ, 0, KmodLAlt, true, true, "", 0, ActionQuit},
+		{"mac LOpt+- -> zoom out (default swap)", ScancodeMinus, 0, KmodLAlt, true, true, "", 0, ActionZoomOut},
+		{"mac RCmd+c -> copy (default swap)", ScancodeC, 0, KmodRGUI, true, true, "", 0, ActionCopy},
+		{"mac ROpt+e -> M-e (default swap)", ScancodeE, 0, KmodRAlt, true, true, "M-e", 'e', ActionNone},
 	}
 
 	for _, tc := range tests {
@@ -276,6 +282,67 @@ func TestTranslateKeyLinuxAndMac(t *testing.T) {
 					ev.Key, chord, act, tc.wantKey, tc.wantChord, tc.wantAction)
 			}
 		})
+	}
+}
+
+func TestIsZoomMod(t *testing.T) {
+	if IsZoomMod(KmodLGUI, true, true) {
+		t.Fatal("macOS LGUI (Meta when swapped) must not trigger zoom")
+	}
+	if !IsZoomMod(KmodLAlt, true, true) {
+		t.Fatal("macOS LAlt (Cmd when swapped) should trigger zoom")
+	}
+	if !IsZoomMod(KmodRGUI, true, true) {
+		t.Fatal("macOS RGUI (Cmd when swapped) should trigger zoom")
+	}
+	if !IsZoomMod(KmodLCtrl, true, true) {
+		t.Fatal("macOS LCtrl should trigger zoom")
+	}
+	if IsZoomMod(KmodLAlt, false, false) {
+		t.Fatal("Linux LAlt (Meta) must not trigger zoom")
+	}
+	if !IsZoomMod(KmodLCtrl, false, false) {
+		t.Fatal("Linux LCtrl should trigger zoom")
+	}
+}
+
+func TestResolveWheelYAndAccumulator(t *testing.T) {
+	// Natural scroll (flipped=true) must NOT be negated again by ResolveWheelY.
+	if got := ResolveWheelY(-2.0, true, false); got != -2.0 {
+		t.Fatalf("ResolveWheelY(-2, flipped=true, invert=false) = %v, want -2", got)
+	}
+	if got := ResolveWheelY(1.0, false, false); got != 1.0 {
+		t.Fatalf("ResolveWheelY(1, flipped=false, invert=false) = %v, want 1", got)
+	}
+	if got := ResolveWheelY(-2.0, true, true); got != 2.0 {
+		t.Fatalf("ResolveWheelY(-2, flipped=true, invert=true) = %v, want 2", got)
+	}
+
+	var acc WheelAccumulator
+	if s := acc.Add(1.0); s != 1 {
+		t.Fatalf("discrete +1.0 = %d, want 1", s)
+	}
+	if s := acc.Add(-1.0); s != -1 {
+		t.Fatalf("discrete -1.0 = %d, want -1", s)
+	}
+	if s := acc.Add(0.3); s != 0 {
+		t.Fatalf("fractional 0.3 = %d, want 0", s)
+	}
+	if s := acc.Add(0.3); s != 0 {
+		t.Fatalf("fractional 0.6 = %d, want 0", s)
+	}
+	if s := acc.Add(0.4); s != 1 {
+		t.Fatalf("fractional 1.0 = %d, want 1", s)
+	}
+	// Direction reversal resets residual.
+	if s := acc.Add(0.8); s != 0 {
+		t.Fatalf("fractional 0.8 = %d, want 0", s)
+	}
+	if s := acc.Add(-0.5); s != 0 {
+		t.Fatalf("reversal -0.5 = %d, want 0", s)
+	}
+	if s := acc.Add(-0.5); s != -1 {
+		t.Fatalf("reversed sum -1.0 = %d, want -1", s)
 	}
 }
 

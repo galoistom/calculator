@@ -4,6 +4,7 @@ package gui
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"calculator/editor"
@@ -44,15 +45,12 @@ func PixelToCell(px, py, cellW, cellH, cols, rows int) (col, row int) {
 	return col, row
 }
 
-// TranslateKey converts an SDL3 keyboard event into an Emacs editor.KeyEvent,
-// an optional chordAscii byte to deduplicate driver-emitted TEXT_INPUT events,
-// and an optional GUI SpecialAction (clipboard, zoom, quit).
-func TranslateKey(scan Scancode, key Keycode, mods Keymod, isMac, macCmdAsMeta bool) (editor.KeyEvent, byte, SpecialAction) {
-	shift := (mods & KmodShift) != 0
-	ctrl := (mods & KmodCtrl) != 0
-	var meta, cmd bool
+func resolveModifiers(mods Keymod, isMac, macSwapCmdOpt bool) (shift, ctrl, meta, cmd bool) {
+	shift = (mods & KmodShift) != 0
+	ctrl = (mods & KmodCtrl) != 0
 	if isMac {
-		if macCmdAsMeta {
+		if macSwapCmdOpt {
+			// Default macOS Emacs swap: Left Command & Right Option = Meta; Left Option & Right Command = Cmd.
 			meta = (mods&KmodLGUI) != 0 || (mods&KmodRAlt) != 0
 			cmd = (mods&KmodLAlt) != 0 || (mods&KmodRGUI) != 0
 		} else {
@@ -68,6 +66,54 @@ func TranslateKey(scan Scancode, key Keycode, mods Keymod, isMac, macCmdAsMeta b
 			ctrl = false
 		}
 	}
+	return shift, ctrl, meta, cmd
+}
+
+// IsZoomMod reports whether mods should trigger font zoom on mouse wheel scrolling.
+func IsZoomMod(mods Keymod, isMac, macSwapCmdOpt bool) bool {
+	_, ctrl, meta, cmd := resolveModifiers(mods, isMac, macSwapCmdOpt)
+	return (ctrl || cmd) && !meta
+}
+
+// ResolveWheelY returns the vertical scroll delta honoring OS natural scrolling direction
+// (SDL3 already adjusts rawY for SDL_MOUSEWHEEL_FLIPPED, so do not negate it again).
+// When invertScroll is true, the direction is explicitly flipped.
+func ResolveWheelY(rawY float32, _ bool, invertScroll bool) float32 {
+	if invertScroll {
+		return -rawY
+	}
+	return rawY
+}
+
+// WheelAccumulator collects fractional trackpad scroll deltas into discrete whole steps.
+type WheelAccumulator struct {
+	accum float64
+}
+
+// Reset clears any accumulated fractional delta.
+func (w *WheelAccumulator) Reset() { w.accum = 0 }
+
+// Add accumulates delta and returns whole scroll steps (positive = up, negative = down).
+// Direction reversal resets the residual fraction for crisp trackpad response.
+func (w *WheelAccumulator) Add(delta float32) int {
+	d := float64(delta)
+	if d == 0 {
+		return 0
+	}
+	if (w.accum > 0 && d < 0) || (w.accum < 0 && d > 0) {
+		w.accum = 0
+	}
+	w.accum += d
+	steps := int(math.Trunc(w.accum))
+	w.accum -= float64(steps)
+	return steps
+}
+
+// TranslateKey converts an SDL3 keyboard event into an Emacs editor.KeyEvent,
+// an optional chordAscii byte to deduplicate driver-emitted TEXT_INPUT events,
+// and an optional GUI SpecialAction (clipboard, zoom, quit).
+func TranslateKey(scan Scancode, key Keycode, mods Keymod, isMac, macSwapCmdOpt bool) (editor.KeyEvent, byte, SpecialAction) {
+	shift, ctrl, meta, cmd := resolveModifiers(mods, isMac, macSwapCmdOpt)
 
 	// GUI-level shortcuts (clipboard, zoom, macOS quit).
 	if cmd || (ctrl && shift) {

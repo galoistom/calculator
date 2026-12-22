@@ -481,6 +481,8 @@
         (set! editor-global-keymap (keymap-set editor-global-keymap keys target))
         #f)))
 
+(define global-set-key global-set-key!)
+
 (define (mode-set-key! mode key-seq target)
   (let ((keys (split-key-sequence key-seq)))
     (if (pair? keys)
@@ -1438,7 +1440,7 @@
       (editor-set-truncate-lines! next)
       (editor-message! (if next "Truncate lines enabled" "Soft wrap enabled")))))
 
-(define-command 'word-wrap "Toggle word-boundary wrapping (C-c w)."
+(define-command 'word-wrap "Toggle word-boundary wrapping (C-c W)."
   (lambda ()
     (let ((next (not (editor-word-wrap?))))
       (editor-set-word-wrap! next)
@@ -1558,9 +1560,20 @@
 (cc-set-key! "m" 'toggle-mode-line)
 (cc-set-key! "l" 'linum-mode)
 (cc-set-key! "t" 'toggle-truncate-lines)
-(cc-set-key! "w" 'word-wrap)
+(cc-set-key! "W" 'word-wrap)
 (cc-set-key! "o" 'overwrite-mode)
 (cc-set-key! "i" 'indent-region)
+
+;; C-c w window management prefix tree
+(global-set-key! "C-c w t" 'split-window-below)
+(global-set-key! "C-c w v" 'split-window-right)
+(global-set-key! "C-c w d" 'kill-buffer-and-window)
+(global-set-key! "C-c w x" 'delete-window)
+(global-set-key! "C-c w f" 'delete-other-windows)
+(global-set-key! "C-c w o" 'other-window)
+(global-set-key! "C-c w +" 'enlarge-window)
+(global-set-key! "C-c w -" 'shrink-window)
+(global-set-key! "C-c w /" 'window-swap-states)
 
 ;; M-g bindings
 (mg-set-key! "g" 'goto-line)

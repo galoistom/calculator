@@ -1182,9 +1182,9 @@ func TestEditorUniversalArgKbdMacroCaseHelpDisplayAndInitFile(t *testing.T) {
 	if wSess.TruncateLines {
 		t.Fatal("expected C-c t to toggle TruncateLines off")
 	}
-	sendKeys(wApp, "C-c", "w")
+	sendKeys(wApp, "C-c", "W")
 	if !wSess.WordWrap {
-		t.Fatal("expected C-c w to toggle WordWrap on")
+		t.Fatal("expected C-c W to toggle WordWrap on")
 	}
 
 	// 6. User init file (~/.calc-emacs.scm) auto-load + -q skip!
@@ -1977,5 +1977,51 @@ func TestEditorMarkWordRepeatExtend(t *testing.T) {
 	sendKeys(app, "M-w")
 	if len(app.killRing) == 0 || app.killRing[len(app.killRing)-1] != "alpha beta gamma delta" {
 		t.Fatalf("kill ring top after M-w = %v, want %q", app.killRing, "alpha beta gamma delta")
+	}
+}
+
+func TestEditorDefaultCCWWindowBindings(t *testing.T) {
+	app := newTestEditorApp(t, "*scratch*", "hello\nworld\n")
+	sess := app.Session()
+
+	if len(sess.Windows()) != 1 {
+		t.Fatalf("initial window count = %d, want 1", len(sess.Windows()))
+	}
+
+	// Default C-c w v splits right (2 windows) without any manual global-set-key!.
+	sendKeys(app, "C-c", "w", "v")
+	if len(sess.Windows()) != 2 {
+		t.Fatalf("after C-c w v window count = %d, want 2", len(sess.Windows()))
+	}
+	w0 := sess.ActiveWindow()
+	w1Before := sess.Windows()[1].Width
+
+	// C-c w t splits below (3 windows).
+	sendKeys(app, "C-c", "w", "t")
+	if len(sess.Windows()) != 3 {
+		t.Fatalf("after C-c w t window count = %d, want 3", len(sess.Windows()))
+	}
+
+	// C-c w o switches active window.
+	sendKeys(app, "C-c", "w", "o")
+	if sess.ActiveWindow() == w0 {
+		t.Fatal("expected C-c w o to switch to another window")
+	}
+
+	// C-c w + / C-c w - resize the split.
+	sendKeys(app, "C-c", "w", "+")
+	sendKeys(app, "C-c", "w", "-")
+	_ = w1Before
+
+	// C-c w x deletes active window (back to 2).
+	sendKeys(app, "C-c", "w", "x")
+	if len(sess.Windows()) != 2 {
+		t.Fatalf("after C-c w x window count = %d, want 2", len(sess.Windows()))
+	}
+
+	// C-c w f deletes other windows (back to 1).
+	sendKeys(app, "C-c", "w", "f")
+	if len(sess.Windows()) != 1 {
+		t.Fatalf("after C-c w f window count = %d, want 1", len(sess.Windows()))
 	}
 }

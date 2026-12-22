@@ -38,6 +38,8 @@ type guiState struct {
 	focused     bool
 	trail       CursorTrail
 	trailActive bool
+	wheelAccum  WheelAccumulator
+	zoomAccum   WheelAccumulator
 
 	lastIMEArea sdlRect
 	hasIMEArea  bool
@@ -302,6 +304,8 @@ func (st *guiState) handleEvent(ev *sdlEvent, isMac bool) bool {
 		st.focused = false
 		st.trail.Snap()
 		st.trailActive = false
+		st.wheelAccum.Reset()
+		st.zoomAccum.Reset()
 		st.preedit = ""
 		st.preeditCursor = 0
 		return true
@@ -340,7 +344,7 @@ func (st *guiState) handleEvent(ev *sdlEvent, isMac bool) bool {
 			return false
 		}
 		st.chordAscii = 0
-		evKey, chordAscii, action := TranslateKey(ke.Scancode, ke.Key, ke.Mod, isMac, st.opts.MacCmdAsMeta)
+		evKey, chordAscii, action := TranslateKey(ke.Scancode, ke.Key, ke.Mod, isMac, !st.opts.MacNoSwapCmdOpt)
 		if action != ActionNone {
 			st.preedit = ""
 			st.preeditCursor = 0
@@ -413,25 +417,26 @@ func (st *guiState) handleEvent(ev *sdlEvent, isMac bool) bool {
 		if mw.Y == 0 {
 			return false
 		}
-		y := mw.Y
-		if mw.Direction == sdlMouseWheelFlipped {
-			y = -y
-		}
-		steps := int(math.Round(math.Abs(float64(y))))
-		if steps < 1 {
-			steps = 1
-		}
-		mods := sdlGetModState()
-		if (mods&(KmodCtrl|KmodGUI)) != 0 && (mods&KmodAlt) == 0 {
-			if y > 0 {
-				st.adjustFontSize(float64(steps), false)
-			} else {
-				st.adjustFontSize(-float64(steps), false)
+		y := ResolveWheelY(mw.Y, mw.Direction == sdlMouseWheelFlipped, st.opts.InvertScroll)
+		if IsZoomMod(sdlGetModState(), isMac, !st.opts.MacNoSwapCmdOpt) {
+			steps := st.zoomAccum.Add(y)
+			if steps == 0 {
+				return false
 			}
+			st.adjustFontSize(float64(steps), false)
 			return true
 		}
+		steps := st.wheelAccum.Add(y)
+		if steps == 0 {
+			return false
+		}
+		wheelUp := steps > 0
+		count := steps
+		if count < 0 {
+			count = -count
+		}
 		col, row := st.winPosToCell(mw.MouseX, mw.MouseY)
-		for i := 0; i < steps; i++ {
+		for i := 0; i < count; i++ {
 			st.session.HandleKey(editor.KeyEvent{
 				Key: "MOUSE",
 				Mouse: &editor.MouseEvent{
@@ -439,8 +444,8 @@ func (st *guiState) handleEvent(ev *sdlEvent, isMac bool) bool {
 					Col:       col,
 					Row:       row,
 					Press:     true,
-					WheelUp:   y > 0,
-					WheelDown: y < 0,
+					WheelUp:   wheelUp,
+					WheelDown: !wheelUp,
 				},
 			})
 		}

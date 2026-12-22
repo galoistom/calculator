@@ -51,9 +51,10 @@ type EditorOptions struct {
 	FontPath             string
 	CJKFontPath          string
 	FontSize             int
-	MacCmdAsMeta         bool
-	CursorTrailMs        int // <0 uses GUI default (180ms); 0 disables
-	CursorTrailThreshold int // <0 uses GUI default (1 cell)
+	MacNoSwapCmdOpt      bool // false (default) swaps Left Command <-> Left Option on macOS
+	InvertScroll         bool // true flips vertical mouse/trackpad scroll direction
+	CursorTrailMs        int  // <0 uses GUI default (180ms); 0 disables
+	CursorTrailThreshold int  // <0 uses GUI default (1 cell)
 	ClipboardWriter      io.Writer
 	OnClipboardSet       func(string)
 }
@@ -193,7 +194,13 @@ func parseEditorCLIArgs(args []string) (EditorOptions, error) {
 				i = nextI
 				continue
 			case arg == "--mac-cmd-meta":
-				opts.MacCmdAsMeta = true
+				opts.MacNoSwapCmdOpt = false
+				continue
+			case arg == "--no-mac-cmd-meta":
+				opts.MacNoSwapCmdOpt = true
+				continue
+			case arg == "--invert-scroll":
+				opts.InvertScroll = true
 				continue
 			case arg == "--cursor-trail-ms" || strings.HasPrefix(arg, "--cursor-trail-ms="):
 				val, nextI, err := extractFlagValue(args, i, "--cursor-trail-ms")
