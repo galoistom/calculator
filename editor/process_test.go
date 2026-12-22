@@ -978,3 +978,26 @@ func TestEshellSession(t *testing.T) {
 		}
 	}
 }
+
+func TestProcessDetachesFromControllingTTY(t *testing.T) {
+	if runtime.GOOS == "js" || runtime.GOOS == "windows" {
+		t.Skip("POSIX session semantics only apply on Unix")
+	}
+	out, code, err := RunShellCommand("", `ps -o pid=,pgid=,sid= -p $$`, 5*time.Second)
+	if err != nil || code != 0 {
+		t.Fatalf("RunShellCommand ps failed: code=%d err=%v out=%q", code, err, out)
+	}
+	fields := strings.Fields(out)
+	if len(fields) != 3 {
+		t.Fatalf("unexpected ps output: %q", out)
+	}
+	pid, pgid, sid := fields[0], fields[1], fields[2]
+	if pid != pgid || pid != sid {
+		t.Fatalf("expected child to lead its own session/pgrp (pid=%s pgid=%s sid=%s)", pid, pgid, sid)
+	}
+	// Because the child has no controlling terminal, opening /dev/tty must fail.
+	_, ttyCode, _ := RunShellCommand("", `: < /dev/tty`, 5*time.Second)
+	if ttyCode == 0 {
+		t.Fatalf("expected /dev/tty open to fail in detached session, got exit 0")
+	}
+}

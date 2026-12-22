@@ -358,12 +358,17 @@ func processEnvWithTerm(base []string) []string {
 	return out
 }
 
-// configureUnixProcessGroup enables SysProcAttr.Setpgid via reflection so this file
-// compiles cleanly across both Unix and Windows under a single !js || !wasm tag.
+// configureUnixProcessGroup starts the child in a new session so it becomes its
+// own process group leader (for group kill via -pid) and detaches from the editor's
+// controlling /dev/tty, preventing background-group SIGTTIN/SIGTTOU stops when
+// tools like fastfetch probe the terminal. Uses reflection so this file compiles
+// cleanly across both Unix and Windows under a single !js || !wasm tag.
 func configureUnixProcessGroup(cmd *exec.Cmd) {
 	attr := &syscall.SysProcAttr{}
 	v := reflect.ValueOf(attr).Elem()
-	if f := v.FieldByName("Setpgid"); f.IsValid() && f.CanSet() && f.Kind() == reflect.Bool {
+	if f := v.FieldByName("Setsid"); f.IsValid() && f.CanSet() && f.Kind() == reflect.Bool {
+		f.SetBool(true)
+	} else if f := v.FieldByName("Setpgid"); f.IsValid() && f.CanSet() && f.Kind() == reflect.Bool {
 		f.SetBool(true)
 	}
 	cmd.SysProcAttr = attr
