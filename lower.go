@@ -12,6 +12,7 @@ type schemeCompiler struct {
 	host, derived *Environment
 	active        Procedure
 	infer         Expr
+	typesEnv      *Environment
 	opt           bool
 	optimizer     Expr
 }
@@ -68,12 +69,31 @@ func compilerWithExpander(standard *Environment, engine *schemeExpander) (*schem
 	c.bridge()
 	return c, nil
 }
-func registerCore(builtins, standard, types *Environment) error {
-	c, err := newCompiler(standard)
-	if err != nil {
-		return err
+func (c *schemeCompiler) ensureTypes() (*Environment, error) {
+	if c.typesEnv != nil {
+		return c.typesEnv, nil
 	}
-	c.infer, err = types.Lookup("infer-program")
+	standard := c.host.parent
+	types, err := newTypeLibrary(standard)
+	if err != nil {
+		return nil, err
+	}
+	infer, err := types.Lookup("infer-program")
+	if err != nil {
+		return nil, err
+	}
+	c.typesEnv = types
+	c.infer = infer
+	for _, name := range typeExports {
+		if value, err := types.Lookup(name); err == nil {
+			standard.Define(name, value)
+		}
+	}
+	return types, nil
+}
+
+func registerCore(builtins, standard *Environment) error {
+	c, err := newCompiler(standard)
 	if err != nil {
 		return err
 	}

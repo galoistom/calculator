@@ -1,0 +1,41 @@
+//go:build gui && (!js || !wasm)
+
+package gui
+
+// Options configures the zero-CGO SDL3 GUI frontend.
+type Options struct {
+	Title                string
+	Width                int
+	Height               int
+	FontPath             string
+	CJKFontPath          string
+	FontSize             int
+	MacNoSwapCmdOpt      bool // false (default) swaps Left Command <-> Left Option on macOS
+	InvertScroll         bool // true flips vertical mouse/trackpad scroll direction
+	CursorTrailMs        int  // <0 uses default (180ms); 0 disables cursor trail
+	CursorTrailThreshold int  // <0 uses default (1 cell)
+	OnOpenFile           func(path string) error
+	OnClipboardReady     func(setter func(text string))
+}
+
+func (o Options) withDefaults() Options {
+	if o.Title == "" {
+		o.Title = "Calculator Emacs"
+	}
+	if o.Width <= 0 {
+		o.Width = 1280
+	}
+	if o.Height <= 0 {
+		o.Height = 800
+	}
+	if o.FontSize <= 0 {
+		o.FontSize = 15
+	}
+	if o.CursorTrailMs < 0 {
+		o.CursorTrailMs = 180
+	}
+	if o.CursorTrailThreshold < 0 {
+		o.CursorTrailThreshold = 1
+	}
+	return o
+}

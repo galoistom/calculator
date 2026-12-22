@@ -578,3 +578,53 @@ func BenchmarkTreeWalkerClosures(b *testing.B) {
 func BenchmarkBytecodeVMClosures(b *testing.B) {
 	benchBytecodeVM(b, benchClosuresCode, "30000")
 }
+
+func TestFastLowerEquivalence(t *testing.T) {
+	cases := []struct {
+		code string
+		want string
+	}{
+		{`(let ((x 10) (y 32)) (+ x y))`, `42`},
+		{`(let loop ((n 5) (acc 0)) (if (= n 0) acc (loop (- n 1) (+ acc n))))`, `15`},
+		{`(let* ((x 10) (x (+ x 5)) (y (* x 2))) (+ x y))`, `45`},
+		{`(letrec ((even (lambda (n) (if (= n 0) #t (odd (- n 1))))) (odd (lambda (n) (if (= n 0) #f (even (- n 1)))))) (list (even 6) (odd 6)))`, `(listof #t #f)`},
+		{`(list (cond) (cond (#f 1) (#f 2)) (cond (#f 1) (else (define a 40) (+ a 2))) (cond ((+ 20 22))) (cond (21 => (lambda (x) (* x 2)))))`, `(listof #f #f 42 42 42)`},
+		{`(list (and) (and 42) (and #t 10 42) (and #t #f (/ 1 0)) (or) (or 42) (or #f 42 (/ 1 0)) (or #f #f 7))`, `(listof #t 42 42 #f #f 42 42 7)`},
+		{`(begin (define (sum a . rest) (fold + a rest)) (sum 10 20 12))`, `42`},
+		{`(let (([a _ b] (values 10 99 32))) (+ a b))`, `42`},
+		{`(let loop (([a b] (values 10 32))) (+ a b))`, `42`},
+		{`(let* ((a 10) (b (+ a 32))) b)`, `42`},
+		// Keyword shadowing in local and top-level scopes
+		{`((lambda (let) (let 41)) (lambda (x) (+ x 1)))`, `42`},
+		{`(begin (define (and x) (+ x 1)) (and 41))`, `42`},
+		{`(let ((cond (lambda (x) (* x 2)))) (cond 21))`, `42`},
+		// Macro fallback paths (match, stream-cons, define-syntax)
+		{`(match (list 10 20 12) [(list a b c) (+ a b c)] [_ 0])`, `42`},
+		{`(stream-take (stream-cons 1 (stream-cons 2 null)) 2)`, `(listof 1 2)`},
+		{`(begin (define-syntax add1 (syntax-rules () ((_ x) (+ x 1)))) (add1 41))`, `42`},
+	}
+	for _, tc := range cases {
+		mustEvalEquiv(t, tc.code, tc.want)
+	}
+
+	// Verify fastLowerToCore directly reports ok=true for pure surface code and ok=false for macros.
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pureExprs := parseSequence(t, `(define (f x) (cond ((= x 0) 0) (else (let ((y (* x 2))) (and (> y 0) y)))))`)
+	if _, ok := fastLowerToCore(pureExprs[0], env); !ok {
+		t.Fatal("expected fastLowerToCore to handle pure define/cond/let/and")
+	}
+	macroExprs := parseSequence(t, `(match 1 [1 42])`)
+	if _, ok := fastLowerToCore(macroExprs[0], env); ok {
+		t.Fatal("expected fastLowerToCore to fall back for macro (match)")
+	}
+
+	// Malformed syntax must still fail cleanly via ExpandCore fallback.
+	for _, bad := range []string{`(let ((x 1) (x 2)) x)`, `(cond (else 1) (#t 2))`, `(if 1 2)`, `(lambda (x x) x)`} {
+		if _, err := CompileSource("<bad>", bad, env); err == nil {
+			t.Errorf("expected error compiling malformed %s", bad)
+		}
+	}
+}

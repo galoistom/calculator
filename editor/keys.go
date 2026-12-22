@@ -6,12 +6,30 @@ import (
 	"unicode/utf8"
 )
 
-// KeyEvent represents a decoded Emacs-style terminal key event.
+// MouseEvent represents a decoded SGR (1006) terminal mouse event.
+// Col and Row are 0-based terminal coordinates.
+type MouseEvent struct {
+	Button    int // 0=left, 1=middle, 2=right, 3=none/motion; 64+=wheel
+	Col       int // 0-based column
+	Row       int // 0-based row
+	Press     bool
+	Release   bool
+	Drag      bool
+	WheelUp   bool
+	WheelDown bool
+	Shift     bool
+	Meta      bool
+	Ctrl      bool
+}
+
+// KeyEvent represents a decoded Emacs-style terminal key or mouse event.
 type KeyEvent struct {
-	Key  string // Emacs notation: "C-f", "M-x", "RET", "UP", "a", "你", etc.
-	Rune rune   // Non-zero for printable character input without Ctrl/Meta modifiers.
-	Ctrl bool
-	Meta bool
+	Key   string // Emacs notation: "C-f", "M-x", "RET", "UP", "MOUSE", "a", "你", etc.
+	Rune  rune   // Non-zero for printable character input without Ctrl/Meta modifiers.
+	Ctrl  bool
+	Meta  bool
+	Shift bool
+	Mouse *MouseEvent // Non-nil when Key == "MOUSE"
 }
 
 // String returns the Emacs key notation for the event.
@@ -193,8 +211,165 @@ func decodeSS3(buf []byte, flush bool) (KeyEvent, int, bool) {
 		return KeyEvent{Key: "HOME"}, 3, false
 	case 'F':
 		return KeyEvent{Key: "END"}, 3, false
+	case 'P':
+		return KeyEvent{Key: "F1"}, 3, false
+	case 'Q':
+		return KeyEvent{Key: "F2"}, 3, false
+	case 'R':
+		return KeyEvent{Key: "F3"}, 3, false
+	case 'S':
+		return KeyEvent{Key: "F4"}, 3, false
 	default:
 		return KeyEvent{Key: "M-O", Meta: true}, 2, false
+	}
+}
+
+func parseSubParamInt(s string) (int, bool) {
+	if idx := strings.IndexByte(s, ':'); idx >= 0 {
+		s = s[:idx]
+	}
+	if s == "" {
+		return 0, false
+	}
+	v, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
+func decodeSGRMouse(params string, final byte) (KeyEvent, bool) {
+	// params starts with '<': "<Cb;Cx;Cy"
+	parts := strings.Split(params[1:], ";")
+	if len(parts) != 3 {
+		return KeyEvent{}, false
+	}
+	cb, err1 := strconv.Atoi(parts[0])
+	cx, err2 := strconv.Atoi(parts[1])
+	cy, err3 := strconv.Atoi(parts[2])
+	if err1 != nil || err2 != nil || err3 != nil {
+		return KeyEvent{}, false
+	}
+	col := cx - 1
+	if col < 0 {
+		col = 0
+	}
+	row := cy - 1
+	if row < 0 {
+		row = 0
+	}
+	me := &MouseEvent{
+		Col:   col,
+		Row:   row,
+		Shift: (cb & 4) != 0,
+		Meta:  (cb & 8) != 0,
+		Ctrl:  (cb & 16) != 0,
+	}
+	if (cb & 64) != 0 {
+		btn := cb & 3
+		me.Button = 64 + btn
+		if btn == 0 {
+			me.WheelUp = true
+		} else if btn == 1 {
+			me.WheelDown = true
+		}
+	} else {
+		me.Button = cb & 3
+		if final == 'm' {
+			me.Release = true
+		} else if (cb & 32) != 0 {
+			me.Drag = true
+		} else {
+			me.Press = true
+		}
+	}
+	return KeyEvent{
+		Key:   "MOUSE",
+		Ctrl:  me.Ctrl,
+		Meta:  me.Meta,
+		Shift: me.Shift,
+		Mouse: me,
+	}, true
+}
+
+func decodeExtendedCodepoint(code, mod int) KeyEvent {
+	modBits := 0
+	if mod > 1 {
+		modBits = mod - 1
+	}
+	shift := (modBits & 1) != 0
+	meta := (modBits & 2) != 0
+	ctrl := (modBits & 4) != 0
+
+	switch code {
+	case 9:
+		return formatNamedModifier("TAB", ctrl, meta, shift)
+	case 13:
+		return formatNamedModifier("RET", ctrl, meta, shift)
+	case 27:
+		return formatNamedModifier("ESC", ctrl, meta, shift)
+	case 127:
+		return formatNamedModifier("DEL", ctrl, meta, shift)
+	case 32:
+		if !ctrl && !meta && !shift {
+			return KeyEvent{Key: " ", Rune: ' '}
+		}
+		return formatNamedModifier("SPC", ctrl, meta, shift)
+	}
+
+	if code < 0x20 || !utf8.ValidRune(rune(code)) {
+		return KeyEvent{}
+	}
+	r := rune(code)
+	if !ctrl && !meta {
+		if shift && r >= 'a' && r <= 'z' {
+			r = r - 'a' + 'A'
+		}
+		return KeyEvent{Key: string(r), Rune: r, Shift: shift}
+	}
+	if ctrl {
+		if r == '@' {
+			return formatNamedModifier("SPC", true, meta, false)
+		}
+		if r >= 'A' && r <= 'Z' {
+			r = r - 'A' + 'a'
+			shift = true
+		}
+		var prefix strings.Builder
+		prefix.WriteString("C-")
+		if meta {
+			prefix.WriteString("M-")
+		}
+		if shift && r >= 'a' && r <= 'z' {
+			prefix.WriteString("S-")
+		}
+		prefix.WriteRune(r)
+		return KeyEvent{Key: prefix.String(), Ctrl: true, Meta: meta, Shift: shift}
+	}
+	// Meta without Ctrl.
+	if shift && r >= 'a' && r <= 'z' {
+		r = r - 'a' + 'A'
+	}
+	return KeyEvent{Key: "M-" + string(r), Meta: true, Shift: shift}
+}
+
+func formatNamedModifier(base string, ctrl, meta, shift bool) KeyEvent {
+	var prefix strings.Builder
+	if ctrl {
+		prefix.WriteString("C-")
+	}
+	if meta {
+		prefix.WriteString("M-")
+	}
+	if shift {
+		prefix.WriteString("S-")
+	}
+	prefix.WriteString(base)
+	return KeyEvent{
+		Key:   prefix.String(),
+		Ctrl:  ctrl,
+		Meta:  meta,
+		Shift: shift,
 	}
 }
 
@@ -210,7 +385,7 @@ func decodeCSI(buf []byte, flush bool) (KeyEvent, int, bool) {
 	i := 2
 	for i < len(buf) && buf[i] >= 0x20 && buf[i] <= 0x3f {
 		i++
-		if i > 32 {
+		if i > 48 {
 			// Guard against malformed runaway CSI sequences.
 			return KeyEvent{Key: "ESC"}, 1, false
 		}
@@ -226,12 +401,52 @@ func decodeCSI(buf []byte, flush bool) (KeyEvent, int, bool) {
 	final := buf[i]
 	consumed := i + 1
 
+	// SGR (1006) mouse reporting: \x1b[<Cb;Cx;CyM or \x1b[<Cb;Cx;Cym
+	if len(params) > 0 && params[0] == '<' && (final == 'M' || final == 'm') {
+		if ev, ok := decodeSGRMouse(params, final); ok {
+			return ev, consumed, false
+		}
+		return KeyEvent{}, consumed, false
+	}
+
+	parts := strings.Split(params, ";")
+
+	// CSI u (Kitty keyboard protocol / fixterms): \x1b[code;mod u
+	if final == 'u' {
+		code, ok := parseSubParamInt(parts[0])
+		if !ok {
+			return KeyEvent{}, consumed, false
+		}
+		mod := 1
+		if len(parts) >= 2 {
+			// Ignore Kitty key-release events (event type 3 in mod:event).
+			if subIdx := strings.IndexByte(parts[1], ':'); subIdx >= 0 {
+				if evType, err := strconv.Atoi(parts[1][subIdx+1:]); err == nil && evType == 3 {
+					return KeyEvent{}, consumed, false
+				}
+			}
+			if m, ok := parseSubParamInt(parts[1]); ok {
+				mod = m
+			}
+		}
+		return decodeExtendedCodepoint(code, mod), consumed, false
+	}
+
+	// xterm modifyOtherKeys: \x1b[27;mod;code~
+	if final == '~' && len(parts) == 3 && parts[0] == "27" {
+		mod, ok1 := parseSubParamInt(parts[1])
+		code, ok2 := parseSubParamInt(parts[2])
+		if ok1 && ok2 {
+			return decodeExtendedCodepoint(code, mod), consumed, false
+		}
+		return KeyEvent{}, consumed, false
+	}
+
 	baseKey := ""
 	modCode := 0
 
-	parts := strings.Split(params, ";")
 	if len(parts) >= 2 {
-		if m, err := strconv.Atoi(parts[len(parts)-1]); err == nil {
+		if m, ok := parseSubParamInt(parts[len(parts)-1]); ok {
 			modCode = m
 		}
 	}
@@ -249,13 +464,25 @@ func decodeCSI(buf []byte, flush bool) (KeyEvent, int, bool) {
 		baseKey = "HOME"
 	case 'F':
 		baseKey = "END"
+	case 'P':
+		baseKey = "F1"
+	case 'Q':
+		baseKey = "F2"
+	case 'R':
+		if params == "" || params == "1" || strings.HasPrefix(params, "1;") {
+			baseKey = "F3"
+		}
+	case 'S':
+		baseKey = "F4"
 	case 'Z':
-		return KeyEvent{Key: "S-TAB"}, consumed, false
+		return KeyEvent{Key: "S-TAB", Shift: true}, consumed, false
 	case '~':
-		code, _ := strconv.Atoi(parts[0])
+		code, _ := parseSubParamInt(parts[0])
 		switch code {
 		case 1, 7:
 			baseKey = "HOME"
+		case 2:
+			baseKey = "INSERT"
 		case 3:
 			baseKey = "DELETE"
 		case 4, 8:
@@ -264,6 +491,30 @@ func decodeCSI(buf []byte, flush bool) (KeyEvent, int, bool) {
 			baseKey = "PGUP"
 		case 6:
 			baseKey = "PGDN"
+		case 11:
+			baseKey = "F1"
+		case 12:
+			baseKey = "F2"
+		case 13:
+			baseKey = "F3"
+		case 14:
+			baseKey = "F4"
+		case 15:
+			baseKey = "F5"
+		case 17:
+			baseKey = "F6"
+		case 18:
+			baseKey = "F7"
+		case 19:
+			baseKey = "F8"
+		case 20:
+			baseKey = "F9"
+		case 21:
+			baseKey = "F10"
+		case 23:
+			baseKey = "F11"
+		case 24:
+			baseKey = "F12"
 		}
 	}
 
@@ -279,20 +530,5 @@ func applyCSIModifier(base string, mod int) KeyEvent {
 		return KeyEvent{Key: base}
 	}
 	bits := mod - 1
-	var prefix strings.Builder
-	ev := KeyEvent{}
-	if bits&4 != 0 {
-		prefix.WriteString("C-")
-		ev.Ctrl = true
-	}
-	if bits&2 != 0 {
-		prefix.WriteString("M-")
-		ev.Meta = true
-	}
-	if bits&1 != 0 {
-		prefix.WriteString("S-")
-	}
-	prefix.WriteString(base)
-	ev.Key = prefix.String()
-	return ev
+	return formatNamedModifier(base, (bits&4) != 0, (bits&2) != 0, (bits&1) != 0)
 }

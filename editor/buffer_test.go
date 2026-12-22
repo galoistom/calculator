@@ -478,3 +478,245 @@ func BenchmarkBuffer50MB(b *testing.B) {
 		}
 	})
 }
+
+func TestBufferWordOperations(t *testing.T) {
+	b := NewBuffer("words", "  hello_world123, 你好世界! café-42")
+	b.SetPoint(0)
+
+	// ForwardWord across ASCII, punctuation, CJK, and accented Unicode.
+	p1 := b.ForwardWord()
+	if got := b.ReadAt(0, p1); got != "  hello" {
+		t.Fatalf("ForwardWord #1 = %q, want %q", got, "  hello")
+	}
+	p2 := b.ForwardWord()
+	if got := b.ReadAt(p1, p2-p1); got != "_world123" {
+		t.Fatalf("ForwardWord #2 = %q, want %q", got, "_world123")
+	}
+	p3 := b.ForwardWord()
+	if got := b.ReadAt(p2, p3-p2); got != ", 你好世界" {
+		t.Fatalf("ForwardWord #3 = %q, want %q", got, ", 你好世界")
+	}
+	p4 := b.ForwardWord()
+	if got := b.ReadAt(p3, p4-p3); got != "! café" {
+		t.Fatalf("ForwardWord #4 = %q, want %q", got, "! café")
+	}
+	p5 := b.ForwardWord()
+	if got := b.ReadAt(p4, p5-p4); got != "-42" {
+		t.Fatalf("ForwardWord #5 = %q, want %q", got, "-42")
+	}
+	if p5 != b.Len() {
+		t.Fatalf("expected EOF, got %d vs %d", p5, b.Len())
+	}
+
+	// BackwardWord reverses cleanly.
+	bp1 := b.BackwardWord()
+	if got := b.ReadAt(bp1, b.Len()-bp1); got != "42" {
+		t.Fatalf("BackwardWord #1 suffix = %q, want %q", got, "42")
+	}
+	bp2 := b.BackwardWord()
+	if got := b.ReadAt(bp2, bp1-bp2); got != "café-" {
+		t.Fatalf("BackwardWord #2 slice = %q, want %q", got, "café-")
+	}
+
+	// MarkWord sets mark at end of next word without moving point, and repeats extend.
+	b.SetPoint(0)
+	ms, me := b.MarkWord()
+	if ms != 0 || b.Point() != 0 || b.ReadAt(ms, me-ms) != "  hello" {
+		t.Fatalf("MarkWord #1 = (%d,%d) text=%q point=%d", ms, me, b.ReadAt(ms, me-ms), b.Point())
+	}
+	if b.RegionText() != "  hello" {
+		t.Fatalf("RegionText after MarkWord #1 = %q", b.RegionText())
+	}
+	ms2, me2 := b.MarkWord()
+	if ms2 != 0 || b.Point() != 0 || b.RegionText() != "  hello_world123" || b.ReadAt(ms2, me2-ms2) != "  hello_world123" {
+		t.Fatalf("MarkWord #2 = (%d,%d) region=%q point=%d", ms2, me2, b.RegionText(), b.Point())
+	}
+	ms3, me3 := b.MarkWord()
+	if ms3 != 0 || b.Point() != 0 || b.RegionText() != "  hello_world123, 你好世界" || b.ReadAt(ms3, me3-ms3) != "  hello_world123, 你好世界" {
+		t.Fatalf("MarkWord #3 = (%d,%d) region=%q point=%d", ms3, me3, b.RegionText(), b.Point())
+	}
+	// MarkWordN(-1, true) shrinks back one word from the active mark.
+	if _, _ = b.MarkWordN(-1, true); b.Point() != 0 || b.RegionText() != "  hello_world123, " {
+		t.Fatalf("RegionText after MarkWordN(-1, true) = %q, point=%d", b.RegionText(), b.Point())
+	}
+	// After ClearMark, MarkWord starts fresh from point.
+	b.ClearMark()
+	if ms, me := b.MarkWord(); ms != 0 || b.ReadAt(ms, me-ms) != "  hello" || b.RegionText() != "  hello" {
+		t.Fatalf("MarkWord after ClearMark = (%d,%d) region=%q", ms, me, b.RegionText())
+	}
+
+	// KillWord and BackwardKillWord.
+	b2 := NewBuffer("kw", "alpha beta gamma")
+	b2.SetPoint(0)
+	if killed := b2.KillWord(); killed != "alpha" {
+		t.Fatalf("KillWord = %q, want alpha", killed)
+	}
+	if b2.Text() != " beta gamma" {
+		t.Fatalf("Text after KillWord = %q", b2.Text())
+	}
+	b2.BufferEnd()
+	if killed := b2.BackwardKillWord(); killed != "gamma" {
+		t.Fatalf("BackwardKillWord = %q, want gamma", killed)
+	}
+	if b2.Text() != " beta " {
+		t.Fatalf("Text after BackwardKillWord = %q", b2.Text())
+	}
+	if !b2.Undo() || b2.Text() != " beta gamma" {
+		t.Fatalf("Undo BackwardKillWord failed: %q", b2.Text())
+	}
+	assertAVLInvariants(t, b2)
+}
+
+func TestBufferLineAndBufferOps(t *testing.T) {
+	b := NewBuffer("lines", "  \t indented\nsecond\n\nlast")
+	b.SetPoint(1)
+	if pos := b.BackToIndentation(); pos != 4 || b.ReadAt(pos, 8) != "indented" {
+		t.Fatalf("BackToIndentation = %d (%q)", pos, b.ReadAt(pos, 8))
+	}
+
+	if got := b.BufferEnd(); got != b.Len() {
+		t.Fatalf("BufferEnd = %d, want %d", got, b.Len())
+	}
+	if got := b.BufferStart(); got != 0 {
+		t.Fatalf("BufferStart = %d, want 0", got)
+	}
+
+	// CountLinesInRange
+	b3 := NewBuffer("cnt", "a\nb\nc")
+	cases := [][3]int{
+		{0, 0, 0},
+		{0, 1, 1}, // "a"
+		{0, 2, 1}, // "a\n"
+		{0, 3, 2}, // "a\nb"
+		{0, 4, 2}, // "a\nb\n"
+		{0, 5, 3}, // "a\nb\nc"
+		{5, 0, 3}, // reversed range
+		{2, 4, 1}, // "b\n"
+	}
+	for _, tc := range cases {
+		if got := b3.CountLinesInRange(tc[0], tc[1]); got != tc[2] {
+			t.Errorf("CountLinesInRange(%d,%d) = %d, want %d", tc[0], tc[1], got, tc[2])
+		}
+	}
+
+	// KillWholeLine on middle line, empty line, and last line.
+	b.SetPoint(len("  \t indented\n") + 2) // inside "second"
+	if killed := b.KillWholeLine(); killed != "second\n" {
+		t.Fatalf("KillWholeLine middle = %q, want %q", killed, "second\n")
+	}
+	if b.Text() != "  \t indented\n\nlast" {
+		t.Fatalf("after middle KillWholeLine: %q", b.Text())
+	}
+	// Empty line
+	if killed := b.KillWholeLine(); killed != "\n" {
+		t.Fatalf("KillWholeLine empty = %q, want newline", killed)
+	}
+	if b.Text() != "  \t indented\nlast" {
+		t.Fatalf("after empty KillWholeLine: %q", b.Text())
+	}
+	// Last line without trailing newline
+	if killed := b.KillWholeLine(); killed != "last" {
+		t.Fatalf("KillWholeLine last = %q, want last", killed)
+	}
+	if b.Text() != "  \t indented\n" {
+		t.Fatalf("after last KillWholeLine: %q", b.Text())
+	}
+	assertAVLInvariants(t, b)
+}
+
+func TestBufferCaseTransformsSingleUndo(t *testing.T) {
+	b := NewBuffer("case", "hello world café")
+	if !b.UpcaseRange(0, b.Len()) {
+		t.Fatal("UpcaseRange expected true")
+	}
+	if b.Text() != "HELLO WORLD CAFÉ" {
+		t.Fatalf("UpcaseRange = %q", b.Text())
+	}
+	// Idempotent call returns false.
+	if b.UpcaseRange(0, b.Len()) {
+		t.Fatal("UpcaseRange on already uppercase should return false")
+	}
+	// Single undo restores original.
+	if !b.Undo() || b.Text() != "hello world café" {
+		t.Fatalf("single Undo of UpcaseRange failed: %q", b.Text())
+	}
+
+	if !b.CapitalizeRange(0, b.Len()) {
+		t.Fatal("CapitalizeRange expected true")
+	}
+	if b.Text() != "Hello World Café" {
+		t.Fatalf("CapitalizeRange = %q", b.Text())
+	}
+	if !b.DowncaseRange(0, 5) {
+		t.Fatal("DowncaseRange expected true")
+	}
+	if b.Text() != "hello World Café" {
+		t.Fatalf("DowncaseRange = %q", b.Text())
+	}
+	if !b.Undo() || b.Text() != "Hello World Café" {
+		t.Fatalf("single Undo of DowncaseRange failed: %q", b.Text())
+	}
+	if !b.Undo() || b.Text() != "hello world café" {
+		t.Fatalf("single Undo of CapitalizeRange failed: %q", b.Text())
+	}
+	assertAVLInvariants(t, b)
+}
+
+func TestBufferReadOnlyOverwriteAndANSIStyles(t *testing.T) {
+	b := NewBuffer("ro", "abc\ndef")
+	b.SetPoint(1)
+	b.SetReadOnly(true)
+	if !b.ReadOnly() || !b.IsReadOnly() {
+		t.Fatal("expected ReadOnly() and IsReadOnly() true")
+	}
+	b.Insert(0, "X")
+	b.Delete(0, 2)
+	b.InsertChar('Z')
+	if b.KillLine() != "" || b.KillWholeLine() != "" || b.KillWord() != "" ||
+		b.BackwardKillWord() != "" || b.DeleteForwardChar() != "" || b.DeleteBackwardChar() != "" {
+		t.Fatal("read-only buffer must return empty on kill/delete helpers")
+	}
+	if b.UpcaseRange(0, 3) || b.DowncaseRange(0, 3) || b.CapitalizeRange(0, 3) {
+		t.Fatal("read-only buffer must reject case transforms")
+	}
+	if b.Text() != "abc\ndef" || b.Dirty() {
+		t.Fatalf("read-only buffer was mutated: %q dirty=%v", b.Text(), b.Dirty())
+	}
+
+	// Overwrite mode: replaces next rune on same line, inserts at EOL / newline.
+	b.SetReadOnly(false)
+	b.SetOverwriteMode(true)
+	if !b.OverwriteMode() {
+		t.Fatal("expected OverwriteMode true")
+	}
+	b2 := NewBuffer("ov", "a你c\nend")
+	b2.SetOverwriteMode(true)
+	b2.SetPoint(1) // before '你'
+	b2.InsertChar('X')
+	if b2.Text() != "aXc\nend" {
+		t.Fatalf("overwrite multi-byte rune failed: %q", b2.Text())
+	}
+	// Single undo restores '你'.
+	if !b2.Undo() || b2.Text() != "a你c\nend" {
+		t.Fatalf("undo of overwrite InsertChar failed: %q", b2.Text())
+	}
+	// At EOL before '\n', InsertChar inserts rather than overwriting '\n'.
+	b2.SetPoint(len("a你c"))
+	b2.InsertChar('!')
+	if b2.Text() != "a你c!\nend" {
+		t.Fatalf("overwrite at EOL must not eat newline: %q", b2.Text())
+	}
+	// Newline always inserts.
+	b2.SetPoint(0)
+	b2.InsertChar('\n')
+	if b2.Text() != "\na你c!\nend" {
+		t.Fatalf("overwrite newline must insert: %q", b2.Text())
+	}
+
+	// ANSIStyles storage.
+	spans := [][]Span{{{Start: 0, End: 3, FG: DraculaTheme.Green}}}
+	b.SetANSIStyles(spans)
+	if got := b.ANSIStyles(); len(got) != 1 || len(got[0]) != 1 || got[0][0].FG != DraculaTheme.Green {
+		t.Fatalf("ANSIStyles mismatch: %+v", got)
+	}
+}

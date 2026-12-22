@@ -23,10 +23,13 @@ type TTY struct {
 	in  *os.File
 	out *os.File
 
-	mu    sync.Mutex
-	raw   bool
-	orig  syscall.Termios
-	rawFd int
+	mu        sync.Mutex
+	raw       bool
+	orig      syscall.Termios
+	rawFd     int
+	mouseMode int
+	ownsIn    bool
+	inClosed  bool
 }
 
 // NewTTY creates a TTY wrapper around in and out (defaulting to os.Stdin/os.Stdout).
@@ -38,6 +41,30 @@ func NewTTY(in, out *os.File) *TTY {
 		out = os.Stdout
 	}
 	return &TTY{in: in, out: out}
+}
+
+// OpenControllingTTY returns a TTY suitable for interactive keyboard input even when
+// os.Stdin is a pipe (e.g., Kitty pager mode). When os.Stdin is not a terminal, it opens
+// /dev/tty for keyboard input while keeping os.Stdout for display; the opened /dev/tty
+// descriptor is closed automatically on Restore() or Close().
+func OpenControllingTTY() (*TTY, error) {
+	if os.Stdin != nil {
+		if _, err := ioctlGetTermios(int(os.Stdin.Fd())); err == nil {
+			return NewTTY(os.Stdin, os.Stdout), nil
+		}
+	}
+	f, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		f, err = os.OpenFile("/dev/tty", os.O_RDONLY, 0)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &TTY{
+		in:     f,
+		out:    os.Stdout,
+		ownsIn: true,
+	}, nil
 }
 
 func ioctlGetTermios(fd int) (syscall.Termios, error) {
@@ -109,16 +136,34 @@ func (t *TTY) EnterRaw() error {
 	return nil
 }
 
-// Restore restores the terminal's original termios state. Safe to call repeatedly.
+// Restore restores the terminal's original termios state, disables mouse reporting
+// if enabled, and closes any /dev/tty descriptor opened by OpenControllingTTY.
+// Safe to call repeatedly.
 func (t *TTY) Restore() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.raw {
-		return nil
+	var firstErr error
+	if err := t.disableMouseLocked(false); err != nil && firstErr == nil {
+		firstErr = err
 	}
-	err := ioctlSetTermios(t.rawFd, &t.orig)
-	t.raw = false
-	return err
+	if t.raw {
+		if err := ioctlSetTermios(t.rawFd, &t.orig); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		t.raw = false
+	}
+	if t.ownsIn && !t.inClosed && t.in != nil {
+		if err := t.in.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		t.inClosed = true
+	}
+	return firstErr
+}
+
+// Close restores terminal state and closes any controlling /dev/tty opened by OpenControllingTTY.
+func (t *TTY) Close() error {
+	return t.Restore()
 }
 
 // Size queries the terminal window size via TIOCGWINSZ.

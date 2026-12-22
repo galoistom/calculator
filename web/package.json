@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "sh build.sh",
+    "serve": "node serve.mjs",
     "test": "npm run build && node test.mjs"
   },
   "dependencies": {

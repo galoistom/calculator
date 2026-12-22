@@ -172,3 +172,29 @@ func TestScreenUltraLongLineClippingSpeed(t *testing.T) {
 		t.Fatal("HighlightLine should be skipped for lines exceeding MaxHighlightLineBytes")
 	}
 }
+
+func TestScreenTransparentBackground(t *testing.T) {
+	scr := NewScreen(20, 3)
+	scr.Clear(DraculaTheme.FG, TransparentColor)
+	scr.SetText(0, 0, 20, "plain", DraculaTheme.FG, TransparentColor, AttrNone)
+	// Badge with solid purple background followed by transparent cell.
+	scr.SetText(6, 0, 5, "BADGE", DraculaTheme.Chrome, DraculaTheme.Purple, AttrBold)
+	scr.SetText(12, 0, 4, "back", DraculaTheme.FG, TransparentColor, AttrNone)
+
+	var out bytes.Buffer
+	if _, err := scr.Flush(&out); err != nil {
+		t.Fatal(err)
+	}
+	s := out.String()
+	if !strings.Contains(s, "\x1b[49m") {
+		t.Fatalf("expected SGR 49 (\\x1b[49m) for transparent background, got %q", s)
+	}
+	// Must contain purple BG for BADGE and a subsequent \x1b[49m after BADGE.
+	badgeIdx := strings.Index(s, "BADGE")
+	if badgeIdx < 0 {
+		t.Fatalf("expected BADGE in output, got %q", s)
+	}
+	if !strings.Contains(s[badgeIdx:], "\x1b[49m") {
+		t.Fatalf("expected \\x1b[49m after colored BADGE to restore transparent bg, got %q", s[badgeIdx:])
+	}
+}

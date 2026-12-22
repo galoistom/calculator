@@ -82,13 +82,19 @@ divider.onkeydown = event => {
 }
 function theme(dark) {
   document.documentElement.classList.toggle("dark", dark)
-  $("#theme").setAttribute("aria-pressed", dark)
+  const toggle = $("#theme")
+  toggle.setAttribute("aria-pressed", dark)
+  const label = dark ? "Switch to light theme" : "Switch to Dracula dark theme"
+  toggle.title = label
+  toggle.setAttribute("aria-label", label)
+  const meta = document.querySelector('meta[name="theme-color"]')
+  if (meta) meta.setAttribute("content", dark ? "#282a36" : "#f8f8f2")
 }
 $("#theme").onclick = () => {
   const dark = !document.documentElement.classList.contains("dark")
   theme(dark)
   write("dark", dark)
 }
-theme(read("dark", matchMedia("(prefers-color-scheme: dark)").matches))
+theme(read("dark", true))
 narrow.addEventListener("change", layout)
 layout()

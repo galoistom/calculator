@@ -6,6 +6,7 @@
 !/stdlib/*.scm
 !/stdlib/types/*.scm
 !/stdlib/expander/*.scm
+!/stdlib/editor/*.scm
 !/examples/desugar.scm
 !/examples/tree.scm
 !/examples/syntax-case.scm
@@ -19,3 +20,5 @@ TAGS
 !web/*.html
 web/node_modules/
 web/dist/
+codex-work.md
+calculator-gui*

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -216,6 +217,10 @@ type Buffer struct {
 	groupDepth    int
 	activeGroup   *undoGroup
 	coalesceBreak bool
+
+	readOnly      bool
+	overwriteMode bool
+	ansiStyles    [][]Span
 }
 
 func indexNewlines(data []byte) []int {
@@ -334,6 +339,36 @@ func (b *Buffer) SetPath(path string) { b.path = path }
 
 // Dirty reports whether the buffer has unsaved edits.
 func (b *Buffer) Dirty() bool { return b.revision != b.savedRevision }
+
+// Revision returns the monotonic edit revision counter for cache invalidation.
+func (b *Buffer) Revision() uint64 { return b.revision }
+
+// MarkSaved marks the current buffer revision as clean (saved/reverted).
+func (b *Buffer) MarkSaved() {
+	b.savedRevision = b.revision
+	b.coalesceBreak = true
+}
+
+// ReadOnly reports whether the buffer rejects mutating edits.
+func (b *Buffer) ReadOnly() bool { return b.readOnly }
+
+// IsReadOnly reports whether the buffer rejects mutating edits.
+func (b *Buffer) IsReadOnly() bool { return b.readOnly }
+
+// SetReadOnly toggles read-only mode on the buffer.
+func (b *Buffer) SetReadOnly(ro bool) { b.readOnly = ro }
+
+// OverwriteMode reports whether single-rune typing replaces the next rune on the same line.
+func (b *Buffer) OverwriteMode() bool { return b.overwriteMode }
+
+// SetOverwriteMode toggles overwrite mode on the buffer.
+func (b *Buffer) SetOverwriteMode(ow bool) { b.overwriteMode = ow }
+
+// ANSIStyles returns the per-line ANSI style spans attached to the buffer, if any.
+func (b *Buffer) ANSIStyles() [][]Span { return b.ansiStyles }
+
+// SetANSIStyles attaches per-line ANSI style spans to the buffer for automatic rendering.
+func (b *Buffer) SetANSIStyles(styles [][]Span) { b.ansiStyles = styles }
 
 // Len returns the total byte length of the buffer.
 func (b *Buffer) Len() int { return nodeBytes(b.root) }
@@ -556,8 +591,9 @@ func (b *Buffer) BreakUndoBoundary() {
 }
 
 // Insert inserts text at byte offset (clamped to [0, Len()]).
+// No-op when the buffer is read-only.
 func (b *Buffer) Insert(offset int, text string) {
-	if len(text) == 0 {
+	if b.readOnly || len(text) == 0 {
 		return
 	}
 	offset = clampOffset(offset, b.Len())
@@ -592,9 +628,10 @@ func (b *Buffer) Insert(offset int, text string) {
 }
 
 // Delete removes length bytes starting at byte offset (clamped to buffer bounds).
+// No-op when the buffer is read-only.
 func (b *Buffer) Delete(offset, length int) {
 	total := b.Len()
-	if length <= 0 || total == 0 {
+	if b.readOnly || length <= 0 || total == 0 {
 		return
 	}
 	offset = clampOffset(offset, total)
@@ -648,8 +685,11 @@ func (b *Buffer) CanUndo() bool { return len(b.undoStack) > 0 }
 // CanRedo reports whether a redo operation is available.
 func (b *Buffer) CanRedo() bool { return len(b.redoStack) > 0 }
 
-// Undo reverts the most recent undo group. Returns false if nothing to undo.
+// Undo reverts the most recent undo group. Returns false if nothing to undo or read-only.
 func (b *Buffer) Undo() bool {
+	if b.readOnly {
+		return false
+	}
 	if b.groupDepth > 0 && b.activeGroup != nil && len(b.activeGroup.ops) > 0 {
 		b.undoStack = append(b.undoStack, *b.activeGroup)
 		b.activeGroup = nil
@@ -682,9 +722,9 @@ func (b *Buffer) Undo() bool {
 	return true
 }
 
-// Redo reapplies the most recently undone group. Returns false if nothing to redo.
+// Redo reapplies the most recently undone group. Returns false if nothing to redo or read-only.
 func (b *Buffer) Redo() bool {
-	if len(b.redoStack) == 0 {
+	if b.readOnly || len(b.redoStack) == 0 {
 		return false
 	}
 	group := b.redoStack[len(b.redoStack)-1]
@@ -1256,6 +1296,9 @@ func (b *Buffer) LineEnd() int {
 // KillLine implements Emacs C-k: deletes from Point to end of line, or deletes the
 // newline if Point is already at end of line. Returns the killed text.
 func (b *Buffer) KillLine() string {
+	if b.readOnly {
+		return ""
+	}
 	total := b.Len()
 	if b.point >= total {
 		return ""
@@ -1281,7 +1324,7 @@ func (b *Buffer) KillLine() string {
 
 // DeleteForwardChar deletes one UTF-8 rune after Point (C-d) and returns it.
 func (b *Buffer) DeleteForwardChar() string {
-	if b.point >= b.Len() {
+	if b.readOnly || b.point >= b.Len() {
 		return ""
 	}
 	next := b.nextRuneOffset(b.point)
@@ -1292,11 +1335,339 @@ func (b *Buffer) DeleteForwardChar() string {
 
 // DeleteBackwardChar deletes one UTF-8 rune before Point (DEL) and returns it.
 func (b *Buffer) DeleteBackwardChar() string {
-	if b.point <= 0 {
+	if b.readOnly || b.point <= 0 {
 		return ""
 	}
 	prev := b.prevRuneOffset(b.point)
 	deleted := b.ReadAt(prev, b.point-prev)
 	b.Delete(prev, b.point-prev)
 	return deleted
+}
+
+// InsertChar inserts a single rune at Point. When OverwriteMode is enabled and r is not '\n',
+// it replaces the next rune on the same line instead of inserting before it.
+func (b *Buffer) InsertChar(r rune) {
+	if b.readOnly {
+		return
+	}
+	s := string(r)
+	if b.overwriteMode && r != '\n' && b.point < b.Len() {
+		if ch, ok := b.byteAt(b.point); ok && ch != '\n' {
+			pos := b.point
+			next := b.nextRuneOffset(pos)
+			b.BeginUndoGroup()
+			b.Delete(pos, next-pos)
+			b.Insert(pos, s)
+			b.EndUndoGroup()
+			return
+		}
+	}
+	b.Insert(b.point, s)
+}
+
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+func (b *Buffer) runeAt(offset int) (r rune, size int, ok bool) {
+	total := b.Len()
+	if offset < 0 || offset >= total {
+		return 0, 0, false
+	}
+	var buf [utf8.UTFMax]byte
+	raw := b.ReadBytes(offset, utf8.UTFMax, buf[:0])
+	if len(raw) == 0 {
+		return 0, 0, false
+	}
+	r, size = utf8.DecodeRune(raw)
+	if size <= 0 {
+		size = 1
+	}
+	return r, size, true
+}
+
+func (b *Buffer) prevRuneAt(offset int) (r rune, size int, ok bool) {
+	if offset <= 0 {
+		return 0, 0, false
+	}
+	start := offset - utf8.UTFMax
+	if start < 0 {
+		start = 0
+	}
+	var buf [utf8.UTFMax]byte
+	raw := b.ReadBytes(start, offset-start, buf[:0])
+	if len(raw) == 0 {
+		return 0, 0, false
+	}
+	r, size = utf8.DecodeLastRune(raw)
+	if size <= 0 {
+		size = 1
+	}
+	return r, size, true
+}
+
+func (b *Buffer) forwardWordOffset(offset int) int {
+	total := b.Len()
+	pos := clampOffset(offset, total)
+	// Skip non-word runes.
+	for pos < total {
+		r, sz, ok := b.runeAt(pos)
+		if !ok || isWordRune(r) {
+			break
+		}
+		pos += sz
+	}
+	// Consume word runes.
+	for pos < total {
+		r, sz, ok := b.runeAt(pos)
+		if !ok || !isWordRune(r) {
+			break
+		}
+		pos += sz
+	}
+	return pos
+}
+
+func (b *Buffer) backwardWordOffset(offset int) int {
+	pos := clampOffset(offset, b.Len())
+	// Skip non-word runes backward.
+	for pos > 0 {
+		r, sz, ok := b.prevRuneAt(pos)
+		if !ok || isWordRune(r) {
+			break
+		}
+		pos -= sz
+	}
+	// Consume word runes backward.
+	for pos > 0 {
+		r, sz, ok := b.prevRuneAt(pos)
+		if !ok || !isWordRune(r) {
+			break
+		}
+		pos -= sz
+	}
+	return pos
+}
+
+// ForwardWord moves Point forward to the end of the next Unicode word (M-f).
+func (b *Buffer) ForwardWord() int {
+	b.point = b.forwardWordOffset(b.point)
+	b.goalCol = -1
+	b.coalesceBreak = true
+	return b.point
+}
+
+// BackwardWord moves Point backward to the start of the previous Unicode word (M-b).
+func (b *Buffer) BackwardWord() int {
+	b.point = b.backwardWordOffset(b.point)
+	b.goalCol = -1
+	b.coalesceBreak = true
+	return b.point
+}
+
+// KillWord deletes from Point to the end of the next Unicode word (M-d) and returns the killed text.
+func (b *Buffer) KillWord() string {
+	if b.readOnly {
+		return ""
+	}
+	start := b.point
+	end := b.forwardWordOffset(start)
+	if end <= start {
+		return ""
+	}
+	b.BreakUndoBoundary()
+	killed := b.ReadAt(start, end-start)
+	b.Delete(start, end-start)
+	b.BreakUndoBoundary()
+	return killed
+}
+
+// BackwardKillWord deletes from the start of the previous Unicode word to Point (M-DEL) and returns the killed text.
+func (b *Buffer) BackwardKillWord() string {
+	if b.readOnly {
+		return ""
+	}
+	end := b.point
+	start := b.backwardWordOffset(end)
+	if start >= end {
+		return ""
+	}
+	b.BreakUndoBoundary()
+	killed := b.ReadAt(start, end-start)
+	b.Delete(start, end-start)
+	b.BreakUndoBoundary()
+	return killed
+}
+
+// MarkWord sets or extends Mark forward by one Unicode word without moving Point (M-e / M-@),
+// returning the ordered byte range [start, end).
+func (b *Buffer) MarkWord() (start, end int) {
+	return b.MarkWordN(1, false)
+}
+
+// MarkWordN sets or extends Mark by n Unicode words without moving Point,
+// returning the ordered byte range [start, end). When Mark is already active and
+// either forceExtend is true or Mark is already on the same side of Point as n,
+// it extends from the current Mark position instead of restarting from Point.
+func (b *Buffer) MarkWordN(n int, forceExtend bool) (start, end int) {
+	if n == 0 {
+		if !b.markActive {
+			b.SetMark(b.point)
+		}
+		s, e, _ := b.Region()
+		return s, e
+	}
+	extend := b.markActive && (forceExtend || (n > 0 && b.mark >= b.point) || (n < 0 && b.mark <= b.point))
+	pos := b.point
+	if extend {
+		pos = b.mark
+	}
+	if n > 0 {
+		for i := 0; i < n; i++ {
+			pos = b.forwardWordOffset(pos)
+		}
+	} else {
+		for i := 0; i < -n; i++ {
+			pos = b.backwardWordOffset(pos)
+		}
+	}
+	b.SetMark(pos)
+	s, e, _ := b.Region()
+	return s, e
+}
+
+// KillWholeLine deletes the entire current line including its trailing newline if present.
+func (b *Buffer) KillWholeLine() string {
+	if b.readOnly {
+		return ""
+	}
+	line := b.OffsetToLine(b.point)
+	start, end := b.LineBounds(line)
+	if ch, ok := b.byteAt(end); ok && ch == '\n' {
+		end++
+	}
+	if end <= start {
+		return ""
+	}
+	b.BreakUndoBoundary()
+	killed := b.ReadAt(start, end-start)
+	b.Delete(start, end-start)
+	b.point = clampOffset(start, b.Len())
+	b.goalCol = -1
+	b.BreakUndoBoundary()
+	return killed
+}
+
+// BackToIndentation moves Point to the first non-whitespace character on the current line (M-m).
+func (b *Buffer) BackToIndentation() int {
+	line := b.OffsetToLine(b.point)
+	start, end := b.LineBounds(line)
+	pos := start
+	for pos < end {
+		r, sz, ok := b.runeAt(pos)
+		if !ok || !unicode.IsSpace(r) {
+			break
+		}
+		pos += sz
+	}
+	b.point = pos
+	b.goalCol = -1
+	b.coalesceBreak = true
+	return b.point
+}
+
+// BufferStart moves Point to the beginning of the buffer (M-<).
+func (b *Buffer) BufferStart() int {
+	b.point = 0
+	b.goalCol = -1
+	b.coalesceBreak = true
+	return 0
+}
+
+// BufferEnd moves Point to the end of the buffer (M->).
+func (b *Buffer) BufferEnd() int {
+	b.point = b.Len()
+	b.goalCol = -1
+	b.coalesceBreak = true
+	return b.point
+}
+
+// CountLinesInRange returns the number of lines spanned by the byte range [start, end)
+// (following Emacs count-lines semantics) in O(log P) time.
+func (b *Buffer) CountLinesInRange(start, end int) int {
+	total := b.Len()
+	start = clampOffset(start, total)
+	end = clampOffset(end, total)
+	if start > end {
+		start, end = end, start
+	}
+	if start == end {
+		return 0
+	}
+	lines := b.OffsetToLine(end) - b.OffsetToLine(start)
+	if ch, ok := b.byteAt(end - 1); !ok || ch != '\n' {
+		lines++
+	}
+	return lines
+}
+
+func (b *Buffer) transformRange(start, end int, fn func(string) string) bool {
+	if b.readOnly {
+		return false
+	}
+	total := b.Len()
+	start = clampOffset(start, total)
+	end = clampOffset(end, total)
+	if start > end {
+		start, end = end, start
+	}
+	start = b.snapToRuneStart(start)
+	end = b.snapToRuneStart(end)
+	if end <= start {
+		return false
+	}
+	orig := b.ReadAt(start, end-start)
+	next := fn(orig)
+	if next == orig {
+		return false
+	}
+	b.BeginUndoGroup()
+	b.Delete(start, end-start)
+	b.Insert(start, next)
+	b.EndUndoGroup()
+	return true
+}
+
+// UpcaseRange converts all runes in [start, end) to uppercase in a single undo group.
+func (b *Buffer) UpcaseRange(start, end int) bool {
+	return b.transformRange(start, end, strings.ToUpper)
+}
+
+// DowncaseRange converts all runes in [start, end) to lowercase in a single undo group.
+func (b *Buffer) DowncaseRange(start, end int) bool {
+	return b.transformRange(start, end, strings.ToLower)
+}
+
+// CapitalizeRange capitalizes the first rune of each Unicode word in [start, end)
+// and lowercases the remaining word runes, in a single undo group.
+func (b *Buffer) CapitalizeRange(start, end int) bool {
+	return b.transformRange(start, end, func(s string) string {
+		var sb strings.Builder
+		sb.Grow(len(s))
+		inWord := false
+		for _, r := range s {
+			if isWordRune(r) {
+				if !inWord {
+					sb.WriteRune(unicode.ToTitle(r))
+					inWord = true
+				} else {
+					sb.WriteRune(unicode.ToLower(r))
+				}
+			} else {
+				sb.WriteRune(r)
+				inWord = false
+			}
+		}
+		return sb.String()
+	})
 }
