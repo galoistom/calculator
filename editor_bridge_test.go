@@ -2025,3 +2025,149 @@ func TestEditorDefaultCCWWindowBindings(t *testing.T) {
 		t.Fatalf("after C-c w f window count = %d, want 1", len(sess.Windows()))
 	}
 }
+
+func TestMinibufferCursorNavigationAndEditing(t *testing.T) {
+	app, err := NewEditorApp(100, 30, editor.NewBuffer("*scratch*", ""))
+	if err != nil {
+		t.Fatalf("NewEditorApp failed: %v", err)
+	}
+	sess := app.Session()
+
+	// 1. Simple minibuffer (C-x c starts with "go test ./...").
+	sendKeys(app, "C-x", "c")
+	mb := sess.Minibuffer()
+	if !mb.Active || mb.Input != "go test ./..." || mb.Cursor != len(mb.Input) {
+		t.Fatalf("unexpected initial compile minibuffer: active=%v input=%q cursor=%d", mb.Active, mb.Input, mb.Cursor)
+	}
+
+	// C-a / HOME moves to 0; C-e / END moves to end.
+	sendKeys(app, "C-a")
+	if mb.Cursor != 0 {
+		t.Fatalf("after C-a cursor=%d, want 0", mb.Cursor)
+	}
+	sendKeys(app, "END")
+	if mb.Cursor != len(mb.Input) {
+		t.Fatalf("after END cursor=%d, want %d", mb.Cursor, len(mb.Input))
+	}
+	sendKeys(app, "HOME")
+	if mb.Cursor != 0 {
+		t.Fatalf("after HOME cursor=%d, want 0", mb.Cursor)
+	}
+
+	// C-f / RIGHT / C-b / LEFT move by character and insert happens at cursor.
+	sendKeys(app, "C-f", "C-f", "RIGHT", "C-b")
+	if mb.Cursor != 2 {
+		t.Fatalf("after C-f C-f RIGHT C-b cursor=%d, want 2", mb.Cursor)
+	}
+	sendText(app, " -v")
+	if mb.Input != "go -v test ./..." {
+		t.Fatalf("after mid-line insert input=%q, want %q", mb.Input, "go -v test ./...")
+	}
+
+	// Word navigation: M-b / M-f / C-LEFT / C-RIGHT / M-LEFT / M-RIGHT.
+	sendKeys(app, "C-a", "M-f", "M-f")
+	if mb.Input[:mb.Cursor] != "go -v" {
+		t.Fatalf("after M-f x2 before=%q, want %q", mb.Input[:mb.Cursor], "go -v")
+	}
+	sendKeys(app, "C-RIGHT")
+	if mb.Input[:mb.Cursor] != "go -v test" {
+		t.Fatalf("after C-RIGHT before=%q, want %q", mb.Input[:mb.Cursor], "go -v test")
+	}
+	sendKeys(app, "M-LEFT")
+	if mb.Input[:mb.Cursor] != "go -v " {
+		t.Fatalf("after M-LEFT before=%q, want %q", mb.Input[:mb.Cursor], "go -v ")
+	}
+	sendKeys(app, "M-b")
+	if mb.Input[:mb.Cursor] != "go -" {
+		t.Fatalf("after M-b before=%q, want %q", mb.Input[:mb.Cursor], "go -")
+	}
+
+	// Forward delete (C-d, DELETE, DC) and backward delete (DEL).
+	sendKeys(app, "C-d", "DELETE")
+	if mb.Input != "go -test ./..." {
+		t.Fatalf("after C-d DELETE input=%q, want %q", mb.Input, "go -test ./...")
+	}
+	sendKeys(app, "DEL")
+	if mb.Input != "go test ./..." {
+		t.Fatalf("after DEL input=%q, want %q", mb.Input, "go test ./...")
+	}
+	sendText(app, "X")
+	sendKeys(app, "C-b", "DC")
+	if mb.Input != "go test ./..." {
+		t.Fatalf("after C-b DC input=%q, want %q", mb.Input, "go test ./...")
+	}
+
+	// Kill-line in middle kills to end; kill-line at end clears entire input.
+	sendKeys(app, "C-a", "M-f", "C-k")
+	if mb.Input != "go" {
+		t.Fatalf("after mid-line C-k input=%q, want %q", mb.Input, "go")
+	}
+	sendKeys(app, "C-k")
+	if mb.Input != "" {
+		t.Fatalf("after end-of-line C-k input=%q, want empty", mb.Input)
+	}
+
+	// M-DEL / M-d / C-u and UTF-8 rune-safe cursor motion.
+	sendText(app, "alpha beta gamma")
+	sendKeys(app, "M-DEL")
+	if mb.Input != "alpha beta " {
+		t.Fatalf("after M-DEL input=%q, want %q", mb.Input, "alpha beta ")
+	}
+	sendKeys(app, "C-a", "M-d")
+	if mb.Input != " beta " {
+		t.Fatalf("after M-d input=%q, want %q", mb.Input, " beta ")
+	}
+	sendKeys(app, "C-e", "C-b", "C-b", "C-u")
+	if mb.Input != "a " {
+		t.Fatalf("after C-u input=%q, want %q", mb.Input, "a ")
+	}
+	sendKeys(app, "C-k")
+	sendText(app, "你a好")
+	sendKeys(app, "LEFT", "LEFT")
+	sendText(app, "X")
+	if mb.Input != "你Xa好" {
+		t.Fatalf("after UTF-8 LEFT/insert input=%q, want %q", mb.Input, "你Xa好")
+	}
+	sendKeys(app, "C-g")
+
+	// 2. Ido minibuffer (M-x): inline cursor nav works while LEFT/RIGHT still cycle candidates.
+	sendKeys(app, "M-x")
+	sendText(app, "scheme-types")
+	sendKeys(app, "M-b")
+	if mb.Input[:mb.Cursor] != "scheme-" {
+		t.Fatalf("ido after M-b before=%q, want %q", mb.Input[:mb.Cursor], "scheme-")
+	}
+	sendText(app, "check-")
+	if mb.Input != "scheme-check-types" {
+		t.Fatalf("ido after mid-line insert input=%q, want %q", mb.Input, "scheme-check-types")
+	}
+	sendKeys(app, "C-a", "C-f", "C-f")
+	if mb.Cursor != 2 {
+		t.Fatalf("ido after C-a C-f C-f cursor=%d, want 2", mb.Cursor)
+	}
+	sendKeys(app, "C-e", "C-b")
+	if mb.Cursor != len(mb.Input)-1 {
+		t.Fatalf("ido after C-e C-b cursor=%d, want %d", mb.Cursor, len(mb.Input)-1)
+	}
+	sendKeys(app, "C-d")
+	if mb.Input != "scheme-check-type" {
+		t.Fatalf("ido after C-d input=%q, want %q", mb.Input, "scheme-check-type")
+	}
+	sendKeys(app, "C-u")
+	if mb.Input != "" {
+		t.Fatalf("ido after C-u input=%q, want empty", mb.Input)
+	}
+	// Verify LEFT/RIGHT still cycle candidates in ido.
+	if len(mb.Candidates) >= 2 {
+		before := mb.ActiveCandidate
+		sendKeys(app, "RIGHT")
+		if mb.ActiveCandidate == before {
+			t.Fatalf("expected RIGHT to advance ido candidate from %d", before)
+		}
+		sendKeys(app, "LEFT")
+		if mb.ActiveCandidate != before {
+			t.Fatalf("expected LEFT to return ido candidate to %d, got %d", before, mb.ActiveCandidate)
+		}
+	}
+	sendKeys(app, "C-g")
+}

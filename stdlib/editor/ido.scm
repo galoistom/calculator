@@ -311,21 +311,61 @@
                 (set! ido-user-cycled? #f)
                 (ido-refresh! #t))
               #f))))))
-   ;; DEL / BACKSPACE: delete char, or ascend parent directory when empty in file mode
+   ;; Inline cursor navigation (keeps LEFT/RIGHT/C-p/C-n/C-r/C-s for candidate cycling)
+   ((or (string=? key "C-a") (string=? key "HOME"))
+    (editor-minibuffer-set-cursor! 0))
+   ((or (string=? key "C-e") (string=? key "END"))
+    (editor-minibuffer-set-cursor! (string-length (editor-minibuffer-text))))
+   ((string=? key "C-b")
+    (mb-move-cursor-by! -1))
+   ((string=? key "C-f")
+    (mb-move-cursor-by! 1))
+   ((or (string=? key "M-b") (string=? key "M-LEFT") (string=? key "C-LEFT"))
+    (editor-minibuffer-set-cursor! (mb-prev-word (editor-minibuffer-text) (editor-minibuffer-cursor))))
+   ((or (string=? key "M-f") (string=? key "M-RIGHT") (string=? key "C-RIGHT"))
+    (editor-minibuffer-set-cursor! (mb-next-word (editor-minibuffer-text) (editor-minibuffer-cursor))))
+   ;; DEL / BACKSPACE: delete char at cursor, or ascend parent directory when empty in file mode
    ((or (string=? key "DEL") (string=? key "BACKSPACE"))
-    (let* ((query (editor-minibuffer-text))
-           (n (string-length query)))
+    (let ((n (string-length (editor-minibuffer-text))))
       (cond
        ((> n 0)
-        (editor-minibuffer-set-text! (substring query 0 (- n 1)))
-        (set! ido-user-cycled? #f)
-        (ido-refresh! #t))
+        (if (mb-delete-backward!)
+            (begin
+              (set! ido-user-cycled? #f)
+              (ido-refresh! #t))
+            #f))
        (ido-file-mode?
         (ido-descend-dir! (ido-parent-dir ido-dir)))
        (else #f))))
-   ;; C-k: clear query
+   ;; C-d / DELETE / DC: delete char after cursor
+   ((or (string=? key "C-d") (string=? key "DELETE") (string=? key "DC"))
+    (if (mb-delete-forward!)
+        (begin
+          (set! ido-user-cycled? #f)
+          (ido-refresh! #t))
+        #f))
+   ;; M-DEL / M-BACKSPACE / C-w: kill backward word
+   ((or (string=? key "M-DEL") (string=? key "M-BACKSPACE") (string=? key "C-w"))
+    (if (mb-kill-backward-word!)
+        (begin
+          (set! ido-user-cycled? #f)
+          (ido-refresh! #t))
+        #f))
+   ;; M-d / M-DELETE / M-DC: kill forward word
+   ((or (string=? key "M-d") (string=? key "M-DELETE") (string=? key "M-DC"))
+    (if (mb-kill-forward-word!)
+        (begin
+          (set! ido-user-cycled? #f)
+          (ido-refresh! #t))
+        #f))
+   ;; C-k: kill to end of line (or clear entire query when at end)
    ((string=? key "C-k")
-    (editor-minibuffer-set-text! "")
+    (mb-kill-line!)
+    (set! ido-user-cycled? #f)
+    (ido-refresh! #t))
+   ;; C-u: kill back to start of line
+   ((string=? key "C-u")
+    (mb-kill-backward-line!)
     (set! ido-user-cycled? #f)
     (ido-refresh! #t))
    ;; File-mode shortcuts: "~" -> $HOME/, "/" -> root or descend directory
@@ -342,12 +382,12 @@
              (string-ends-with? (ed-list-ref ido-matches ido-rotate-idx) "/"))
         (ido-descend-dir! (string-append ido-dir (ed-list-ref ido-matches ido-rotate-idx))))
        (else
-        (editor-minibuffer-set-text! (string-append query "/"))
+        (mb-insert-at-cursor! "/")
         (set! ido-user-cycled? #f)
         (ido-refresh! #t)))))
-   ;; Printable char: append to query and re-filter
+   ;; Printable char: insert at cursor and re-filter
    ((printable-key? key)
-    (editor-minibuffer-set-text! (string-append (editor-minibuffer-text) key))
+    (mb-insert-at-cursor! key)
     (set! ido-user-cycled? #f)
     (ido-refresh! #t))
    (else #f)))

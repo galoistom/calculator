@@ -2445,14 +2445,38 @@ func (a *EditorApp) registerPrimitives() {
 	primitive(env, "editor-minibuffer-text", 0, func(_ []Expr) (Expr, error) {
 		return newString(a.session.Minibuffer().Input), nil
 	})
-	primitive(env, "editor-minibuffer-set-text!", 1, func(args []Expr) (Expr, error) {
+	varPrim("editor-minibuffer-set-text!", func(args []Expr) (Expr, error) {
+		if len(args) < 1 || len(args) > 2 {
+			return nil, fmt.Errorf("editor-minibuffer-set-text! expects 1 or 2 arguments")
+		}
 		text, err := expectString("editor-minibuffer-set-text!", args[0])
 		if err != nil {
 			return nil, err
 		}
 		mb := a.session.Minibuffer()
 		mb.Input = text
-		mb.Cursor = len(text)
+		if len(args) == 2 {
+			runeOff, err := expectInt("editor-minibuffer-set-text!", args[1])
+			if err != nil {
+				return nil, err
+			}
+			mb.Cursor = runeOffsetToByteOffset(text, runeOff)
+		} else {
+			mb.Cursor = len(text)
+		}
+		return okSym, nil
+	})
+	primitive(env, "editor-minibuffer-cursor", 0, func(_ []Expr) (Expr, error) {
+		mb := a.session.Minibuffer()
+		return integer(byteOffsetToRuneOffset(mb.Input, mb.Cursor)), nil
+	})
+	primitive(env, "editor-minibuffer-set-cursor!", 1, func(args []Expr) (Expr, error) {
+		runeOff, err := expectInt("editor-minibuffer-set-cursor!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		mb := a.session.Minibuffer()
+		mb.Cursor = runeOffsetToByteOffset(mb.Input, runeOff)
 		return okSym, nil
 	})
 	primitive(env, "editor-minibuffer-prompt", 0, func(_ []Expr) (Expr, error) {
@@ -3566,4 +3590,28 @@ func fuzzyMatchMRU(items []string, query string, mru []string) []string {
 		out[i] = r.name
 	}
 	return out
+}
+
+func runeOffsetToByteOffset(s string, runeOff int) int {
+	if runeOff <= 0 {
+		return 0
+	}
+	count := 0
+	for i := range s {
+		if count == runeOff {
+			return i
+		}
+		count++
+	}
+	return len(s)
+}
+
+func byteOffsetToRuneOffset(s string, byteOff int) int {
+	if byteOff <= 0 {
+		return 0
+	}
+	if byteOff > len(s) {
+		byteOff = len(s)
+	}
+	return utf8.RuneCountInString(s[:byteOff])
 }
