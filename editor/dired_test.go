@@ -32,7 +32,8 @@ func TestDiredReadAndSort(t *testing.T) {
 	if err := os.WriteFile(fileA, []byte("aaaaaaaaaa"), 0o644); err != nil {
 		t.Fatalf("write A.txt: %v", err)
 	}
-	if err := os.WriteFile(fileLarge, make([]byte, 4096), 0o644); err != nil {
+	// Exceed the 4096-byte size typical of empty directories on Linux filesystems.
+	if err := os.WriteFile(fileLarge, make([]byte, 16384), 0o644); err != nil {
 		t.Fatalf("write large.bin: %v", err)
 	}
 
