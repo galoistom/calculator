@@ -175,7 +175,9 @@ function boot(pending) {
     }
   }
   next.onerror = event => {
-    if (worker === next) receive({fatal: event.message || "Worker failed"})
+    if (worker !== next) return
+    console.error("Worker error:", event)
+    receive({fatal: event.message || "Worker failed to load"})
   }
 }
 run.onclick = () => current ? stop() : runFile()
