@@ -92,10 +92,120 @@ where option can be:
 - "-f/--file" to read code from file
 - "-e/--eval" to read from commandline arguments
 - "-r/--repl" to start a simple repl
+- "--edit [file]" to start the built-in Emacs-style terminal editor (TUI)
+- "--gui [file]" to start the zero-CGO SDL3 desktop editor (build with =-tags gui=)
 - "-h/--help" to get help
 - Prefix =-e=, =-f= or =-r= with =--check= to report types or =--typed= to check and execute.
 - Put =--bootstrap= first to rebuild and verify the compiler and checker twice before running a command.
 - Add =--opt= before the input option to enable the Scheme optimizer.
+
+* Emacs-style Editor
+The repository includes a zero-CGO, Scheme-extensible Emacs-style editor with both a terminal UI (=--edit=) and an SDL3 desktop GUI (=--gui=).
+
+#+begin_src bash
+# Terminal UI (TUI)
+go build -o calculator .
+./calculator --edit main.go
+
+# Desktop GUI (zero-CGO purego SDL3 + pure Go OpenType glyph atlas)
+go build -tags gui -o calculator-gui .
+./calculator-gui --gui main.go
+
+# Useful flags
+./calculator --edit --no-lsp main.go          # disable automatic LSP startup
+./calculator --edit -q main.go                # skip init file (--no-init-file)
+./calculator-gui --gui --font-size 16 main.go # customize GUI font size (--font, --cjk-font)
+#+end_src
+
+** Highlights
+- *Core editing*: Piece Table buffer with undo/redo, multi-window binary split tree, SGR mouse, line numbers, soft wrap/truncate, multi-language syntax highlighting, auto-pair, auto-indent, keyboard macros, and universal argument (=C-u=).
+- *Minibuffer & navigation*: Cursor navigation/editing inside minibuffer, =ido= fuzzy pickers, =isearch=, =flash-jump=, =occur=, =query-replace=, =dired=, =bufed=, =eshell=, =compile=, =grep=, =diff=, and =org-mode= basics.
+- *Project search* (=stdlib/editor/project.scm=, =editor/project.go=): =.gitignore=-aware project file listing and pure-Go project grep reusing =editor.FindProjectRoot=.
+- *Comment toggle* (=stdlib/editor/comment.scm=, =editor/comment.go=): Language-aware line/block commenting across 21 modes preserving common indentation with single-step undo.
+- *Code folding & rectangle editing* (=stdlib/editor/edit_struct.scm=, =editor/fold.go=, =editor/rectangle.go=): Brace and indentation-based folding plus column-aligned rectangle kill/delete/yank/replace/open.
+- *Floating UI, which-key & introspection* (=editor/float.go=, =stdlib/editor/whichkey.scm=, =stdlib/editor/describe.scm=): Bordered floating overlay renderer (CJK-safe width), prefix key hint tables, and live =describe-command= / =describe-variable= / =describe-symbol=.
+- *Zero-CGO LSP 3.17 client* (=editor/lsp*.go=, =internal/editorapp/editor_lsp.go=, =stdlib/editor/lsp.scm=): Preconfigured for Go (=gopls=) with presets for =rust-analyzer=, =pyright-langserver=, =typescript-language-server=, =clangd=, and =lua-language-server=. Supports live diagnostics (red underlines + mode-line counts), hover, goto definition/pop mark, references, completion popup, formatting, cross-file rename (with =workspace/didChangeWatchedFiles= for unopened files), document/workspace symbols, code actions, signature help, and semantic tokens.
+- *GUI font zoom* (=gui/sdl.go=, =stdlib/editor/zoom.scm=): Smooth =Ctrl/Cmd + Wheel=, =Ctrl/Cmd + =/-/0=, =M-[= / =M-]=, and =C-x C-+= / =C-x C-== / =C-x C--= / =C-x C-0= with echo-area size feedback (=8pt~42pt=).
+
+** Keybindings (selected)
+
+| Key                  | Command                     | Description                                         |
+|----------------------+-----------------------------+-----------------------------------------------------|
+| =C-x p f= / =C-x p g= | =project-find-file= / =grep= | =.gitignore=-aware fuzzy file search / project grep |
+| =C-x p d=            | =project-dired=             | Open =dired= at the detected project root           |
+| =M-;= / =C-x C-;= / =C-c ;= | =comment-dwim= / =line= / =region= | Toggle comments for current line or active region   |
+| =C-x r k/d/y/t/o=    | rectangle commands          | Kill, delete, yank, replace string, or open columns |
+| =C-c f t/C/O=        | fold commands               | Toggle fold at point, collapse all, or expand all   |
+| =M-.= / =M-,= / =M-?= | LSP def / pop / refs        | Jump to definition, pop xref mark, list references  |
+| =M-TAB= / =C-c d c=  | =lsp-complete=              | Trigger LSP completion popup                        |
+| =C-c d h= / =C-c d S= | =lsp-hover= / =signature=   | Hover documentation / signature help                |
+| =C-c d f= / =C-c d R= | =lsp-format= / =lsp-rename= | Format buffer / workspace-wide rename               |
+| =C-c d a=            | =lsp-code-action=           | Pick and apply LSP code actions                     |
+| =C-c d s= / =C-c d w= | document / workspace symbols | Fuzzy symbol jump (with viewport recentering)       |
+| =C-c d n/p/l/.=      | LSP diagnostics             | Next/prev diagnostic, list buffer, show on line     |
+| =C-h ?=              | =which-key-show-top-level=  | Display prefix key hint table                       |
+| =C-h f= / =C-h v= / =C-h o= | =describe-*=         | Inspect command doc/bindings, variable, or symbol   |
+| =M-]= / =M-[=        | =text-scale-increase/decrease= | Zoom GUI font size by 1pt (also =C-x C-+/-/0=)    |
+
+** Configuration (=init.scm=)
+On startup (unless =-q= / =--no-init-file=), the editor loads:
+1. =~/.calc-emacs.scm=
+2. =$XDG_CONFIG_HOME/calculator/init.scm= (defaults to =~/.config/calculator/init.scm=)
+
+Reload at runtime with =M-x load-init-file=. User init files are automatically cached as =.sbc= bytecode under the user cache directory keyed by content hash and SBC version.
+
+#+begin_src scheme
+;; ~/.calc-emacs.scm
+
+;; Keybindings
+(global-set-key! "C-c f" 'project-find-file)
+(global-set-key! "M-;"   'comment-dwim)
+(cx-set-key! "C-=" 'text-scale-increase)
+(mode-set-key! 'go-mode "C-c d f" 'lsp-format)
+
+;; Custom command (shows up in M-x and C-h f)
+(define-command 'reload-config "Reload ~/.calc-emacs.scm."
+  (lambda () (editor-load-init-file!)))
+(global-set-key! "C-c r" 'reload-config)
+
+;; Reuse the entire C-x prefix tree under C-j (place after custom cx-set-key! calls)
+(let ((cx-map (alist-get editor-global-keymap "C-x")))
+  (if cx-map
+      (set! editor-global-keymap (alist-set editor-global-keymap "C-j" cx-map))
+      #f))
+#+end_src
+
+* Bytecode VM, Precompiled =.sbc= & Performance
+Core Scheme executes on a 32-bit stack-based bytecode VM (=internal/scheme/bytecode.go=, =internal/scheme/vm.go=) with =internal/scheme/fast_lower.go= bypassing full macro-expander bootstrap for core modules, while the type checker remains lazily loaded (=eagerTypes = false=) during editor startup.
+
+- *Bytecode optimizer* (=internal/scheme/bytecode_opt.go=): Fixed-point peephole and DCE passes (jump-to-jump threading, constant branch folding, pure push+pop elimination, zero-offset jump removal, unreachable code elimination) with exact relative offset remapping.
+- *Unboxed stack & typed fast paths* (=internal/scheme/vm_unboxed.go=, =internal/scheme/bytecode_typed.go=): The VM stack uses unboxed =vmVal= slots (=int64=, real =float64=, =bool= stored inline without =big.Rat= / =big.Int= heap allocations or GC pointer scanning), paired with static type inference (=typed*Int= / =typed*Float= specialization) and exact overflow / non-finite fallbacks.
+- *Stdlib bytecode compilation* (=internal/scheme/stdlib.go=): =loadSourcesVM= compiles =stdlib/*.scm= forms directly into =*VMClosure= bytecode closures where possible (40/53 forms compiled, including all of =base.scm=, =list.scm=, =functional.scm=, and =number.scm=), falling back safely to =actualValue= for macro/bootstrap forms.
+- *Native Go editor registry* (=internal/editorapp/editor_registry.go=): Replaces hot-path Scheme alist registries with Go =map=-backed command storage + cached sorted lists and native =editor-split-key-sequence=.
+- *Versioned =CSBC= bytecode serialization & embedded =.sbc=* (=internal/scheme/bytecode_sbc.go=, =internal/editorapp/editor_sbc.go=): Pure-Go =encoding/binary= format (magic =CSBC=, version, FNV-1a source hash, persisted =typedOps=, WASM-safe). All 15 =stdlib/editor/*.scm= modules are precompiled and embedded as =stdlib/editor/*.sbc= (191 KB total) with automatic source-hash fallback to =CompileSource=.
+
+Regenerate embedded =.sbc= files after editing =stdlib/editor/*.scm=:
+#+begin_src bash
+CALC_GEN_SBC=1 go test -count=1 -v -run '^TestGenerateEditorSBC$' .
+#+end_src
+
+** Measured Benchmarks
+
+Editor startup (=TestStartupBreakdownTmp=, 15 embedded =.sbc= hits):
+
+| Stage                  | Baseline   | Native Go registry | Embedded =.sbc= | Total speedup |
+|------------------------+------------+--------------------+-----------------+---------------|
+| =editor/*.scm= load    | 102.51 ms  | 95.73 ms (compile) | *3.73 ms*       | *27.5x*       |
+| =editor/*.scm= run     | 392.31 ms  | 4.86 ms            | *5.86 ms*       | *67.0x*       |
+| *Total startup*        | *500.89 ms* | 111.44 ms         | *19.69 ms*      | *25.4x*       |
+
+Bytecode VM numeric benchmarks (=TestVMUnboxedNumericProgramsAndBench=):
+
+| Benchmark          | Boxed =[]Expr= + =*big.Rat= | Unboxed =[]vmVal= | Speedup |
+|--------------------+-----------------------------+-------------------+---------|
+| =sum_loop_200k=    | 238.07 ms                   | *29.12 ms*        | *8.2x*  |
+| =float_loop_200k=  | 164.48 ms                   | *32.44 ms*        | *5.1x*  |
+| =fib_26=           | 113.67 ms                   | *64.41 ms*        | *1.8x*  |
 
 * Optional Scheme optimizer
 
@@ -1040,7 +1150,7 @@ The CLI and WebAssembly build embed =stdlib/*.scm=. Each interpreter
 loads these files once into a fresh scope between built-ins and user
 definitions. A user =define= shadows a library binding locally. As with
 other lexical bindings, =set!= changes the nearest existing binding.
-To add a file, include it in the load order in =stdlib.go= and rebuild.
+To add a file, include it in the load order in =internal/scheme/stdlib.go= and rebuild.
 Startup errors identify the file and the one-based top-level form.
 
 - =base.scm= provides =boolean?= and =identity=. The runtime supplies
