@@ -74,7 +74,7 @@ func (*VMClosure) Print() string { return "(Procedure)" }
 
 // VMContinuation is a first-class continuation captured on the bytecode VM.
 type VMContinuation struct {
-	stack  []Expr
+	stack  []vmVal
 	frames []vmFrame
 	winds  []*vmWind
 }
@@ -153,7 +153,7 @@ type VM struct {
 	mu          sync.Mutex
 	chunk       *VMChunk
 	env         *Environment
-	stack       []Expr
+	stack       []vmVal
 	sp          int
 	frames      []vmFrame
 	fp          int
@@ -173,7 +173,7 @@ func NewVM(chunk *VMChunk, env *Environment) *VM {
 	vm := &VM{
 		chunk:       chunk,
 		env:         env,
-		stack:       make([]Expr, 256),
+		stack:       make([]vmVal, 256),
 		frames:      make([]vmFrame, 64),
 		cacheChunk:  chunk,
 		globalCache: make([]vmGlobalEntry, len(chunk.globals)),
@@ -218,14 +218,16 @@ func runVMClosure(c *VMClosure, args []Expr, callerEnv *Environment) (Expr, erro
 	vm := &VM{
 		chunk:       c.proto.chunk,
 		env:         env,
-		stack:       make([]Expr, 64),
+		stack:       make([]vmVal, 64),
 		frames:      make([]vmFrame, 32),
 		cacheChunk:  c.proto.chunk,
 		globalCache: make([]vmGlobalEntry, len(c.proto.chunk.globals)),
 	}
 	vm.ensureStack(len(args) + c.proto.numLocals + 16)
-	vm.stack[0] = c
-	copy(vm.stack[1:], args)
+	vm.stack[0] = vmVal{ref: c}
+	for i, arg := range args {
+		vm.stack[1+i] = vmValFromExpr(arg)
+	}
 	vm.sp = 1 + len(args)
 	if err := vm.callClosure(c, len(args), false); err != nil {
 		return nil, err
@@ -307,7 +309,7 @@ func (vm *VM) ensureStack(need int) {
 	if n < need {
 		n = need + 64
 	}
-	grown := make([]Expr, n)
+	grown := make([]vmVal, n)
 	copy(grown, vm.stack[:vm.sp])
 	vm.stack = grown
 }
@@ -460,7 +462,7 @@ func (vm *VM) RunSteps(budget int) bool {
 	reload := func() bool {
 		if vm.fp == 0 {
 			if !vm.done && sp > 0 {
-				vm.result = stack[sp-1]
+				vm.result = stack[sp-1].toExpr()
 			}
 			vm.sp = 0
 			vm.done = true
@@ -527,7 +529,7 @@ func (vm *VM) RunSteps(budget int) bool {
 				vm.ensureStack(sp + 16)
 				stack = vm.stack
 			}
-			stack[sp] = consts[ins>>8]
+			stack[sp] = vmValFromExpr(consts[ins>>8])
 			sp++
 
 		case opNil:
@@ -536,7 +538,7 @@ func (vm *VM) RunSteps(budget int) bool {
 				vm.ensureStack(sp + 16)
 				stack = vm.stack
 			}
-			stack[sp] = nilExpr
+			stack[sp] = vmValNil
 			sp++
 
 		case opTrue:
@@ -545,7 +547,7 @@ func (vm *VM) RunSteps(budget int) bool {
 				vm.ensureStack(sp + 16)
 				stack = vm.stack
 			}
-			stack[sp] = trueExpr
+			stack[sp] = vmValTrue
 			sp++
 
 		case opFalse:
@@ -554,12 +556,12 @@ func (vm *VM) RunSteps(budget int) bool {
 				vm.ensureStack(sp + 16)
 				stack = vm.stack
 			}
-			stack[sp] = falseExpr
+			stack[sp] = vmValFalse
 			sp++
 
 		case opPop:
 			sp--
-			stack[sp] = nil
+			stack[sp] = vmVal{}
 
 		case opDup:
 			if sp >= len(stack) {
@@ -572,7 +574,7 @@ func (vm *VM) RunSteps(budget int) bool {
 
 		case opGetLocal:
 			v := stack[base+int(ins>>8)]
-			if v == uninitializedSentinel {
+			if v.isUninitialized() {
 				syncOut()
 				return vm.fail(fmt.Errorf("uninitialized variable: '%s", proto.localNames[ins>>8]))
 			}
@@ -587,17 +589,17 @@ func (vm *VM) RunSteps(budget int) bool {
 		case opSetLocal:
 			sp--
 			stack[base+int(ins>>8)] = stack[sp]
-			stack[sp] = nil
+			stack[sp] = vmVal{}
 
 		case opAllocCell:
-			stack[base+int(ins>>8)] = &vmCell{val: uninitializedSentinel}
+			stack[base+int(ins>>8)] = vmVal{ref: &vmCell{val: uninitializedSentinel}}
 
 		case opBoxLocal:
 			slot := base + int(ins>>8)
-			stack[slot] = &vmCell{val: stack[slot]}
+			stack[slot] = vmVal{ref: &vmCell{val: stack[slot].toExpr()}}
 
 		case opGetLocalCell:
-			v := stack[base+int(ins>>8)].(*vmCell).val
+			v := stack[base+int(ins>>8)].ref.(*vmCell).val
 			if v == uninitializedSentinel {
 				syncOut()
 				return vm.fail(fmt.Errorf("uninitialized variable: '%s", proto.localNames[ins>>8]))
@@ -607,13 +609,13 @@ func (vm *VM) RunSteps(budget int) bool {
 				vm.ensureStack(sp + 16)
 				stack = vm.stack
 			}
-			stack[sp] = v
+			stack[sp] = vmValFromExpr(v)
 			sp++
 
 		case opSetLocalCell:
 			sp--
-			stack[base+int(ins>>8)].(*vmCell).val = stack[sp]
-			stack[sp] = nil
+			stack[base+int(ins>>8)].ref.(*vmCell).val = stack[sp].toExpr()
+			stack[sp] = vmVal{}
 
 		case opGetUpvalue:
 			v := upvalues[ins>>8].val
@@ -626,13 +628,13 @@ func (vm *VM) RunSteps(budget int) bool {
 				vm.ensureStack(sp + 16)
 				stack = vm.stack
 			}
-			stack[sp] = v
+			stack[sp] = vmValFromExpr(v)
 			sp++
 
 		case opSetUpvalue:
 			sp--
-			upvalues[ins>>8].val = stack[sp]
-			stack[sp] = nil
+			upvalues[ins>>8].val = stack[sp].toExpr()
+			stack[sp] = vmVal{}
 
 		case opGetGlobal:
 			gIdx := int(ins >> 8)
@@ -654,7 +656,7 @@ func (vm *VM) RunSteps(budget int) bool {
 				vm.ensureStack(sp + 16)
 				stack = vm.stack
 			}
-			stack[sp] = v
+			stack[sp] = vmValFromExpr(v)
 			sp++
 
 		case opCheckGlobalBound:
@@ -672,8 +674,8 @@ func (vm *VM) RunSteps(budget int) bool {
 		case opSetGlobal:
 			sym := chunk.globals[ins>>8]
 			sp--
-			val := stack[sp]
-			stack[sp] = nil
+			val := stack[sp].toExpr()
+			stack[sp] = vmVal{}
 			if vm.env == nil {
 				syncOut()
 				return vm.fail(fmt.Errorf("unbound variable: %s", sym.Print()))
@@ -691,8 +693,8 @@ func (vm *VM) RunSteps(budget int) bool {
 		case opDefineGlobal:
 			sym := chunk.globals[ins>>8]
 			sp--
-			val := stack[sp]
-			stack[sp] = nil
+			val := stack[sp].toExpr()
+			stack[sp] = vmVal{}
 			if vm.env != nil {
 				vm.env.defineSymbol(sym, val)
 			}
@@ -703,8 +705,8 @@ func (vm *VM) RunSteps(budget int) bool {
 		case opJumpIfFalse:
 			sp--
 			cond := stack[sp]
-			stack[sp] = nil
-			if cond == Boolean(false) {
+			stack[sp] = vmVal{}
+			if cond.isFalse() {
 				ip += int(int32(ins) >> 8)
 			}
 
@@ -715,7 +717,7 @@ func (vm *VM) RunSteps(budget int) bool {
 				uvs = make([]*vmCell, len(sub.upvalues))
 				for i, desc := range sub.upvalues {
 					if desc.isLocal {
-						uvs[i] = stack[base+int(desc.index)].(*vmCell)
+						uvs[i] = stack[base+int(desc.index)].ref.(*vmCell)
 					} else {
 						uvs[i] = upvalues[desc.index]
 					}
@@ -726,7 +728,7 @@ func (vm *VM) RunSteps(budget int) bool {
 				vm.ensureStack(sp + 16)
 				stack = vm.stack
 			}
-			stack[sp] = &VMClosure{proto: sub, upvalues: uvs, env: vm.env}
+			stack[sp] = vmVal{ref: &VMClosure{proto: sub, upvalues: uvs, env: vm.env}}
 			sp++
 
 		case opFastUnary:
@@ -751,7 +753,12 @@ func (vm *VM) RunSteps(budget int) bool {
 				}
 			}
 			if fk == fkExpected {
-				arg := stack[sp-1]
+				argVal := stack[sp-1]
+				if ures, ok := execUnboxedUnary(fk, argVal); ok {
+					stack[sp-1] = ures
+					continue
+				}
+				arg := argVal.toExpr()
 				var res Expr
 				var err error
 				switch fk {
@@ -783,7 +790,7 @@ func (vm *VM) RunSteps(budget int) bool {
 					syncOut()
 					return vm.fail(err)
 				}
-				stack[sp-1] = res
+				stack[sp-1] = vmValFromExpr(res)
 			} else {
 				// Global was redefined: shift arg up by 1 and insert callee underneath.
 				if sp >= len(stack) {
@@ -792,7 +799,7 @@ func (vm *VM) RunSteps(budget int) bool {
 					stack = vm.stack
 				}
 				stack[sp] = stack[sp-1]
-				stack[sp-1] = fn
+				stack[sp-1] = vmVal{ref: fn}
 				sp++
 				syncOut()
 				if err := vm.callValue(fn, 1, isTail); err != nil {
@@ -830,24 +837,28 @@ func (vm *VM) RunSteps(budget int) bool {
 				}
 			}
 			if fk == fkExpected {
-				left := stack[sp-2]
-				right := stack[sp-1]
-				stack[sp-1] = nil
+				leftVal := stack[sp-2]
+				rightVal := stack[sp-1]
+				stack[sp-1] = vmVal{}
 				sp--
 				if ip-1 < len(proto.typedOps) {
 					if tk := proto.typedOps[ip-1]; tk != typedNone {
-						if res, ok := applyTypedBinaryOp(tk, left, right); ok {
+						if res, ok := execUnboxedTypedBinary(tk, leftVal, rightVal); ok {
 							stack[sp-1] = res
 							continue
 						}
 					}
 				}
-				res, err := execFastBinary(fk, left, right)
+				if res, ok := execUnboxedBinary(fk, leftVal, rightVal); ok {
+					stack[sp-1] = res
+					continue
+				}
+				res, err := execFastBinary(fk, leftVal.toExpr(), rightVal.toExpr())
 				if err != nil {
 					syncOut()
 					return vm.fail(err)
 				}
-				stack[sp-1] = res
+				stack[sp-1] = vmValFromExpr(res)
 			} else {
 				if sp >= len(stack) {
 					vm.sp = sp
@@ -856,7 +867,7 @@ func (vm *VM) RunSteps(budget int) bool {
 				}
 				stack[sp] = stack[sp-1]
 				stack[sp-1] = stack[sp-2]
-				stack[sp-2] = fn
+				stack[sp-2] = vmVal{ref: fn}
 				sp++
 				syncOut()
 				if err := vm.callValue(fn, 2, isTail); err != nil {
@@ -874,44 +885,46 @@ func (vm *VM) RunSteps(budget int) bool {
 
 		case opCall:
 			argc := int(ins >> 8)
-			callee := stack[sp-1-argc]
+			calleeVal := stack[sp-1-argc]
 			// Inline ultra-fast path for *VMClosure calls.
-			if cl, ok := callee.(*VMClosure); ok {
-				p := cl.proto
-				if !p.hasRest {
-					if argc != p.arity {
-						syncOut()
-						return vm.fail(fmt.Errorf("wrong number of arguments: expected %d, got %d", p.arity, argc))
+			if calleeVal.tag == vmValExpr {
+				if cl, ok := calleeVal.ref.(*VMClosure); ok {
+					p := cl.proto
+					if !p.hasRest {
+						if argc != p.arity {
+							syncOut()
+							return vm.fail(fmt.Errorf("wrong number of arguments: expected %d, got %d", p.arity, argc))
+						}
+						frame.ip = ip
+						newBase := sp - argc
+						newSP := newBase + p.numLocals
+						if newSP+16 > len(stack) {
+							vm.sp = sp
+							vm.ensureStack(newSP + 16)
+							stack = vm.stack
+						}
+						for i := sp; i < newSP; i++ {
+							stack[i] = vmVal{}
+						}
+						sp = newSP
+						vm.pushFrame(vmFrame{kind: frameBytecode, closure: cl, ip: 0, base: newBase})
+						frame = &vm.frames[vm.fp-1]
+						proto = p
+						code = p.code
+						consts = p.consts
+						upvalues = cl.upvalues
+						if p.chunk != chunk {
+							chunk = p.chunk
+							gcache = vm.cacheFor(chunk)
+						}
+						base = newBase
+						ip = 0
+						continue
 					}
-					frame.ip = ip
-					newBase := sp - argc
-					newSP := newBase + p.numLocals
-					if newSP+16 > len(stack) {
-						vm.sp = sp
-						vm.ensureStack(newSP + 16)
-						stack = vm.stack
-					}
-					for i := sp; i < newSP; i++ {
-						stack[i] = nil
-					}
-					sp = newSP
-					vm.pushFrame(vmFrame{kind: frameBytecode, closure: cl, ip: 0, base: newBase})
-					frame = &vm.frames[vm.fp-1]
-					proto = p
-					code = p.code
-					consts = p.consts
-					upvalues = cl.upvalues
-					if p.chunk != chunk {
-						chunk = p.chunk
-						gcache = vm.cacheFor(chunk)
-					}
-					base = newBase
-					ip = 0
-					continue
 				}
 			}
 			syncOut()
-			if err := vm.callValue(callee, argc, false); err != nil {
+			if err := vm.callValue(calleeVal.toExpr(), argc, false); err != nil {
 				return vm.fail(err)
 			}
 			if vm.done {
@@ -925,47 +938,49 @@ func (vm *VM) RunSteps(budget int) bool {
 
 		case opTailCall:
 			argc := int(ins >> 8)
-			callee := stack[sp-1-argc]
+			calleeVal := stack[sp-1-argc]
 			// Inline ultra-fast path for tail-calling a *VMClosure (O(1) stack, 0 allocs!).
-			if cl, ok := callee.(*VMClosure); ok {
-				p := cl.proto
-				if !p.hasRest {
-					if argc != p.arity {
-						syncOut()
-						return vm.fail(fmt.Errorf("wrong number of arguments: expected %d, got %d", p.arity, argc))
+			if calleeVal.tag == vmValExpr {
+				if cl, ok := calleeVal.ref.(*VMClosure); ok {
+					p := cl.proto
+					if !p.hasRest {
+						if argc != p.arity {
+							syncOut()
+							return vm.fail(fmt.Errorf("wrong number of arguments: expected %d, got %d", p.arity, argc))
+						}
+						argStart := sp - argc
+						newSP := base + p.numLocals
+						if newSP+16 > len(stack) {
+							vm.sp = sp
+							vm.ensureStack(newSP + 16)
+							stack = vm.stack
+						}
+						copy(stack[base:base+argc], stack[argStart:sp])
+						clearTop := sp
+						if newSP > clearTop {
+							clearTop = newSP
+						}
+						for i := base + argc; i < clearTop; i++ {
+							stack[i] = vmVal{}
+						}
+						sp = newSP
+						frame.closure = cl
+						frame.ip = 0
+						proto = p
+						code = p.code
+						consts = p.consts
+						upvalues = cl.upvalues
+						if p.chunk != chunk {
+							chunk = p.chunk
+							gcache = vm.cacheFor(chunk)
+						}
+						ip = 0
+						continue
 					}
-					argStart := sp - argc
-					newSP := base + p.numLocals
-					if newSP+16 > len(stack) {
-						vm.sp = sp
-						vm.ensureStack(newSP + 16)
-						stack = vm.stack
-					}
-					copy(stack[base:base+argc], stack[argStart:sp])
-					clearTop := sp
-					if newSP > clearTop {
-						clearTop = newSP
-					}
-					for i := base + argc; i < clearTop; i++ {
-						stack[i] = nil
-					}
-					sp = newSP
-					frame.closure = cl
-					frame.ip = 0
-					proto = p
-					code = p.code
-					consts = p.consts
-					upvalues = cl.upvalues
-					if p.chunk != chunk {
-						chunk = p.chunk
-						gcache = vm.cacheFor(chunk)
-					}
-					ip = 0
-					continue
 				}
 			}
 			syncOut()
-			if err := vm.callValue(callee, argc, true); err != nil {
+			if err := vm.callValue(calleeVal.toExpr(), argc, true); err != nil {
 				return vm.fail(err)
 			}
 			if vm.done {
@@ -981,7 +996,7 @@ func (vm *VM) RunSteps(budget int) bool {
 			retVal := stack[sp-1]
 			vm.fp--
 			if vm.fp == 0 {
-				vm.result = retVal
+				vm.result = retVal.toExpr()
 				vm.sp = 0
 				vm.done = true
 				return true
@@ -992,7 +1007,7 @@ func (vm *VM) RunSteps(budget int) bool {
 				retSlot = 0
 			}
 			for i := retSlot; i < sp; i++ {
-				stack[i] = nil
+				stack[i] = vmVal{}
 			}
 			stack[retSlot] = retVal
 			sp = retSlot + 1
@@ -1014,8 +1029,8 @@ func (vm *VM) RunSteps(budget int) bool {
 		case opSpreadCheck:
 			want := int(ins >> 8)
 			sp--
-			v := stack[sp]
-			stack[sp] = nil
+			v := stack[sp].toExpr()
+			stack[sp] = vmVal{}
 			xs := spread(v)
 			if len(xs) != want {
 				syncOut()
@@ -1026,7 +1041,9 @@ func (vm *VM) RunSteps(budget int) bool {
 				vm.ensureStack(sp + want + 16)
 				stack = vm.stack
 			}
-			copy(stack[sp:sp+want], xs)
+			for i, item := range xs {
+				stack[sp+i] = vmValFromExpr(item)
+			}
 			sp += want
 
 		case opQuoteSyntax:
@@ -1041,7 +1058,7 @@ func (vm *VM) RunSteps(budget int) bool {
 				vm.ensureStack(sp + 16)
 				stack = vm.stack
 			}
-			stack[sp] = stx
+			stack[sp] = vmVal{ref: stx}
 			sp++
 
 		default:
@@ -1170,9 +1187,9 @@ func execFastBinary(fk fastOpKind, left, right Expr) (Expr, error) {
 func (vm *VM) finishCallResult(res Expr, calleeSlot int, tail bool) error {
 	if !tail {
 		for i := calleeSlot; i < vm.sp; i++ {
-			vm.stack[i] = nil
+			vm.stack[i] = vmVal{}
 		}
-		vm.stack[calleeSlot] = res
+		vm.stack[calleeSlot] = vmValFromExpr(res)
 		vm.sp = calleeSlot + 1
 		return nil
 	}
@@ -1190,9 +1207,9 @@ func (vm *VM) finishCallResult(res Expr, calleeSlot int, tail bool) error {
 		retSlot = 0
 	}
 	for i := retSlot; i < vm.sp; i++ {
-		vm.stack[i] = nil
+		vm.stack[i] = vmVal{}
 	}
-	vm.stack[retSlot] = res
+	vm.stack[retSlot] = vmValFromExpr(res)
 	vm.sp = retSlot + 1
 	return nil
 }
@@ -1211,7 +1228,7 @@ func (vm *VM) callClosure(cl *VMClosure, argc int, tail bool) error {
 	argStart := vm.sp - argc
 	var restList Expr
 	if p.hasRest {
-		restList = makeList(vm.stack[argStart+p.arity : vm.sp]...)
+		restList = makeList(exprSliceFromVMVals(vm.stack[argStart+p.arity : vm.sp])...)
 	}
 
 	if tail && vm.fp > 0 && vm.frames[vm.fp-1].kind == frameBytecode {
@@ -1221,7 +1238,7 @@ func (vm *VM) callClosure(cl *VMClosure, argc int, tail bool) error {
 		copy(vm.stack[base:base+p.arity], vm.stack[argStart:argStart+p.arity])
 		fillEnd := base + p.arity
 		if p.hasRest {
-			vm.stack[base+p.arity] = restList
+			vm.stack[base+p.arity] = vmValFromExpr(restList)
 			fillEnd++
 		}
 		clearTop := vm.sp
@@ -1229,7 +1246,7 @@ func (vm *VM) callClosure(cl *VMClosure, argc int, tail bool) error {
 			clearTop = newSP
 		}
 		for i := fillEnd; i < clearTop; i++ {
-			vm.stack[i] = nil
+			vm.stack[i] = vmVal{}
 		}
 		vm.sp = newSP
 		vm.frames[vm.fp-1].closure = cl
@@ -1242,7 +1259,7 @@ func (vm *VM) callClosure(cl *VMClosure, argc int, tail bool) error {
 	vm.ensureStack(newSP + 16)
 	fillEnd := newBase + p.arity
 	if p.hasRest {
-		vm.stack[newBase+p.arity] = restList
+		vm.stack[newBase+p.arity] = vmValFromExpr(restList)
 		fillEnd++
 	}
 	clearTop := vm.sp
@@ -1250,7 +1267,7 @@ func (vm *VM) callClosure(cl *VMClosure, argc int, tail bool) error {
 		clearTop = newSP
 	}
 	for i := fillEnd; i < clearTop; i++ {
-		vm.stack[i] = nil
+		vm.stack[i] = vmVal{}
 	}
 	vm.sp = newSP
 	vm.pushFrame(vmFrame{kind: frameBytecode, closure: cl, ip: 0, base: newBase})
@@ -1266,14 +1283,13 @@ func (vm *VM) callValue(callee Expr, argc int, tail bool) error {
 		return vm.callClosure(p, argc, tail)
 
 	case *VMContinuation:
-		args := slices.Clone(vm.stack[argStart:vm.sp])
+		args := exprSliceFromVMVals(vm.stack[argStart:vm.sp])
 		return vm.invokeContinuation(p, pack(args))
 
 	case *dataProc:
 		var args []Expr
 		if argc > 0 {
-			args = make([]Expr, argc)
-			copy(args, vm.stack[argStart:vm.sp])
+			args = exprSliceFromVMVals(vm.stack[argStart:vm.sp])
 		}
 		res, err := p.Action.f(args)
 		if err != nil {
@@ -1284,8 +1300,7 @@ func (vm *VM) callValue(callee Expr, argc int, tail bool) error {
 	case Action:
 		var args []Expr
 		if argc > 0 {
-			args = make([]Expr, argc)
-			copy(args, vm.stack[argStart:vm.sp])
+			args = exprSliceFromVMVals(vm.stack[argStart:vm.sp])
 		}
 		res, err := p.f(args)
 		if err != nil {
@@ -1299,8 +1314,7 @@ func (vm *VM) callValue(callee Expr, argc int, tail bool) error {
 	case Procedure:
 		var args []Expr
 		if argc > 0 {
-			args = make([]Expr, argc)
-			copy(args, vm.stack[argStart:vm.sp])
+			args = exprSliceFromVMVals(vm.stack[argStart:vm.sp])
 		}
 		res, err := run(await("result", tailValues(p, args, vm.env), returned))
 		if err != nil {
@@ -1311,8 +1325,7 @@ func (vm *VM) callValue(callee Expr, argc int, tail bool) error {
 	case *Continuation:
 		var args []Expr
 		if argc > 0 {
-			args = make([]Expr, argc)
-			copy(args, vm.stack[argStart:vm.sp])
+			args = exprSliceFromVMVals(vm.stack[argStart:vm.sp])
 		}
 		res, err := run(await("result", tailValues(p, args, vm.env), returned))
 		if err != nil {
@@ -1331,10 +1344,10 @@ func (vm *VM) callContextual(ca contextualAction, argc, calleeSlot, argStart int
 		if argc != 1 {
 			return errors.New("core-run expects one argument")
 		}
-		target := vm.stack[argStart]
+		target := vm.stack[argStart].toExpr()
 		if cl, ok := target.(*VMClosure); ok && cl.proto.arity == 0 && !cl.proto.hasRest {
-			vm.stack[calleeSlot] = cl
-			vm.stack[argStart] = nil
+			vm.stack[calleeSlot] = vmVal{ref: cl}
+			vm.stack[argStart] = vmVal{}
 			vm.sp = calleeSlot + 1
 			return vm.callClosure(cl, 0, tail)
 		}
@@ -1348,9 +1361,9 @@ func (vm *VM) callContextual(ca contextualAction, argc, calleeSlot, argStart int
 		if argc < 2 {
 			return fmt.Errorf("wrong number of arguments of apply, need at least 2, get %d", argc)
 		}
-		proc := vm.stack[argStart]
-		argList := vm.stack[vm.sp-1]
-		prefix := slices.Clone(vm.stack[argStart+1 : vm.sp-1])
+		proc := vm.stack[argStart].toExpr()
+		argList := vm.stack[vm.sp-1].toExpr()
+		prefix := exprSliceFromVMVals(vm.stack[argStart+1 : vm.sp-1])
 		var listArgs []Expr
 		if t, ok := argList.(*Tuple); ok {
 			listArgs = t.elements
@@ -1363,12 +1376,16 @@ func (vm *VM) callContextual(ca contextualAction, argc, calleeSlot, argStart int
 		}
 		total := len(prefix) + len(listArgs)
 		vm.ensureStack(calleeSlot + 1 + total + 16)
-		vm.stack[calleeSlot] = proc
-		copy(vm.stack[calleeSlot+1:], prefix)
-		copy(vm.stack[calleeSlot+1+len(prefix):], listArgs)
+		vm.stack[calleeSlot] = vmVal{ref: proc}
+		for i, item := range prefix {
+			vm.stack[calleeSlot+1+i] = vmValFromExpr(item)
+		}
+		for i, item := range listArgs {
+			vm.stack[calleeSlot+1+len(prefix)+i] = vmValFromExpr(item)
+		}
 		newSP := calleeSlot + 1 + total
 		for i := newSP; i < vm.sp; i++ {
-			vm.stack[i] = nil
+			vm.stack[i] = vmVal{}
 		}
 		vm.sp = newSP
 		return vm.callValue(proc, total, tail)
@@ -1377,11 +1394,12 @@ func (vm *VM) callContextual(ca contextualAction, argc, calleeSlot, argStart int
 		if argc != 2 {
 			return errors.New("data-fields expects a constructor and value")
 		}
-		tag, valid := vm.stack[argStart].(*dataProc)
+		tagExpr := vm.stack[argStart].toExpr()
+		tag, valid := tagExpr.(*dataProc)
 		if !valid || !tag.constructor {
-			return fmt.Errorf("match: invalid pattern %s", Print(vm.stack[argStart]))
+			return fmt.Errorf("match: invalid pattern %s", Print(tagExpr))
 		}
-		val := vm.stack[argStart+1]
+		val := vm.stack[argStart+1].toExpr()
 		v, ok := val.(*dataValue)
 		var res Expr
 		if !ok || v.tag != tag {
@@ -1395,8 +1413,8 @@ func (vm *VM) callContextual(ca contextualAction, argc, calleeSlot, argStart int
 		if argc != 2 {
 			return errors.New("call-with-values expects two procedures")
 		}
-		producer := vm.stack[argStart]
-		consumer := vm.stack[argStart+1]
+		producer := vm.stack[argStart].toExpr()
+		consumer := vm.stack[argStart+1].toExpr()
 		if tail && vm.fp > 0 && vm.frames[vm.fp-1].kind == frameBytecode {
 			// Reuse caller's return slot on tail call.
 			curBase := vm.frames[vm.fp-1].base
@@ -1406,13 +1424,13 @@ func (vm *VM) callContextual(ca contextualAction, argc, calleeSlot, argStart int
 				retSlot = 0
 			}
 			for i := retSlot; i < vm.sp; i++ {
-				vm.stack[i] = nil
+				vm.stack[i] = vmVal{}
 			}
 			calleeSlot = retSlot
 		}
 		vm.ensureStack(calleeSlot + 4)
-		vm.stack[calleeSlot] = nil
-		vm.stack[calleeSlot+1] = producer
+		vm.stack[calleeSlot] = vmVal{}
+		vm.stack[calleeSlot+1] = vmVal{ref: producer}
 		vm.sp = calleeSlot + 2
 		vm.pushFrame(vmFrame{
 			kind:     frameCallWithValues,
@@ -1425,7 +1443,7 @@ func (vm *VM) callContextual(ca contextualAction, argc, calleeSlot, argStart int
 		if argc != 1 {
 			return fmt.Errorf("%s expects 1 arguments", ca.name)
 		}
-		proc := vm.stack[argStart]
+		proc := vm.stack[argStart].toExpr()
 		if tail && vm.fp > 0 && vm.frames[vm.fp-1].kind == frameBytecode {
 			curBase := vm.frames[vm.fp-1].base
 			vm.fp--
@@ -1434,15 +1452,15 @@ func (vm *VM) callContextual(ca contextualAction, argc, calleeSlot, argStart int
 				retSlot = 0
 			}
 			for i := retSlot; i < vm.sp; i++ {
-				vm.stack[i] = nil
+				vm.stack[i] = vmVal{}
 			}
 			calleeSlot = retSlot
 		}
 		// Snapshot continuation representing returning to calleeSlot with current frames.
 		k := vm.captureContinuation(calleeSlot)
 		vm.ensureStack(calleeSlot + 4)
-		vm.stack[calleeSlot] = proc
-		vm.stack[calleeSlot+1] = k
+		vm.stack[calleeSlot] = vmVal{ref: proc}
+		vm.stack[calleeSlot+1] = vmVal{ref: k}
 		vm.sp = calleeSlot + 2
 		return vm.callValue(proc, 1, false)
 
@@ -1450,9 +1468,9 @@ func (vm *VM) callContextual(ca contextualAction, argc, calleeSlot, argStart int
 		if argc != 3 {
 			return errors.New("dynamic-wind expects 3 arguments")
 		}
-		before := vm.stack[argStart]
-		thunk := vm.stack[argStart+1]
-		after := vm.stack[argStart+2]
+		before := vm.stack[argStart].toExpr()
+		thunk := vm.stack[argStart+1].toExpr()
+		after := vm.stack[argStart+2].toExpr()
 		for _, proc := range []Expr{before, thunk, after} {
 			if !isCallable(proc) {
 				return errors.New("dynamic-wind expects three procedures")
@@ -1466,14 +1484,14 @@ func (vm *VM) callContextual(ca contextualAction, argc, calleeSlot, argStart int
 				retSlot = 0
 			}
 			for i := retSlot; i < vm.sp; i++ {
-				vm.stack[i] = nil
+				vm.stack[i] = vmVal{}
 			}
 			calleeSlot = retSlot
 		}
 		w := &vmWind{before: before, after: after}
 		vm.ensureStack(calleeSlot + 4)
-		vm.stack[calleeSlot] = nil
-		vm.stack[calleeSlot+1] = before
+		vm.stack[calleeSlot] = vmVal{}
+		vm.stack[calleeSlot+1] = vmVal{ref: before}
 		vm.sp = calleeSlot + 2
 		vm.pushFrame(vmFrame{
 			kind:     frameWindEnter,
@@ -1487,7 +1505,7 @@ func (vm *VM) callContextual(ca contextualAction, argc, calleeSlot, argStart int
 		if argc != 1 {
 			return errors.New("force expects one argument")
 		}
-		p, ok := vm.stack[argStart].(*Promise)
+		p, ok := vm.stack[argStart].toExpr().(*Promise)
 		if !ok {
 			return errors.New("force expects a promise")
 		}
@@ -1510,13 +1528,13 @@ func (vm *VM) callContextual(ca contextualAction, argc, calleeSlot, argStart int
 					retSlot = 0
 				}
 				for i := retSlot; i < vm.sp; i++ {
-					vm.stack[i] = nil
+					vm.stack[i] = vmVal{}
 				}
 				calleeSlot = retSlot
 			}
 			vm.ensureStack(calleeSlot + 4)
-			vm.stack[calleeSlot] = nil
-			vm.stack[calleeSlot+1] = t.vmProc
+			vm.stack[calleeSlot] = vmVal{}
+			vm.stack[calleeSlot+1] = vmVal{ref: t.vmProc}
 			vm.sp = calleeSlot + 2
 			vm.pushFrame(vmFrame{
 				kind:  frameForce,
@@ -1540,7 +1558,7 @@ func (vm *VM) callContextual(ca contextualAction, argc, calleeSlot, argStart int
 		if argc != 1 {
 			return fmt.Errorf("%s expects one argument", ca.name)
 		}
-		v := vm.stack[argStart]
+		v := vm.stack[argStart].toExpr()
 		for i := len(ca.name) - 2; i >= 1; i-- {
 			if v == (Nil{}) {
 				return fmt.Errorf("%s: empty list", ca.name)
@@ -1561,8 +1579,7 @@ func (vm *VM) callContextual(ca contextualAction, argc, calleeSlot, argStart int
 	// Delegate remaining contextualActions (equal?, display, format, eval, load, error, etc.)
 	var args []Expr
 	if argc > 0 {
-		args = make([]Expr, argc)
-		copy(args, vm.stack[argStart:vm.sp])
+		args = exprSliceFromVMVals(vm.stack[argStart:vm.sp])
 	}
 	res, err := run(await("result", tailValues(ca, args, vm.env), returned))
 	if err != nil {
@@ -1605,15 +1622,15 @@ func (vm *VM) startSequenceCall(name string, argc, calleeSlot, argStart int, tai
 			return fmt.Errorf("%s expects a procedure and at least one list", name)
 		}
 	}
-	proc := vm.stack[argStart]
+	proc := vm.stack[argStart].toExpr()
 	var acc Expr
 	if offset == 2 {
-		acc = vm.stack[argStart+1]
+		acc = vm.stack[argStart+1].toExpr()
 	}
 	vector := name == "vector-map" || name == "vector-for-each"
 	inputs := make([][]Expr, argc-offset)
 	for j := range inputs {
-		v := vm.stack[argStart+offset+j]
+		v := vm.stack[argStart+offset+j].toExpr()
 		if vector {
 			vec, ok := v.(*Vector)
 			if !ok {
@@ -1655,7 +1672,7 @@ func (vm *VM) startSequenceCall(name string, argc, calleeSlot, argStart int, tai
 			retSlot = 0
 		}
 		for i := retSlot; i < vm.sp; i++ {
-			vm.stack[i] = nil
+			vm.stack[i] = vmVal{}
 		}
 		calleeSlot = retSlot
 	}
@@ -1684,14 +1701,14 @@ func (vm *VM) dispatchSeqIter(seq *vmSeqState) error {
 	}
 	callSlot := seq.baseSP + 1
 	vm.ensureStack(callSlot + 1 + nArgs + 16)
-	vm.stack[callSlot] = seq.proc
+	vm.stack[callSlot] = vmVal{ref: seq.proc}
 	pos := callSlot + 1
 	if seq.name == "fold" {
-		vm.stack[pos] = seq.acc
+		vm.stack[pos] = vmValFromExpr(seq.acc)
 		pos++
 	}
 	for _, xs := range seq.inputs {
-		vm.stack[pos] = xs[seq.idx]
+		vm.stack[pos] = vmValFromExpr(xs[seq.idx])
 		pos++
 	}
 	vm.sp = pos
@@ -1744,8 +1761,8 @@ func (vm *VM) stepTransfer(tr *vmTransferState) error {
 			vm.fp = 0
 			vm.sp = 0
 			vm.ensureStack(8)
-			vm.stack[0] = nil
-			vm.stack[1] = w.after
+			vm.stack[0] = vmVal{}
+			vm.stack[1] = vmVal{ref: w.after}
 			vm.sp = 2
 			vm.pushFrame(vmFrame{kind: frameTransferOut, base: 0, transfer: tr})
 			return vm.callValue(w.after, 0, false)
@@ -1762,8 +1779,8 @@ func (vm *VM) stepTransfer(tr *vmTransferState) error {
 		vm.fp = 0
 		vm.sp = 0
 		vm.ensureStack(8)
-		vm.stack[0] = nil
-		vm.stack[1] = w.before
+		vm.stack[0] = vmVal{}
+		vm.stack[1] = vmVal{ref: w.before}
 		vm.sp = 2
 		vm.pushFrame(vmFrame{kind: frameTransferIn, base: 0, transfer: tr})
 		return vm.callValue(w.before, 0, false)
@@ -1777,9 +1794,9 @@ func (vm *VM) restoreContinuation(k *VMContinuation, val Expr) {
 	vm.ensureStack(retSlot + 16)
 	copy(vm.stack[:retSlot], k.stack)
 	for i := retSlot; i < vm.sp; i++ {
-		vm.stack[i] = nil
+		vm.stack[i] = vmVal{}
 	}
-	vm.stack[retSlot] = val
+	vm.stack[retSlot] = vmValFromExpr(val)
 	vm.sp = retSlot + 1
 
 	if len(k.frames) > len(vm.frames) {
@@ -1803,8 +1820,8 @@ func (vm *VM) restoreContinuation(k *VMContinuation, val Expr) {
 
 func (vm *VM) stepNativeFrame() bool {
 	f := vm.frames[vm.fp-1]
-	retVal := vm.stack[vm.sp-1]
-	vm.stack[vm.sp-1] = nil
+	retVal := vm.stack[vm.sp-1].toExpr()
+	vm.stack[vm.sp-1] = vmVal{}
 	vm.sp--
 
 	switch f.kind {
@@ -1846,7 +1863,7 @@ func (vm *VM) stepNativeFrame() bool {
 			vm.done = true
 			return true
 		}
-		vm.stack[f.base] = final
+		vm.stack[f.base] = vmValFromExpr(final)
 		vm.sp = f.base + 1
 		return false
 
@@ -1854,8 +1871,10 @@ func (vm *VM) stepNativeFrame() bool {
 		vm.fp--
 		xs := spread(retVal)
 		vm.ensureStack(f.base + 1 + len(xs) + 16)
-		vm.stack[f.base] = f.consumer
-		copy(vm.stack[f.base+1:], xs)
+		vm.stack[f.base] = vmVal{ref: f.consumer}
+		for i, item := range xs {
+			vm.stack[f.base+1+i] = vmValFromExpr(item)
+		}
 		vm.sp = f.base + 1 + len(xs)
 		if err := vm.callValue(f.consumer, len(xs), false); err != nil {
 			return vm.fail(err)
@@ -1876,7 +1895,7 @@ func (vm *VM) stepNativeFrame() bool {
 			vm.done = true
 			return true
 		}
-		vm.stack[f.base] = retVal
+		vm.stack[f.base] = vmValFromExpr(retVal)
 		vm.sp = f.base + 1
 		return false
 
@@ -1885,7 +1904,7 @@ func (vm *VM) stepNativeFrame() bool {
 		vm.winds = append(vm.winds, f.wind)
 		vm.frames[vm.fp-1].kind = frameWindBody
 		vm.ensureStack(f.base + 4)
-		vm.stack[f.base+1] = f.consumer
+		vm.stack[f.base+1] = vmVal{ref: f.consumer}
 		vm.sp = f.base + 2
 		if err := vm.callValue(f.consumer, 0, false); err != nil {
 			return vm.fail(err)
@@ -1900,7 +1919,7 @@ func (vm *VM) stepNativeFrame() bool {
 		vm.frames[vm.fp-1].kind = frameWindAfter
 		vm.frames[vm.fp-1].savedVal = retVal
 		vm.ensureStack(f.base + 4)
-		vm.stack[f.base+1] = f.wind.after
+		vm.stack[f.base+1] = vmVal{ref: f.wind.after}
 		vm.sp = f.base + 2
 		if err := vm.callValue(f.wind.after, 0, false); err != nil {
 			return vm.fail(err)
@@ -1916,7 +1935,7 @@ func (vm *VM) stepNativeFrame() bool {
 			vm.done = true
 			return true
 		}
-		vm.stack[f.base] = f.savedVal
+		vm.stack[f.base] = vmValFromExpr(f.savedVal)
 		vm.sp = f.base + 1
 		return false
 

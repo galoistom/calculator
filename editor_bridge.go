@@ -1005,14 +1005,16 @@ func runVMClosureBudget(c *VMClosure, args []Expr, callerEnv *Environment, budge
 	vm := &VM{
 		chunk:       c.proto.chunk,
 		env:         env,
-		stack:       make([]Expr, 64),
+		stack:       make([]vmVal, 64),
 		frames:      make([]vmFrame, 32),
 		cacheChunk:  c.proto.chunk,
 		globalCache: make([]vmGlobalEntry, len(c.proto.chunk.globals)),
 	}
 	vm.ensureStack(len(args) + c.proto.numLocals + 16)
-	vm.stack[0] = c
-	copy(vm.stack[1:], args)
+	vm.stack[0] = vmVal{ref: c}
+	for i, arg := range args {
+		vm.stack[1+i] = vmValFromExpr(arg)
+	}
 	vm.sp = 1 + len(args)
 	if err := vm.callClosure(c, len(args), false); err != nil {
 		return nil, err
