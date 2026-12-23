@@ -47,6 +47,68 @@
             #f))
       #f))
 
+(define eshell-popup-prev-buffer #f)
+(define eshell-popup-opened-split #f)
+
+(define (eshell-popup-close!)
+  (let ((was-split eshell-popup-opened-split)
+        (prev eshell-popup-prev-buffer))
+    (set! eshell-popup-opened-split #f)
+    (cond
+     ((and was-split (> (editor-window-count) 1))
+      (editor-delete-window!)
+      (editor-init-mode!)
+      (editor-message! "Hid *eshell*"))
+     ((and prev (member prev (editor-list-buffers)))
+      (editor-switch-buffer! prev)
+      (editor-init-mode!)
+      (editor-message! "Hid *eshell*"))
+     (else
+      (call-command 'previous-buffer)
+      (editor-init-mode!)
+      (editor-message! "Hid *eshell*")))))
+
+(define (eshell-ensure-started! start-dir)
+  (if (member "*eshell*" (editor-list-buffers))
+      (begin
+        (editor-switch-buffer! "*eshell*")
+        (editor-init-mode!)
+        (editor-buffer-end!))
+      (begin
+        (editor-new-buffer! "*eshell*" "")
+        (eshell-init! start-dir)
+        (eshell-emit-prompt!)
+        (editor-init-mode!))))
+
+(define-command 'eshell-toggle "Toggle a quick bottom popup *eshell* window (C-c s / M-`). Preserves *eshell* session."
+  (lambda ()
+    (if (string=? (editor-buffer-name) "*eshell*")
+        (eshell-popup-close!)
+        (let ((start-dir (let ((p (editor-buffer-path)))
+                           (if (> (string-length p) 0)
+                               (editor-path-dir p)
+                               (editor-cwd)))))
+          (set! eshell-popup-prev-buffer (editor-buffer-name))
+          (if (= (editor-window-count) 1)
+              (begin
+                (editor-split-below!)
+                (editor-other-window! 1)
+                (set! eshell-popup-opened-split #t)
+                (if (> (editor-viewport-height) 14)
+                    (editor-shrink-window! 3)
+                    #f))
+              (begin
+                (editor-other-window! 1)
+                (set! eshell-popup-opened-split #f)))
+          (eshell-ensure-started! start-dir)
+          (editor-message! "Popup *eshell* (C-c s / M-` / C-c C-q to hide, exit to kill)")))))
+
+(define-command 'eshell-popup-quit "Hide the active popup *eshell* window without killing the shell (C-c C-q)."
+  (lambda ()
+    (if (string=? (editor-buffer-name) "*eshell*")
+        (eshell-popup-close!)
+        (editor-message! "Not in *eshell*"))))
+
 (define-command 'eshell "Open or switch to the interactive *eshell* buffer (C-c e / M-x eshell)."
   (lambda ()
     (if (member "*eshell*" (editor-list-buffers))
@@ -102,9 +164,14 @@
             (if handled
                 (cond
                  (quit?
-                  (editor-kill-buffer! "*eshell*")
-                  (editor-init-mode!)
-                  (editor-message! "Exited *eshell*"))
+                  (let ((was-split eshell-popup-opened-split))
+                    (set! eshell-popup-opened-split #f)
+                    (editor-kill-buffer! "*eshell*")
+                    (if (and was-split (> (editor-window-count) 1))
+                        (editor-delete-window!)
+                        #f)
+                    (editor-init-mode!)
+                    (editor-message! "Exited *eshell*")))
                  (clear?
                   (if (> (editor-buffer-len) 0)
                       (editor-delete! 0 (editor-buffer-len))
@@ -187,8 +254,10 @@
         (editor-message! "Interrupted")
         (editor-message! "No running process"))))
 
-;; Global eshell entry point
+;; Global eshell entry points
 (cc-set-key! "e" 'eshell)
+(cc-set-key! "s" 'eshell-toggle)
+(global-set-key! "M-`" 'eshell-toggle)
 
 ;; eshell-mode bindings (deliberately preserving C-p/C-n/C-f/C-b/C-s/C-r/C-o/M-w!)
 (mode-set-key! 'eshell-mode "RET" 'eshell-send-input)
@@ -199,3 +268,4 @@
 (mode-set-key! 'eshell-mode "DEL" 'eshell-backspace)
 (mode-set-key! 'eshell-mode "BACKSPACE" 'eshell-backspace)
 (mode-set-key! 'eshell-mode "C-c C-c" 'eshell-interrupt)
+(mode-set-key! 'eshell-mode "C-c C-q" 'eshell-popup-quit)
