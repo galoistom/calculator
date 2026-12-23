@@ -9,10 +9,12 @@ import (
 	"runtime"
 
 	"calculator/editor"
+	"calculator/internal/editorapp"
+	"calculator/internal/scheme"
 )
 
 func main() {
-	show = true
+	scheme.SetShow(true)
 	var opt, bootstrap, useVM bool
 flags:
 	for i := 1; i < len(os.Args); {
@@ -45,14 +47,14 @@ flags:
 		}
 		return
 	}
-	var err error
-	environment, err = InitEnvironment()
+	env, err := scheme.InitEnvironment()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	scheme.SetEnvironment(env)
 	if bootstrap {
-		if err := bootstrapTyped(environment, os.Stderr); err != nil {
+		if err := scheme.BootstrapTyped(env, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -60,7 +62,7 @@ flags:
 			return
 		}
 	}
-	environment.parent.compiler.opt = opt
+	scheme.SetCompilerOpt(env, opt)
 	if len(os.Args) > 1 && os.Args[1] == "--edit" {
 		if err := runEditorCLI(os.Args[2:], opt, bootstrap); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -76,7 +78,7 @@ flags:
 		return
 	}
 	if len(os.Args) > 1 && (os.Args[1] == "--check" || os.Args[1] == "--typed") {
-		if err := typedCLI(os.Args[1:], environment, os.Stdin, os.Stdout, os.Stderr); err != nil {
+		if err := scheme.TypedCLI(os.Args[1:], env, os.Stdin, os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -88,14 +90,14 @@ flags:
 	}
 	if useVM {
 		if os.Args[1] == "-f" || os.Args[1] == "--file" {
-			_, err = processVMFile(os.Args[2], input)
+			_, err = scheme.ProcessVMFile(os.Args[2], input)
 		} else {
-			_, err = processVMFile("<input>", input)
+			_, err = scheme.ProcessVMFile("<input>", input)
 		}
 	} else if os.Args[1] == "-f" || os.Args[1] == "--file" {
-		_, err = processFile(os.Args[2], input)
+		_, err = scheme.ProcessFile(os.Args[2], input)
 	} else {
-		_, err = Process(input)
+		_, err = scheme.Process(input)
 	}
 	if err != nil {
 		fmt.Println(err)
@@ -115,7 +117,7 @@ func isFileTerminal(f *os.File) bool {
 }
 
 func runEditorCLI(args []string, opt, bootstrap bool) error {
-	opts, err := parseEditorCLIArgs(args)
+	opts, err := editorapp.ParseEditorCLIArgs(args)
 	if err != nil {
 		return err
 	}
@@ -135,7 +137,7 @@ func runEditorCLI(args []string, opt, bootstrap bool) error {
 		if readErr != nil {
 			return fmt.Errorf("read stdin scrollback: %w", readErr)
 		}
-		initial = NewPagerBuffer(raw)
+		initial = editorapp.NewPagerBuffer(raw)
 		opts.PagerMode = true
 		tty, err = editor.OpenControllingTTY()
 		if err != nil {
@@ -144,7 +146,7 @@ func runEditorCLI(args []string, opt, bootstrap bool) error {
 		defer tty.Close()
 	} else {
 		if opts.Path == "" {
-			initial = editor.NewBuffer("*scratch*", DefaultScratchContent)
+			initial = editor.NewBuffer("*scratch*", editorapp.DefaultScratchContent)
 		}
 		tty = editor.NewTTY(os.Stdin, os.Stdout)
 	}
@@ -155,15 +157,13 @@ func runEditorCLI(args []string, opt, bootstrap bool) error {
 	}
 	opts.ClipboardWriter = tty
 
-	var app *EditorApp
+	var app *editorapp.EditorApp
 	if opts.Bootstrap {
-		app, err = NewEditorAppWithEnvOptions(environment, w, h, initial, opts)
+		app, err = editorapp.NewEditorAppWithEnvOptions(scheme.GetEnvironment(), w, h, initial, opts)
 	} else {
-		app, err = NewEditorAppWithOptions(w, h, initial, opts)
+		app, err = editorapp.NewEditorAppWithOptions(w, h, initial, opts)
 		if err == nil && opts.Opt {
-			if std := findCompilerEnv(app.Env()); std != nil && std.compiler != nil {
-				std.compiler.opt = true
-			}
+			scheme.SetCompilerOpt(app.Env(), true)
 		}
 	}
 	if err != nil {
@@ -200,12 +200,12 @@ func getExpression() string {
 	switch os.Args[1] {
 	case "--file", "-f":
 		filepath := os.Args[2]
-		input, err = ReadFile(filepath)
+		input, err = scheme.ReadSourceFile(filepath)
 		if err != nil {
 			fmt.Println(err)
 			return ""
 		}
-		show = false
+		scheme.SetShow(false)
 	case "--eval", "-e":
 		input = os.Args[2]
 	case "--repl", "-r":

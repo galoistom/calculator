@@ -7,13 +7,15 @@ import (
 	"io"
 	"strings"
 	"syscall/js"
+
+	"calculator/internal/scheme"
 )
 
-var active *Machine
-var webTypes typeSession
+var active *scheme.Machine
+var webTypes scheme.TypeSession
 var webMode string
 var stdoutBuf bytes.Buffer
-var webPrinter *Environment
+var webPrinter *scheme.Environment
 
 func getExpression() string {
 	if expr := js.Global().Get("expression"); !expr.IsUndefined() {
@@ -24,21 +26,21 @@ func getExpression() string {
 
 func main() {
 	analysis := js.Global().Get("analysisOnly").Truthy()
-	output = &stdoutBuf
+	scheme.SetOutput(&stdoutBuf)
 	if analysis {
-		output = io.Discard
+		scheme.SetOutput(io.Discard)
 	}
-	var err error
 	webMode = js.Global().Get("schemeMode").String()
-	environment, err = sessionEnvironment(newPorts(), webMode != "bare")
+	env, err := scheme.SessionEnvironment(webMode != "bare")
 	if err != nil {
 		js.Global().Get("console").Call("error", "InitEnvironment failed: "+err.Error())
 		return
 	}
+	scheme.SetEnvironment(env)
 	if analysis {
 		// Analysis workers never run submissions or share a live session.
 		js.Global().Set("calcInspect", js.FuncOf(func(_ js.Value, args []js.Value) any {
-			text, sig, err := inspectSource(environment, args[0].String(), args[1].String())
+			text, sig, err := scheme.InspectSource(env, args[0].String(), args[1].String())
 			if err != nil {
 				return map[string]any{"error": err.Error()}
 			}
@@ -46,18 +48,18 @@ func main() {
 			for name, value := range sig {
 				signatures = append(signatures, []any{name, value})
 			}
-			return map[string]any{"text": text, "signatures": signatures, "tree": inspectionTree(text)}
+			return map[string]any{"text": text, "signatures": signatures, "tree": scheme.InspectionTree(text)}
 		}))
 		js.Global().Call("onWasmReady")
 		select {}
 	}
 	if input := getExpression(); input != "" {
-		if _, err := Process(input); err != nil {
+		if _, err := scheme.Process(input); err != nil {
 			println("error:", err.Error())
 		}
 	}
 	js.Global().Set("calcForm", js.FuncOf(func(_ js.Value, args []js.Value) any {
-		code, err := topLevelForm(args[0].String(), args[1].Int())
+		code, err := scheme.TopLevelForm(args[0].String(), args[1].Int())
 		if err != nil {
 			return map[string]any{"error": err.Error()}
 		}
@@ -69,7 +71,7 @@ func main() {
 			return "error: expected a code string and idle interpreter"
 		}
 		stdoutBuf.Reset()
-		result, err := webResult(process(args[0].String()))
+		result, err := webResult(scheme.ProcessSilent(args[0].String()))
 		printed := strings.TrimRight(stdoutBuf.String(), "\n")
 		stdoutBuf.Reset()
 		if err != nil {
@@ -94,36 +96,37 @@ func main() {
 	select {}
 }
 
-func webResult(res Expr, err error) (string, error) {
+func webResult(res scheme.Expr, err error) (string, error) {
 	if err != nil || res == nil {
 		return "", err
 	}
-	return formatValue(res)
+	return scheme.FormatValue(res)
 }
 
 // stepWeb owns one submission until completion or cancellation. Returning
 // between batches lets the worker receive stop messages and drain stdout.
 func stepWeb(_ js.Value, args []js.Value) any {
+	env := scheme.GetEnvironment()
 	switch args[0].String() {
 	case "start":
 		if active != nil {
 			return map[string]any{"error": "interpreter busy"}
 		}
 		stdoutBuf.Reset()
-		var step evalStep
+		var step scheme.EvalStep
 		source := args[1].String()
 		if webMode == "typed" || webMode == "check" {
-			step = typedSourceStep("<repl>", source, environment, &webTypes, webMode == "typed")
+			step = scheme.TypedSourceStep("<repl>", source, env, &webTypes, webMode == "typed")
 		} else {
-			step = sourceStep(source, environment)
+			step = scheme.SourceStep(source, env)
 		}
-		if args[2].Bool() && step.err != nil {
-			msg := step.err.Error()
-			if step.err == errIncompleteInput || strings.Contains(msg, "is not closed") || strings.Contains(msg, "unterminated string literal") || strings.Contains(msg, "expected expression after") {
+		if args[2].Bool() && step.Err() != nil {
+			msg := step.Err().Error()
+			if scheme.IsIncompleteInputError(step.Err()) || strings.Contains(msg, "is not closed") || strings.Contains(msg, "unterminated string literal") || strings.Contains(msg, "expected expression after") {
 				return map[string]any{"incomplete": true}
 			}
 		}
-		active = &Machine{current: await("result", step, returned)}
+		active = scheme.NewResultMachine(step)
 	case "stop":
 		if active != nil {
 			active.Cancel()
@@ -142,7 +145,7 @@ func stepWeb(_ js.Value, args []js.Value) any {
 	res, err := active.Run()
 	var value string
 	if webMode == "check" && err == nil && res != nil {
-		value, err = render(res, writeMode)
+		value, err = scheme.Render(res, true)
 	} else {
 		value, err = webResult(res, err)
 	}
@@ -156,34 +159,35 @@ func stepWeb(_ js.Value, args []js.Value) any {
 
 // Send the library catalog once, then just the user scope on each change.
 func webBindings(library bool) []any {
-	scope := environment
+	env := scheme.GetEnvironment()
+	scope := env
 	var signatures map[string]string
 	if library {
-		signatures = bindingTypes(environment, nil)
-		scope = environment.parent
-	} else if webTypes.scope != nil {
+		signatures = scheme.BindingTypes(env, nil)
+		scope = env.Parent()
+	} else if webTypes.HasScope() {
 		// A program can overwrite library procedures. Keep the type printer
 		// isolated from such mutations when displaying saved signatures.
 		if webPrinter == nil {
-			webPrinter, _ = InitEnvironment()
+			webPrinter, _ = scheme.InitEnvironment()
 		}
 		if webPrinter != nil {
-			signatures = bindingTypes(webPrinter, &webTypes)
+			signatures = scheme.BindingTypes(webPrinter, &webTypes)
 		}
 		if webMode == "check" {
-			scope = webTypes.scope
+			scope = webTypes.Scope()
 		}
 	}
 	seen := map[string]bool{}
 	var rows []any
-	for ; scope != nil && (library || scope != environment.parent); scope = scope.parent {
-		for name, value := range scope.bindings {
+	for ; scope != nil && (library || scope != env.Parent()); scope = scope.Parent() {
+		for name, value := range scope.Bindings() {
 			if seen[name] || strings.ContainsRune(name, 0) {
 				continue
 			}
 			seen[name] = true
-			kind, text := describeBinding(name, value)
-			if _, ok := value.(typeBinding); ok {
+			kind, text := scheme.DescribeBinding(name, value)
+			if scheme.IsTypeBinding(value) {
 				kind, text = "Checked", ""
 			}
 			rows = append(rows, map[string]any{"name": name, "kind": kind, "value": text, "signature": signatures[name]})
