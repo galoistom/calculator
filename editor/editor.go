@@ -552,9 +552,12 @@ type Session struct {
 	syncedTabWidth        int
 
 	// Overlays, paren & search highlights.
-	parenSpans  map[int][]Span
-	searchSpans map[int][]Span
-	overlays    []OverlayCell
+	parenSpans     map[int][]Span
+	searchSpans    map[int][]Span
+	overlays       []OverlayCell
+	Float          *FloatWindow
+	WhichKeyPrefix string
+	WhichKeyHints  []KeyHint
 
 	// Thread-safe async event pump for background process output.
 	eventMu     sync.Mutex
@@ -578,12 +581,18 @@ type Session struct {
 	// callers (e.g. Wave 2) to wire OSC 52 clipboard synchronization automatically.
 	OnClipboard func(text string)
 
+	// OnZoom is invoked by Scheme text-scale commands (delta > 0 zoom in, < 0 zoom out, reset=true resets).
+	OnZoom func(delta int, reset bool)
+
 	// HighlightLine returns syntax/diagnostic spans for a visible line of the active buffer.
 	HighlightLine HighlightFunc
 
 	// HighlightBufferLine returns syntax/diagnostic spans for a visible line of a specific buffer.
 	// When set, Session.Render prefers this over HighlightLine so split panes highlight independently.
 	HighlightBufferLine func(buf *Buffer, line int, text string) []Span
+
+	// LSPStatus returns an optional short LSP badge (e.g. "LSP", "LSP...", "LSP 2E") for a buffer's mode line.
+	LSPStatus func(buf *Buffer) string
 }
 
 // NewSession initializes an editor Session with an initial buffer (or *scratch* if nil).
@@ -928,10 +937,24 @@ func (s *Session) StatusText() string { return s.statusText }
 func (s *Session) SetStatusText(text string) { s.statusText = text }
 
 // ModeName returns the mode label shown in the mode line.
-func (s *Session) ModeName() string { return s.modeName }
+func (s *Session) ModeName() string {
+	if b := s.ActiveBuffer(); b != nil && b.ModeName() != "" {
+		return b.ModeName()
+	}
+	if s.modeName != "" {
+		return s.modeName
+	}
+	return "Text"
+}
 
 // SetModeName updates the mode label shown in the mode line.
-func (s *Session) SetModeName(name string) { s.modeName = name }
+func (s *Session) SetModeName(name string) {
+	if b := s.ActiveBuffer(); b != nil {
+		b.SetModeName(name)
+		return
+	}
+	s.modeName = name
+}
 
 // Minibuffer returns a pointer to the session's MinibufferState.
 func (s *Session) Minibuffer() *MinibufferState { return &s.minibuffer }
@@ -1065,6 +1088,13 @@ func (s *Session) Render() {
 	showMB := (!s.PagerMode && h >= 3) || (s.PagerMode && (s.minibuffer.Active || s.message != "") && h >= 2)
 	if s.PagerMode {
 		drawPagerBadge(s.screen, w, h, showMB, theme)
+	}
+
+	// Draw floating window / which-key overlay when active.
+	if s.Float != nil {
+		RenderFloat(s.screen, theme, s.Float)
+	} else if len(s.WhichKeyHints) > 0 {
+		RenderKeyHintsFloat(s.screen, theme, s.WhichKeyPrefix, s.WhichKeyHints)
 	}
 
 	// Draw minibuffer popup & echo row when visible.

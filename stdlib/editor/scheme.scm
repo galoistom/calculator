@@ -31,7 +31,8 @@
    (cons "diff-mode" "Diff")
    (cons "dired-mode" "Dired")
    (cons "eshell-mode" "Eshell")
-   (cons "bufed-mode" "Bufed")))
+   (cons "bufed-mode" "Bufed")
+   (cons "lsp-info-mode" "LSP-Info")))
 
 (define (mode-display-name mode-str)
   (or (alist-get editor-mode-display-names mode-str) mode-str))

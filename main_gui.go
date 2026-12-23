@@ -43,6 +43,7 @@ func runEditorGUI(args []string, opt, bootstrap bool) error {
 	if err != nil {
 		return err
 	}
+	defer app.Close()
 	if opts.Path != "" {
 		if err := app.OpenInitialFile(opts.Path); err != nil {
 			return err
@@ -84,6 +85,7 @@ func runEditorGUI(args []string, opt, bootstrap bool) error {
 			if err != nil {
 				return fmt.Errorf("init mode for %s: %w", path, err)
 			}
+			app.lspNotifyOpen(buf)
 			return nil
 		},
 		OnClipboardReady: func(fn func(string)) {

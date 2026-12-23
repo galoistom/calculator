@@ -494,3 +494,58 @@ func TestWindowKillBufferCJKWrapAndEmptyOverlays(t *testing.T) {
 		t.Fatalf("CJK overlay cell mismatch: %+v", c)
 	}
 }
+
+func TestSplitWindowPerBufferModeNames(t *testing.T) {
+	goBuf := NewBuffer("main.go", "package main\n")
+	infoBuf := NewBuffer("*LSP Diagnostics*", "LSP Diagnostics (1)\n")
+	plainBuf := NewBuffer("notes", "hello\n")
+
+	sess := NewSession(80, 20, goBuf)
+	sess.SetModeName("Go")
+	sess.LSPStatus = func(b *Buffer) string {
+		if b == goBuf {
+			return "LSP 1E"
+		}
+		return ""
+	}
+
+	wGo := sess.ActiveWindow()
+	wInfo := sess.SplitWindowBelow()
+	sess.SetActiveWindow(wInfo)
+	sess.AddBuffer(infoBuf)
+	sess.SetModeName("LSP-Info")
+
+	// With *LSP Diagnostics* active, main.go must keep "(Go LSP 1E)".
+	goLeft, _ := sess.FormatWindowStatusLine(wGo)
+	infoLeft, _ := sess.FormatWindowStatusLine(wInfo)
+	if !strings.Contains(goLeft, "(Go LSP 1E)") {
+		t.Fatalf("expected main.go window mode line to keep (Go LSP 1E), got %q", goLeft)
+	}
+	if !strings.Contains(infoLeft, "(LSP-Info)") {
+		t.Fatalf("expected *LSP Diagnostics* window mode line to show (LSP-Info), got %q", infoLeft)
+	}
+
+	// Switching focus back to main.go must keep *LSP Diagnostics* as "(LSP-Info)".
+	sess.SetActiveWindow(wGo)
+	if sess.ModeName() != "Go" {
+		t.Fatalf("Session.ModeName() = %q, want Go", sess.ModeName())
+	}
+	goLeft, _ = sess.FormatWindowStatusLine(wGo)
+	infoLeft, _ = sess.FormatWindowStatusLine(wInfo)
+	if !strings.Contains(goLeft, "(Go LSP 1E)") {
+		t.Fatalf("expected active main.go mode line (Go LSP 1E), got %q", goLeft)
+	}
+	if !strings.Contains(infoLeft, "(LSP-Info)") {
+		t.Fatalf("expected inactive *LSP Diagnostics* mode line (LSP-Info), got %q", infoLeft)
+	}
+
+	// Uninitialized buffer must default to "Text", not inherit another buffer's mode.
+	sess.AddBuffer(plainBuf)
+	if sess.ModeName() != "Text" {
+		t.Fatalf("uninitialized buffer ModeName() = %q, want Text", sess.ModeName())
+	}
+	plainLeft, _ := sess.FormatWindowStatusLine(wGo)
+	if !strings.Contains(plainLeft, "(Text)") {
+		t.Fatalf("expected uninitialized buffer mode line (Text), got %q", plainLeft)
+	}
+}

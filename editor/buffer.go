@@ -193,8 +193,9 @@ type undoGroup struct {
 // Buffer is a Piece Table text buffer backed by an immutable original byte slice,
 // an append-only add byte slice, and an AVL piece tree with O(log N) line/offset indexing.
 type Buffer struct {
-	name string
-	path string
+	name     string
+	path     string
+	modeName string
 
 	orig    []byte
 	origLFs []int
@@ -336,6 +337,12 @@ func (b *Buffer) Path() string { return b.path }
 
 // SetPath updates the associated file path.
 func (b *Buffer) SetPath(path string) { b.path = path }
+
+// ModeName returns the buffer's display mode label, if explicitly set.
+func (b *Buffer) ModeName() string { return b.modeName }
+
+// SetModeName updates the buffer's display mode label.
+func (b *Buffer) SetModeName(name string) { b.modeName = name }
 
 // Dirty reports whether the buffer has unsaved edits.
 func (b *Buffer) Dirty() bool { return b.revision != b.savedRevision }

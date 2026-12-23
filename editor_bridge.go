@@ -45,6 +45,7 @@ type EditorOptions struct {
 	ClipboardMode        int // 0=off, 1=OSC 52 BEL (default), 2=OSC 52 ST
 	MouseMode            int // 0=off, 1=SGR button+drag+wheel (default), 2=all motion
 	NoInitFile           bool
+	AutoStartLSP         bool
 	PagerMode            bool
 	Opt                  bool
 	Bootstrap            bool
@@ -71,6 +72,7 @@ func DefaultEditorOptions() EditorOptions {
 
 func parseEditorCLIArgs(args []string) (EditorOptions, error) {
 	opts := DefaultEditorOptions()
+	opts.AutoStartLSP = true
 	parseIntArg := func(flagName string, val string) (int, error) {
 		n, err := strconv.Atoi(val)
 		if err != nil {
@@ -89,6 +91,9 @@ func parseEditorCLIArgs(args []string) (EditorOptions, error) {
 			switch {
 			case arg == "-q" || arg == "--no-init-file":
 				opts.NoInitFile = true
+				continue
+			case arg == "--no-lsp":
+				opts.AutoStartLSP = false
 				continue
 			case arg == "--opt":
 				opts.Opt = true
@@ -325,6 +330,15 @@ type EditorApp struct {
 	eshellMu       sync.Mutex
 	eshellSessions map[*editor.Buffer]*editor.EshellSession
 	eshellNextID   int
+
+	autoStartLSP bool
+	lsp          *editor.LSPManager
+	lspSyncedRev map[*editor.Buffer]uint64
+	lspXrefStack []lspXrefEntry
+	lspComp      *lspCompletionState
+	lspMu        sync.Mutex
+	lspReqGen    map[string]uint64
+	lspWG        sync.WaitGroup
 }
 
 // NewEditorApp creates a headless or interactive EditorApp with default options and its
@@ -382,8 +396,13 @@ func newEditorApp(baseEnv *Environment, evalOut *bytes.Buffer, width, height int
 	}
 	app.session.OnClipboard = app.copyToClipboard
 	app.session.HighlightBufferLine = app.highlightBufferLine
+	app.initLSP(opts.AutoStartLSP)
 
 	app.registerPrimitives()
+	app.registerLSPPrimitives()
+	app.registerProjectPrimitives()
+	app.registerCommentPrimitives()
+	app.registerEditStructPrimitives()
 
 	for _, path := range editorSources {
 		src, err := editorLibrarySource(path)
@@ -443,6 +462,20 @@ func (a *EditorApp) detectBufferMode(buf *editor.Buffer) string {
 	return editor.DetectMode(buf.Name(), buf.Path(), firstLine)
 }
 
+func resolveSyntaxMode(buf *editor.Buffer, mode string) string {
+	if mode == "lsp-info-mode" && buf != nil {
+		switch buf.Name() {
+		case lspRefsBufName, lspDiagsBufName:
+			return "compilation-mode"
+		case lspHoverBufName:
+			return "markdown-mode"
+		default:
+			return "text-mode"
+		}
+	}
+	return mode
+}
+
 func (a *EditorApp) getHighlighter(buf *editor.Buffer) *bufHighlighter {
 	if buf == nil {
 		return nil
@@ -450,7 +483,7 @@ func (a *EditorApp) getHighlighter(buf *editor.Buffer) *bufHighlighter {
 	if bh, ok := a.highlighters[buf]; ok {
 		return bh
 	}
-	mode := a.detectBufferMode(buf)
+	mode := resolveSyntaxMode(buf, a.detectBufferMode(buf))
 	bh := &bufHighlighter{
 		hl:  editor.NewSyntaxHighlighter(mode, a.styles),
 		rev: buf.Revision(),
@@ -463,6 +496,7 @@ func (a *EditorApp) setBufferSyntaxMode(buf *editor.Buffer, mode string) {
 	if buf == nil {
 		return
 	}
+	mode = resolveSyntaxMode(buf, mode)
 	if mode == "" {
 		mode = "text-mode"
 	}
@@ -491,15 +525,26 @@ func (a *EditorApp) highlightBufferLine(buf *editor.Buffer, line int, text strin
 	if buf == nil {
 		return nil
 	}
+	var base []editor.Span
 	bh := a.getHighlighter(buf)
-	if bh == nil || bh.hl.Mode() == "text-mode" {
-		return nil
+	if bh != nil && bh.hl.Mode() != "text-mode" {
+		if rev := buf.Revision(); rev != bh.rev {
+			bh.hl.InvalidateFrom(0)
+			bh.rev = rev
+		}
+		base = bh.hl.HighlightLine(buf, line, text)
 	}
-	if rev := buf.Revision(); rev != bh.rev {
-		bh.hl.InvalidateFrom(0)
-		bh.rev = rev
+	if a.lsp != nil && buf.Path() != "" {
+		if diags := a.lsp.DiagnosticsForPath(buf.Path()); len(diags) > 0 {
+			mode := a.detectBufferMode(buf)
+			enc := a.lsp.PositionEncoding(mode, buf.Path())
+			ov := editor.DiagnosticSpansForLine(buf, line, text, diags, enc, editor.DraculaTheme)
+			if len(ov) > 0 {
+				return editor.MergeOverlaySpans(base, ov)
+			}
+		}
 	}
-	return bh.hl.HighlightLine(buf, line, text)
+	return base
 }
 
 func (a *EditorApp) highlightActiveLine(line int, text string) []editor.Span {
@@ -510,6 +555,7 @@ func (a *EditorApp) cleanupBufferState(buf *editor.Buffer) {
 	if buf == nil {
 		return
 	}
+	a.lspNotifyClose(buf)
 	a.eshellMu.Lock()
 	es, ok := a.eshellSessions[buf]
 	if ok {
@@ -901,6 +947,7 @@ func (a *EditorApp) OpenInitialFile(path string) error {
 		a.session.KillBuffer("*scratch*")
 	}
 	_, err = a.callSchemeFunc("editor-init-mode!", nil, a.stepBudget)
+	a.lspNotifyOpen(buf)
 	a.refreshParenHighlights()
 	return err
 }
@@ -909,9 +956,11 @@ func (a *EditorApp) dispatchKey(key string) bool {
 	res, err := a.callSchemeFunc("editor-dispatch-key", []Expr{newString(key)}, a.stepBudget)
 	if err != nil {
 		a.session.SetMessage("Error: " + err.Error())
+		a.lspCheckBufferChange(a.session.ActiveBuffer())
 		a.refreshParenHighlights()
 		return true
 	}
+	a.lspCheckBufferChange(a.session.ActiveBuffer())
 	a.refreshParenHighlights()
 	return isTrue(res)
 }
@@ -1366,11 +1415,13 @@ func (a *EditorApp) registerPrimitives() {
 				buf.SetPath(path)
 				a.session.AddBuffer(buf)
 				a.fileStamps[buf] = editor.StatFileStamp(path)
+				a.lspNotifyOpen(buf)
 				return newString(buf.Name()), nil
 			}
 			return nil, err
 		}
 		a.fileStamps[buf] = editor.StatFileStamp(buf.Path())
+		a.lspNotifyOpen(buf)
 		return newString(buf.Name()), nil
 	})
 	varPrim("editor-save-buffer!", func(args []Expr) (Expr, error) {
@@ -1384,6 +1435,7 @@ func (a *EditorApp) registerPrimitives() {
 				return nil, err
 			}
 			a.fileStamps[b] = editor.StatFileStamp(b.Path())
+			a.lspNotifySave(b)
 			return Boolean(true), nil
 		case 1:
 			path, err := expectString("editor-save-buffer!", args[0])
@@ -1395,6 +1447,7 @@ func (a *EditorApp) registerPrimitives() {
 				return nil, err
 			}
 			a.fileStamps[b] = editor.StatFileStamp(b.Path())
+			a.lspNotifySave(b)
 			return Boolean(true), nil
 		default:
 			return nil, fmt.Errorf("editor-save-buffer! expects 0 or 1 arguments")
@@ -2417,6 +2470,21 @@ func (a *EditorApp) registerPrimitives() {
 		a.session.Quit()
 		return okSym, nil
 	})
+	primitive(env, "editor-zoom!", 1, func(args []Expr) (Expr, error) {
+		delta, err := expectInt("editor-zoom!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		if a.session.OnZoom == nil {
+			return Boolean(false), nil
+		}
+		if delta == 0 {
+			a.session.OnZoom(0, true)
+		} else {
+			a.session.OnZoom(delta, false)
+		}
+		return Boolean(true), nil
+	})
 	varPrim("editor-minibuffer-start!", func(args []Expr) (Expr, error) {
 		if len(args) < 1 || len(args) > 2 {
 			return nil, fmt.Errorf("editor-minibuffer-start! expects 1 or 2 arguments")
@@ -3389,6 +3457,10 @@ func (a *EditorApp) registerPrimitives() {
 			return nil, err
 		}
 		path = editor.ExpandUserPath(path)
+		oldPath := b.Path()
+		if oldPath != "" && editor.CanonicalLSPPath(oldPath) != editor.CanonicalLSPPath(path) {
+			a.lspNotifyClose(b)
+		}
 		if err := b.SaveFile(path); err != nil {
 			return nil, err
 		}
@@ -3396,6 +3468,8 @@ func (a *EditorApp) registerPrimitives() {
 			b.SetName(base)
 		}
 		a.fileStamps[b] = editor.StatFileStamp(b.Path())
+		a.lspNotifyOpen(b)
+		a.lspNotifySave(b)
 		return Boolean(true), nil
 	})
 	primitive(env, "editor-revert-buffer!", 0, func(_ []Expr) (Expr, error) {
@@ -3436,6 +3510,7 @@ func (a *EditorApp) registerPrimitives() {
 			w.Point = oldPt
 		}
 		a.fileStamps[b] = editor.StatFileStamp(path)
+		a.lspNotifyRevert(b)
 		return okSym, nil
 	})
 	primitive(env, "editor-file-changed-on-disk?", 0, func(_ []Expr) (Expr, error) {

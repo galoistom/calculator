@@ -22,6 +22,13 @@ var editorSources = []string{
 	"stdlib/editor/dired.scm",
 	"stdlib/editor/org.scm",
 	"stdlib/editor/scheme.scm",
+	"stdlib/editor/lsp.scm",
+	"stdlib/editor/project.scm",
+	"stdlib/editor/comment.scm",
+	"stdlib/editor/edit_struct.scm",
+	"stdlib/editor/whichkey.scm",
+	"stdlib/editor/describe.scm",
+	"stdlib/editor/zoom.scm",
 }
 
 func loadLibrary(builtins *Environment) (*Environment, error) {

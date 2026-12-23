@@ -169,6 +169,7 @@ func runEditorCLI(args []string, opt, bootstrap bool) error {
 	if err != nil {
 		return err
 	}
+	defer app.Close()
 	if !pipedStdin && opts.Path != "" {
 		if err := app.OpenInitialFile(opts.Path); err != nil {
 			return err
@@ -187,9 +188,9 @@ func getExpression() string {
 			"        -f/--file to read code from file\n",
 			"        -e/--eval to read from arguments\n",
 			"        --edit [opts] [+line[:col]] [file] to launch the Scheme-hosted TUI editor\n",
-			"               (--input-line, --cursor-line, --cursor-column, --clipboard 0|1|2, --mouse 0|1|2, -q/--no-init-file)\n",
+			"               (--input-line, --cursor-line, --cursor-column, --clipboard 0|1|2, --mouse 0|1|2, --no-lsp, -q/--no-init-file)\n",
 			"        --gui  [opts] [+line[:col]] [file] to launch the SDL3 GUI editor (requires -tags gui)\n",
-			"               (--font, --cjk-font, --font-size, --no-mac-cmd-meta, --invert-scroll, --cursor-trail-ms, --cursor-trail-threshold, -q/--no-init-file)\n",
+			"               (--font, --cjk-font, --font-size, --no-mac-cmd-meta, --invert-scroll, --cursor-trail-ms, --cursor-trail-threshold, --no-lsp, -q/--no-init-file)\n",
 			"        --check or --typed before -e, -f or -r\n",
 			"        --opt enables the Scheme optimizer\n",
 			"        --vm compiles to Core bytecode and runs on the bytecode VM\n",
@@ -215,9 +216,9 @@ func getExpression() string {
 			"        -f/--file to read code from file\n",
 			"        -e/--eval to read from arguments\n",
 			"        --edit [opts] [+line[:col]] [file] to launch the Scheme-hosted TUI editor\n",
-			"               (--input-line, --cursor-line, --cursor-column, --clipboard 0|1|2, --mouse 0|1|2, -q/--no-init-file)\n",
+			"               (--input-line, --cursor-line, --cursor-column, --clipboard 0|1|2, --mouse 0|1|2, --no-lsp, -q/--no-init-file)\n",
 			"        --gui  [opts] [+line[:col]] [file] to launch the SDL3 GUI editor (requires -tags gui)\n",
-			"               (--font, --cjk-font, --font-size, --no-mac-cmd-meta, --invert-scroll, --cursor-trail-ms, --cursor-trail-threshold, -q/--no-init-file)\n",
+			"               (--font, --cjk-font, --font-size, --no-mac-cmd-meta, --invert-scroll, --cursor-trail-ms, --cursor-trail-threshold, --no-lsp, -q/--no-init-file)\n",
 			"        --check or --typed before -e, -f or -r\n",
 			"        --opt enables the Scheme optimizer\n",
 			"        --vm compiles to Core bytecode and runs on the bytecode VM\n",

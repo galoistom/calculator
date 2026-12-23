@@ -148,6 +148,8 @@ func DetectMode(name, path, firstLine string) string {
 		return "bufed-mode"
 	case name == "*Diff*" || strings.HasPrefix(name, "*Diff"):
 		return "diff-mode"
+	case name == "*LSP References*" || name == "*LSP Diagnostics*" || name == "*LSP Hover*" || name == "*LSP Log*":
+		return "lsp-info-mode"
 	case name == "*scratch*":
 		return "scheme-mode"
 	}

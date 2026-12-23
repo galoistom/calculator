@@ -126,6 +126,9 @@ func Run(session *editor.Session, opts Options) error {
 			}
 		})
 	}
+	session.OnZoom = func(delta int, reset bool) {
+		st.adjustFontSize(float64(delta), reset)
+	}
 
 	// Bridge async session.PostEvent notifications into SDL_WaitEvent for ~0% idle CPU.
 	doneCh := make(chan struct{})
@@ -278,6 +281,11 @@ func (st *guiState) adjustFontSize(delta float64, reset bool) {
 		st.baseFontSize = 42
 	}
 	st.syncMetrics(true)
+	if reset {
+		st.session.SetMessage(fmt.Sprintf("Font size reset: %.0fpt", st.baseFontSize))
+	} else {
+		st.session.SetMessage(fmt.Sprintf("Font size: %.0fpt", st.baseFontSize))
+	}
 }
 
 func (st *guiState) handleEvent(ev *sdlEvent, isMac bool) bool {

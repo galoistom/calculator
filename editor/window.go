@@ -1580,7 +1580,18 @@ func (s *Session) FormatWindowStatusLine(w *Window) (left, right string) {
 	pt = clampOffset(pt, buf.Len())
 	line, col := buf.OffsetToLineCol(pt)
 	totalLines := buf.LineCount()
-	mode := s.modeName
+	mode := buf.ModeName()
+	if mode == "" {
+		mode = s.modeName
+	}
+	if mode == "" {
+		mode = "Text"
+	}
+	if s.LSPStatus != nil {
+		if badge := s.LSPStatus(buf); badge != "" {
+			mode += " " + badge
+		}
+	}
 	if buf.OverwriteMode() {
 		mode += " Ovwrt"
 	}
