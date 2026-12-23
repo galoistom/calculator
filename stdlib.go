@@ -8,7 +8,7 @@ import (
 	"slices"
 )
 
-//go:embed stdlib/*.scm stdlib/types/*.scm stdlib/expander/*.scm stdlib/editor/*.scm
+//go:embed stdlib/*.scm stdlib/types/*.scm stdlib/expander/*.scm stdlib/editor/*.scm stdlib/editor/*.sbc
 var library embed.FS
 
 var typeExports = []string{"type-normalize", "type-unify", "type-subtype?"}
@@ -38,7 +38,7 @@ func loadLibrary(builtins *Environment) (*Environment, error) {
 func loadLibraryWithTypes(builtins *Environment, eagerTypes bool) (*Environment, error) {
 	env := NewEnvironment(builtins)
 	// Keep the dependency order explicit. Control macros use list searches.
-	if err := loadSources(env,
+	if err := loadSourcesVM(env,
 		"stdlib/base.scm",
 		"stdlib/list.scm",
 		"stdlib/functional.scm",
@@ -96,12 +96,49 @@ func loadSources(env *Environment, paths ...string) error {
 	return nil
 }
 
+func loadSourcesVM(env *Environment, paths ...string) error {
+	for _, path := range paths {
+		data, err := library.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if err := loadFormsVM(env, path, string(data)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func loadForms(env *Environment, path, source string) error {
 	lexer := Lexer{input: source, file: path}
 	parser := Parser{tokens: lexer.GetToken()}
 	for i := 1; parser.position < len(parser.tokens); i++ {
 		form, err := parser.Parse()
 		if err == nil && form != nil {
+			_, err = actualValue(form, env)
+		}
+		if err != nil {
+			return fmt.Errorf("%s form %d: %w", path, i, err)
+		}
+	}
+	return nil
+}
+
+func loadFormsVM(env *Environment, path, source string) error {
+	lexer := Lexer{input: source, file: path}
+	parser := Parser{tokens: lexer.GetToken()}
+	for i := 1; parser.position < len(parser.tokens); i++ {
+		form, err := parser.Parse()
+		if err == nil && form != nil {
+			if core, ok := fastLowerToCore(form, env); ok {
+				if chunk, cerr := CompileCore(core, env); cerr == nil {
+					_, err = NewVM(chunk, env).Run()
+					if err != nil {
+						return fmt.Errorf("%s form %d: %w", path, i, err)
+					}
+					continue
+				}
+			}
 			_, err = actualValue(form, env)
 		}
 		if err != nil {

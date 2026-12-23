@@ -403,15 +403,12 @@ func newEditorApp(baseEnv *Environment, evalOut *bytes.Buffer, width, height int
 	app.registerProjectPrimitives()
 	app.registerCommentPrimitives()
 	app.registerEditStructPrimitives()
+	app.registerRegistryPrimitives()
 
 	for _, path := range editorSources {
-		src, err := editorLibrarySource(path)
+		chunk, _, err := loadEditorChunk(app.env, path)
 		if err != nil {
-			return nil, fmt.Errorf("load %s: %w", path, err)
-		}
-		chunk, err := CompileSource(path, src, app.env)
-		if err != nil {
-			return nil, fmt.Errorf("compile %s: %w", path, err)
+			return nil, err
 		}
 		if _, err := NewVM(chunk, app.env).Run(); err != nil {
 			return nil, fmt.Errorf("init %s: %w", path, err)
@@ -820,9 +817,23 @@ func (a *EditorApp) LoadInitFile(path string) error {
 	if err != nil {
 		return err
 	}
-	chunk, err := CompileSource(resolved, string(data), a.env)
-	if err != nil {
-		return err
+	source := string(data)
+	var chunk *VMChunk
+	var cachePath string
+	if cacheDir, cacheErr := os.UserCacheDir(); cacheErr == nil && cacheDir != "" {
+		cachePath = filepath.Join(cacheDir, "calculator", fmt.Sprintf("init-%016x.sbc", HashSBCSource(resolved)))
+		if cached, ok := LoadSBCCache(cachePath, source); ok {
+			chunk = cached
+		}
+	}
+	if chunk == nil {
+		chunk, err = CompileSource(resolved, source, a.env)
+		if err != nil {
+			return err
+		}
+		if cachePath != "" {
+			_ = SaveSBCCache(cachePath, source, chunk)
+		}
 	}
 	_, err = runVMWithBudget(NewVM(chunk, a.env), a.stepBudget)
 	return err
@@ -1217,6 +1228,25 @@ func isNull(v Expr) bool {
 	}
 	_, ok := v.(Nil)
 	return ok
+}
+
+func editorExprEqual(a, b Expr) bool {
+	if sa, ok := a.(*String); ok {
+		sb, ok := b.(*String)
+		return ok && sa.Print() == sb.Print()
+	}
+	if constEqual(a, b) {
+		return true
+	}
+	if _, ok := a.(Nil); ok {
+		_, ok2 := b.(Nil)
+		return ok2
+	}
+	if pa, ok := a.(*Pair); ok {
+		pb, ok := b.(*Pair)
+		return ok && editorExprEqual(pa.car, pb.car) && editorExprEqual(pa.cdr, pb.cdr)
+	}
+	return false
 }
 
 func (a *EditorApp) activeViewportHeight() int {
@@ -2680,6 +2710,40 @@ func (a *EditorApp) registerPrimitives() {
 	})
 	primitive(env, "editor-type-check-buffer", 0, func(_ []Expr) (Expr, error) {
 		return a.typeCheckActiveBuffer(), nil
+	})
+	primitive(env, "ed-assoc", 2, func(args []Expr) (Expr, error) {
+		key := args[0]
+		cur := args[1]
+		for {
+			p, ok := cur.(*Pair)
+			if !ok {
+				return Boolean(false), nil
+			}
+			entry, ok := p.car.(*Pair)
+			if !ok {
+				cur = p.cdr
+				continue
+			}
+			if editorExprEqual(entry.car, key) {
+				return entry, nil
+			}
+			cur = p.cdr
+		}
+	})
+	primitive(env, "ed-reverse", 1, func(args []Expr) (Expr, error) {
+		var acc Expr = Nil{}
+		cur := args[0]
+		for {
+			p, ok := cur.(*Pair)
+			if !ok {
+				if _, isNil := cur.(Nil); isNil {
+					return acc, nil
+				}
+				return nil, fmt.Errorf("ed-reverse expects a proper list")
+			}
+			acc = &Pair{car: p.car, cdr: acc}
+			cur = p.cdr
+		}
 	})
 
 	// --- Styling, Multi-Language Syntax Highlighting & Show-Paren ---

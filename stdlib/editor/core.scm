@@ -161,8 +161,16 @@
         ((equal? (caar alist) key) (cons (cons key val) (cdr alist)))
         (else (cons (car alist) (alist-set (cdr alist) key val)))))
 
+(define (alist-set! alist key val)
+  (let ((entry (ed-assoc key alist)))
+    (if entry
+        (begin
+          (set-cdr! entry val)
+          alist)
+        (cons (cons key val) alist))))
+
 (define (alist-get alist key)
-  (let ((entry (assoc key alist)))
+  (let ((entry (ed-assoc key alist)))
     (if entry (cdr entry) #f)))
 
 (define (alist-remove alist key)
@@ -177,21 +185,7 @@
   (ed-filter (lambda (x) (not (eq? x item))) xs))
 
 (define (split-key-sequence seq)
-  (let ((s (editor->string seq)))
-    (if (string=? s " ")
-        (list " ")
-        (let ((n (string-length s)))
-          (let loop ((i 0) (start #f) (acc null))
-            (cond
-             ((>= i n)
-              (let ((res (if start (cons (substring s start n) acc) acc)))
-                (reverse res)))
-             ((char=? (string-ref s i) #\space)
-              (if start
-                  (loop (+ i 1) #f (cons (substring s start i) acc))
-                  (loop (+ i 1) #f acc)))
-             (else
-              (loop (+ i 1) (if start start i) acc))))))))
+  (editor-split-key-sequence seq))
 
 (define (join-key-sequence keys)
   (let loop ((rest keys) (acc ""))
@@ -209,13 +203,13 @@
   (cond
    ((null? keys) km)
    ((null? (cdr keys))
-    (alist-set km (car keys) target))
+    (alist-set! km (car keys) target))
    (else
     (let* ((k (car keys))
            (existing (alist-get km k))
            (sub (if (keymap-node? existing) (cdr existing) null))
            (updated (keymap-set sub (cdr keys) target)))
-      (alist-set km k (cons 'keymap updated))))))
+      (alist-set! km k (cons 'keymap updated))))))
 
 (define (keymap-lookup km keys)
   (cond
@@ -254,27 +248,18 @@
 
 ;; (define-command name proc) or (define-command name doc proc)
 (define (define-command name . rest)
-  (let* ((cmd-name (editor->string name))
-         (doc (if (= (length rest) 2) (car rest) ""))
-         (proc (if (= (length rest) 2) (cadr rest) (car rest))))
-    (set! editor-commands (alist-set editor-commands cmd-name (cons doc proc)))
-    (set! editor-commands-sorted-cache #f)
-    cmd-name))
+  (let ((doc (if (= (length rest) 2) (car rest) ""))
+        (proc (if (= (length rest) 2) (cadr rest) (car rest))))
+    (editor-reg-define-command! name doc proc)))
 
 (define (command-doc name)
-  (let ((entry (alist-get editor-commands (editor->string name))))
-    (if entry (car entry) "")))
+  (editor-reg-command-doc name))
 
 (define (command-proc name)
-  (let ((entry (alist-get editor-commands (editor->string name))))
-    (if entry (cdr entry) #f)))
+  (editor-reg-command-proc name))
 
 (define (list-commands)
-  (if editor-commands-sorted-cache
-      editor-commands-sorted-cache
-      (let ((sorted (sort-list (map car editor-commands) string<?)))
-        (set! editor-commands-sorted-cache sorted)
-        sorted)))
+  (editor-reg-list-commands))
 
 ;; Rank candidates by (tier, mru-rank, span, name):
 ;;   0 = exact match
@@ -468,11 +453,11 @@
 
 (define (register-special-handler! name active-fn key-fn)
   (set! editor-special-handlers
-        (alist-set editor-special-handlers name (cons active-fn key-fn))))
+        (alist-set! editor-special-handlers name (cons active-fn key-fn))))
 
 (define (register-buffer-ret-handler! buf-name proc)
   (set! editor-buffer-ret-handlers
-        (alist-set editor-buffer-ret-handlers buf-name proc)))
+        (alist-set! editor-buffer-ret-handlers buf-name proc)))
 
 ;; Arbitrary-depth keymap setters + backwards-compatible prefix wrappers
 (define (global-set-key! key-seq target)
@@ -488,7 +473,7 @@
     (if (pair? keys)
         (let* ((km (or (alist-get editor-mode-keymaps mode) null))
                (km2 (keymap-set km keys target)))
-          (set! editor-mode-keymaps (alist-set editor-mode-keymaps mode km2)))
+          (set! editor-mode-keymaps (alist-set! editor-mode-keymaps mode km2)))
         #f)))
 
 (define (cx-set-key! key target)

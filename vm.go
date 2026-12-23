@@ -834,6 +834,14 @@ func (vm *VM) RunSteps(budget int) bool {
 				right := stack[sp-1]
 				stack[sp-1] = nil
 				sp--
+				if ip-1 < len(proto.typedOps) {
+					if tk := proto.typedOps[ip-1]; tk != typedNone {
+						if res, ok := applyTypedBinaryOp(tk, left, right); ok {
+							stack[sp-1] = res
+							continue
+						}
+					}
+				}
 				res, err := execFastBinary(fk, left, right)
 				if err != nil {
 					syncOut()

@@ -193,6 +193,7 @@ type VMProto struct {
 	upvalues   []vmUpvalueDesc
 	localNames []string
 	upvalNames []string
+	typedOps   []typedOpKind // optional per-PC typed fast-op specialization (parallel to code)
 	chunk      *VMChunk
 }
 
@@ -225,6 +226,10 @@ func CompileCore(expr Expr, env *Environment) (*VMChunk, error) {
 		return nil, err
 	}
 	chunk.main = root.proto
+	optimizeVMChunk(chunk)
+	for p, ops := range analyzeChunkTypedOps(chunk) {
+		p.typedOps = ops
+	}
 	return chunk, nil
 }
 
