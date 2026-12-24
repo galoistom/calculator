@@ -44,10 +44,15 @@
         (editor-message! "Demoted heading")
         (editor-message! "Not on an Org heading"))))
 
+(define-command 'org-toggle-inline-images "Toggle inline image display in org-mode (C-c C-x C-v)."
+  (lambda ()
+    (inline-images-toggle!)))
+
 ;; org-mode keybindings
 (mode-set-key! 'org-mode "C-c C-n" 'org-next-heading)
 (mode-set-key! 'org-mode "C-c C-p" 'org-prev-heading)
 (mode-set-key! 'org-mode "C-c C-t" 'org-todo)
+(mode-set-key! 'org-mode "C-c C-x C-v" 'org-toggle-inline-images)
 (mode-set-key! 'org-mode "M-RET" 'org-insert-heading)
 (mode-set-key! 'org-mode "M-LEFT" 'org-promote)
 (mode-set-key! 'org-mode "M-RIGHT" 'org-demote)

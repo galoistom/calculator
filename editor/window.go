@@ -2,6 +2,8 @@ package editor
 
 import (
 	"fmt"
+	"math"
+	"path/filepath"
 	"strconv"
 	"unicode/utf8"
 )
@@ -210,6 +212,17 @@ func (w *Window) TextWidth(pagerMode bool) int {
 	return tw
 }
 
+func inlineImageRows(buf *Buffer, line int) int {
+	if buf == nil || !buf.InlineImagesEnabled || len(buf.InlineImages) == 0 {
+		return 0
+	}
+	img, ok := buf.InlineImageAt(line)
+	if !ok {
+		return 0
+	}
+	return img.effectiveRows()
+}
+
 // VisibleLineRange returns the half-open logical line range [topLine, endLine)
 // currently visible inside w's viewport, accounting for soft wrap when active.
 func (w *Window) VisibleLineRange(showModeLine, pagerMode bool) (topLine, endLine int) {
@@ -229,18 +242,27 @@ func (w *Window) VisibleLineRange(showModeLine, pagerMode bool) (topLine, endLin
 		return lc, lc
 	}
 	if w.TruncateLines {
-		endLine = topLine + vh
-		if endLine > lc {
-			endLine = lc
+		if !w.Buffer.InlineImagesEnabled || len(w.Buffer.InlineImages) == 0 {
+			endLine = topLine + vh
+			if endLine > lc {
+				endLine = lc
+			}
+			return topLine, endLine
 		}
-		return topLine, endLine
+		used := 0
+		ln := topLine
+		for ln < lc && used < vh {
+			used += 1 + inlineImageRows(w.Buffer, ln)
+			ln++
+		}
+		return topLine, ln
 	}
 	tw := w.TextWidth(pagerMode)
 	used := 0
 	ln := topLine
 	for ln < lc && used < vh {
 		segs := computeWrapSegments(w.Buffer, ln, tw, w.TabWidth, w.WordWrap, vh-used)
-		used += len(segs)
+		used += len(segs) + inlineImageRows(w.Buffer, ln)
 		ln++
 	}
 	return topLine, ln
@@ -265,7 +287,7 @@ func (w *Window) IsOffsetVisible(line, offset int, showModeLine, pagerMode bool)
 	used := 0
 	for ln := topLine; ln < line; ln++ {
 		segs := computeWrapSegments(w.Buffer, ln, tw, w.TabWidth, w.WordWrap, vh-used)
-		used += len(segs)
+		used += len(segs) + inlineImageRows(w.Buffer, ln)
 		if used >= vh {
 			return false
 		}
@@ -583,6 +605,20 @@ func (w *Window) EnsureCursorVisible(showModeLine, pagerMode bool) {
 	if w.TruncateLines {
 		if line < w.ScrollTop {
 			w.ScrollTop = line
+		} else if buf.InlineImagesEnabled && len(buf.InlineImages) > 0 {
+			for {
+				rowsUsed := 0
+				for l := w.ScrollTop; l < line; l++ {
+					rowsUsed += 1 + inlineImageRows(buf, l)
+					if rowsUsed >= vh {
+						break
+					}
+				}
+				if rowsUsed < vh || w.ScrollTop >= line {
+					break
+				}
+				w.ScrollTop++
+			}
 		} else if line >= w.ScrollTop+vh {
 			w.ScrollTop = line - vh + 1
 		}
@@ -618,7 +654,7 @@ func (w *Window) EnsureCursorVisible(showModeLine, pagerMode bool) {
 		rowsUsed := 0
 		for l := w.ScrollTop; l < line; l++ {
 			segs := computeWrapSegments(buf, l, textW, tabW, w.WordWrap, vh+1)
-			rowsUsed += len(segs)
+			rowsUsed += len(segs) + inlineImageRows(buf, l)
 			if rowsUsed >= vh {
 				break
 			}
@@ -663,12 +699,28 @@ func (w *Window) PosToOffset(col, row int, showModeLine, pagerMode bool) (int, b
 	}
 
 	if w.TruncateLines {
-		lineIdx := w.ScrollTop + relRow
-		if lineIdx >= totalLines {
-			return buf.Len(), true
+		if !buf.InlineImagesEnabled || len(buf.InlineImages) == 0 {
+			lineIdx := w.ScrollTop + relRow
+			if lineIdx >= totalLines {
+				return buf.Len(), true
+			}
+			lineStart, lineEnd := buf.LineBounds(lineIdx)
+			return visualColToLineOffset(buf, lineIdx, 0, lineEnd-lineStart, w.ScrollLeft+relCol, w.tabWidth()), true
 		}
-		lineStart, lineEnd := buf.LineBounds(lineIdx)
-		return visualColToLineOffset(buf, lineIdx, 0, lineEnd-lineStart, w.ScrollLeft+relCol, w.tabWidth()), true
+		curRow := 0
+		for lineIdx := w.ScrollTop; lineIdx < totalLines && curRow <= relRow; lineIdx++ {
+			lineStart, lineEnd := buf.LineBounds(lineIdx)
+			if curRow == relRow {
+				return visualColToLineOffset(buf, lineIdx, 0, lineEnd-lineStart, w.ScrollLeft+relCol, w.tabWidth()), true
+			}
+			curRow++
+			imgRows := inlineImageRows(buf, lineIdx)
+			if relRow < curRow+imgRows {
+				return lineStart, true
+			}
+			curRow += imgRows
+		}
+		return buf.Len(), true
 	}
 
 	// Soft-wrapped mode: walk wrapped visual rows from ScrollTop.
@@ -682,6 +734,12 @@ func (w *Window) PosToOffset(col, row int, showModeLine, pagerMode bool) (int, b
 			return visualColToLineOffset(buf, lineIdx, seg.startByte, seg.endByte, relCol, tabW), true
 		}
 		curRow += len(segs)
+		imgRows := inlineImageRows(buf, lineIdx)
+		if relRow < curRow+imgRows {
+			lineStart, _ := buf.LineBounds(lineIdx)
+			return lineStart, true
+		}
+		curRow += imgRows
 	}
 	return buf.Len(), true
 }
@@ -696,6 +754,7 @@ type renderConfig struct {
 	parenSpans    map[int][]Span
 	searchSpans   map[int][]Span
 	overlayByLine map[int]map[int]OverlayCell
+	images        *[]ImagePlacement
 }
 
 func indexOverlays(cells []OverlayCell) map[int]map[int]OverlayCell {
@@ -740,6 +799,61 @@ func renderWindowPane(
 		textW = 0
 	}
 
+	if buf != nil && buf.ImageView != nil {
+		if vh > 0 && w.Width > 0 {
+			zoom := buf.ImageView.Zoom
+			if zoom <= 0 {
+				zoom = 1.0
+			}
+			imgName := filepath.Base(buf.ImageView.Path)
+			if buf.ImageView.Path == "" {
+				imgName = buf.Name()
+			}
+			label := fmt.Sprintf("[Image: %s (Zoom: %d%%)]", imgName, int(math.Round(zoom*100)))
+			scr.SetText(w.X, w.Y, w.Width, label, theme.Comment, baseBG, AttrNone)
+			if cfg.images != nil {
+				*cfg.images = append(*cfg.images, ImagePlacement{
+					Path:     buf.ImageView.Path,
+					CellX:    w.X,
+					CellY:    w.Y,
+					CellW:    w.Width,
+					CellH:    vh,
+					Zoom:     buf.ImageView.Zoom,
+					PanX:     buf.ImageView.PanX,
+					PanY:     buf.ImageView.PanY,
+					ClipX:    w.X,
+					ClipY:    w.Y,
+					ClipW:    w.Width,
+					ClipH:    vh,
+					IsInline: false,
+				})
+			}
+		}
+		if showML {
+			mlRow := w.Y + w.Height - 1
+			mlBG := theme.Chrome
+			leftFG := theme.Comment
+			rightFG := theme.Comment
+			leftAttr := AttrNone
+			if isActive {
+				mlBG = theme.Selection
+				leftFG = theme.Purple
+				rightFG = theme.Cyan
+				leftAttr = AttrBold
+			}
+			scr.FillRect(w.X, mlRow, w.Width, 1, theme.FG, mlBG, AttrNone)
+			if w.Width >= 2 {
+				leftW := scr.SetText(w.X+1, mlRow, w.Width-2, statusLeft, leftFG, mlBG, leftAttr)
+				rightCols := stringDisplayWidth(statusRight)
+				rightX := w.X + w.Width - 1 - rightCols
+				if rightX > w.X+1+leftW+1 {
+					scr.SetText(rightX, mlRow, rightCols, statusRight, rightFG, mlBG, AttrNone)
+				}
+			}
+		}
+		return 0, 0, false
+	}
+
 	var selStart, selEnd int
 	var hasSel bool
 	var curLine int
@@ -752,42 +866,79 @@ func renderWindowPane(
 		totalLines = buf.LineCount()
 	}
 
+	emitInlineImage := func(lineIdx int, rowStart int) int {
+		if buf == nil || !buf.InlineImagesEnabled {
+			return 0
+		}
+		img, ok := buf.InlineImageAt(lineIdx)
+		if !ok {
+			return 0
+		}
+		imgRows := img.effectiveRows()
+		if rowStart < vh && textW > 0 {
+			if cfg.images != nil {
+				*cfg.images = append(*cfg.images, ImagePlacement{
+					Path:     img.Path,
+					CellX:    textX,
+					CellY:    w.Y + rowStart,
+					CellW:    textW,
+					CellH:    imgRows,
+					Zoom:     1.0,
+					ClipX:    textX,
+					ClipY:    w.Y,
+					ClipW:    textW,
+					ClipH:    vh,
+					IsInline: true,
+				})
+			}
+			label := fmt.Sprintf("[img: %s]", filepath.Base(img.Path))
+			scr.SetText(textX, w.Y+rowStart, textW, label, theme.Comment, baseBG, AttrNone)
+		}
+		return imgRows
+	}
+
 	if w.TruncateLines {
-		for row := 0; row < vh; row++ {
+		row := 0
+		lineIdx := w.ScrollTop
+		curRow := -1
+		for row < vh {
 			scrRow := w.Y + row
-			lineIdx := w.ScrollTop + row
 			if buf == nil || lineIdx < 0 || lineIdx >= totalLines {
 				if gw > 0 {
 					scr.SetText(w.X, scrRow, gw, "~", theme.Comment, baseBG, AttrNone)
 				}
+				row++
+				lineIdx++
 				continue
+			}
+			if lineIdx == curLine {
+				curRow = row
 			}
 			if gw > 0 {
 				drawGutterNumber(scr, w.X, scrRow, gw, lineIdx, lineIdx == curLine && isActive, theme, baseBG)
 			}
-			if textW <= 0 {
-				continue
+			if textW > 0 {
+				lineStart, lineEnd := buf.LineBounds(lineIdx)
+				renderLineSlice(
+					scr, buf, lineIdx, lineStart, lineEnd, 0, lineEnd-lineStart, 0,
+					scrRow, textX, textW, w.ScrollLeft, w.tabWidth(),
+					isActive, hasSel, selStart, selEnd, true, baseBG, cfg,
+				)
 			}
-			lineStart, lineEnd := buf.LineBounds(lineIdx)
-			renderLineSlice(
-				scr, buf, lineIdx, lineStart, lineEnd, 0, lineEnd-lineStart, 0,
-				scrRow, textX, textW, w.ScrollLeft, w.tabWidth(),
-				isActive, hasSel, selStart, selEnd, true, baseBG, cfg,
-			)
+			row++
+			row += emitInlineImage(lineIdx, row)
+			lineIdx++
 		}
-		if buf != nil && vh > 0 && isActive {
-			curRow := curLine - w.ScrollTop
-			if curRow >= 0 && curRow < vh {
-				visCol := visualColAt(buf, curLine, w.Point, w.tabWidth())
-				cx := textX + (visCol - w.ScrollLeft)
-				if cx < textX {
-					cx = textX
-				}
-				if cx >= w.X+w.Width {
-					cx = w.X + w.Width - 1
-				}
-				cursorX, cursorY, cursorVisible = cx, w.Y+curRow, true
+		if buf != nil && vh > 0 && isActive && curRow >= 0 && curRow < vh {
+			visCol := visualColAt(buf, curLine, w.Point, w.tabWidth())
+			cx := textX + (visCol - w.ScrollLeft)
+			if cx < textX {
+				cx = textX
 			}
+			if cx >= w.X+w.Width {
+				cx = w.X + w.Width - 1
+			}
+			cursorX, cursorY, cursorVisible = cx, w.Y+curRow, true
 		}
 	} else {
 		// Soft-wrapped rendering.
@@ -837,6 +988,7 @@ func renderWindowPane(
 				}
 				row++
 			}
+			row += emitInlineImage(lineIdx, row)
 			lineIdx++
 		}
 	}

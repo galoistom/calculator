@@ -222,6 +222,10 @@ type Buffer struct {
 	readOnly      bool
 	overwriteMode bool
 	ansiStyles    [][]Span
+
+	ImageView           *ImageViewState
+	InlineImages        map[int]InlineImage
+	InlineImagesEnabled bool
 }
 
 func indexNewlines(data []byte) []int {
@@ -287,6 +291,105 @@ func LoadFile(path string) (*Buffer, error) {
 	}
 	name := filepath.Base(path)
 	return newBufferFromBytes(name, path, data), nil
+}
+
+// NewImageBuffer creates a read-only buffer representing a standalone image view.
+func NewImageBuffer(name, path string, imgW, imgH int) *Buffer {
+	return &Buffer{
+		name:          name,
+		path:          path,
+		modeName:      "Image",
+		goalCol:       -1,
+		coalesceBreak: true,
+		readOnly:      true,
+		ImageView: &ImageViewState{
+			Path:      path,
+			Zoom:      1.0,
+			ImgWidth:  imgW,
+			ImgHeight: imgH,
+		},
+	}
+}
+
+// SetInlineImage attaches an inline image below 0-based line (rows <= 0 defaults to 8).
+func (b *Buffer) SetInlineImage(line int, path string, rows int) {
+	if b == nil || line < 0 || path == "" {
+		return
+	}
+	if rows <= 0 {
+		rows = 8
+	}
+	if b.InlineImages == nil {
+		b.InlineImages = make(map[int]InlineImage)
+	}
+	b.InlineImages[line] = InlineImage{
+		Line: line,
+		Path: path,
+		Rows: rows,
+	}
+}
+
+// RemoveInlineImage removes any inline image attached to 0-based line.
+func (b *Buffer) RemoveInlineImage(line int) {
+	if b == nil || b.InlineImages == nil {
+		return
+	}
+	delete(b.InlineImages, line)
+}
+
+// ClearInlineImages removes all inline images from the buffer.
+func (b *Buffer) ClearInlineImages() {
+	if b == nil {
+		return
+	}
+	b.InlineImages = nil
+}
+
+// InlineImageAt returns the inline image attached to 0-based line, if any.
+func (b *Buffer) InlineImageAt(line int) (InlineImage, bool) {
+	if b == nil || b.InlineImages == nil {
+		return InlineImage{}, false
+	}
+	img, ok := b.InlineImages[line]
+	if !ok {
+		return InlineImage{}, false
+	}
+	if img.Rows <= 0 {
+		img.Rows = 8
+	}
+	return img, true
+}
+
+// ScanInlineImages scans buffer lines for Org and Markdown image links,
+// resolves relative paths against filepath.Dir(b.Path) when b.Path is non-empty,
+// populates b.InlineImages (default Rows: 8), and returns the number of matches.
+func (b *Buffer) ScanInlineImages() int {
+	if b == nil {
+		return 0
+	}
+	b.InlineImages = make(map[int]InlineImage)
+	total := b.LineCount()
+	baseDir := ""
+	if b.path != "" {
+		baseDir = filepath.Dir(b.path)
+	}
+	for lineIdx := 0; lineIdx < total; lineIdx++ {
+		lineStart, lineEnd := b.LineBounds(lineIdx)
+		text := b.ReadAt(lineStart, lineEnd-lineStart)
+		target, ok := extractInlineImageLink(text)
+		if !ok {
+			continue
+		}
+		if baseDir != "" && !filepath.IsAbs(target) && !strings.Contains(target, "://") {
+			target = filepath.Join(baseDir, target)
+		}
+		b.InlineImages[lineIdx] = InlineImage{
+			Line: lineIdx,
+			Path: target,
+			Rows: 8,
+		}
+	}
+	return len(b.InlineImages)
 }
 
 // SaveFile writes the buffer contents to path (or the buffer's existing Path if path is empty).

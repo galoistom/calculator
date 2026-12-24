@@ -1,6 +1,8 @@
 package editor
 
 import (
+	"fmt"
+	"path/filepath"
 	"strings"
 )
 
@@ -17,20 +19,25 @@ const (
 
 // FloatWindow describes a reusable floating overlay window (similar to nvim_open_win / posframe).
 type FloatWindow struct {
-	Title       string
-	Lines       []string
-	LineSpans   [][]Span
-	Anchor      FloatAnchor
-	Border      bool
-	ASCIIBorder bool // Use ASCII +-| box glyphs instead of rounded Unicode borders.
-	Width       int  // 0 = auto-fit within max bounds and screen size.
-	Height      int  // 0 = auto-fit within max bounds and screen size.
-	MaxWidth    int  // Optional cap (0 = screen width).
-	MaxHeight   int  // Optional cap (0 = available screen height).
-	ScrollTop   int
-	Row         int // Cursor anchor row in screen space (FloatAnchorCursor).
-	Col         int // Cursor anchor col in screen space (FloatAnchorCursor).
-	PadX        int // Horizontal padding inside the window.
+	Title        string
+	Lines        []string
+	LineSpans    [][]Span
+	Anchor       FloatAnchor
+	Border       bool
+	ASCIIBorder  bool // Use ASCII +-| box glyphs instead of rounded Unicode borders.
+	Width        int  // 0 = auto-fit within max bounds and screen size.
+	Height       int  // 0 = auto-fit within max bounds and screen size.
+	MaxWidth     int  // Optional cap (0 = screen width).
+	MaxHeight    int  // Optional cap (0 = available screen height).
+	ScrollTop    int
+	Row          int  // Cursor anchor row in screen space (FloatAnchorCursor).
+	Col          int  // Cursor anchor col in screen space (FloatAnchorCursor).
+	PadX         int  // Horizontal padding inside the window.
+	AutoCursor   bool // When Anchor == FloatAnchorCursor and AutoCursor is true, Session.Render uses the active window's rendered cursorY/cursorX.
+	HasSelection bool // Whether Selected highlights a line.
+	Selected     int  // 0-based selected line index when HasSelection is true.
+	ImagePath    string
+	ImageZoom    float64
 }
 
 // KeyHint describes a single keybinding entry rendered in a which-key floating grid.
@@ -77,6 +84,8 @@ func ComputeFloatRect(screenW, screenH int, fw *FloatWindow) (x, y, w, h int) {
 		w = fw.Width
 	case fw.Anchor == FloatAnchorBottomFull:
 		w = maxW
+	case fw.ImagePath != "" && len(fw.Lines) == 0:
+		w = min(maxW, 40)
 	default:
 		maxLineW := 0
 		for _, line := range fw.Lines {
@@ -114,9 +123,12 @@ func ComputeFloatRect(screenW, screenH int, fw *FloatWindow) (x, y, w, h int) {
 	}
 
 	// Height calculation.
-	if fw.Height > 0 {
+	switch {
+	case fw.Height > 0:
 		h = fw.Height
-	} else {
+	case fw.ImagePath != "" && len(fw.Lines) == 0:
+		h = min(maxH, 16)
+	default:
 		contentH := len(fw.Lines)
 		if contentH < 1 {
 			contentH = 1
@@ -199,6 +211,26 @@ func ComputeFloatRect(screenW, screenH int, fw *FloatWindow) (x, y, w, h int) {
 	}
 
 	return x, y, w, h
+}
+
+// ComputeFloatInnerRect returns the inner content rectangle (innerX, innerY, innerW, innerH)
+// of fw inside a screen of size (screenW, screenH), accounting for border and title.
+func ComputeFloatInnerRect(screenW, screenH int, fw *FloatWindow) (innerX, innerY, innerW, innerH int) {
+	x, y, w, h := ComputeFloatRect(screenW, screenH, fw)
+	if w <= 0 || h <= 0 {
+		return 0, 0, 0, 0
+	}
+	innerX, innerY, innerW, innerH = x, y, w, h
+	if fw.Border && w >= 2 && h >= 2 {
+		innerX = x + 1
+		innerY = y + 1
+		innerW = w - 2
+		innerH = h - 2
+	} else if !fw.Border && fw.Title != "" && innerH > 0 {
+		innerY++
+		innerH--
+	}
+	return innerX, innerY, innerW, innerH
 }
 
 // RenderFloat draws fw onto scr using theme colors, rounded Unicode borders (or ASCII fallback),
@@ -285,7 +317,18 @@ func RenderFloat(scr *Screen, theme Theme, fw *FloatWindow) {
 		innerH--
 	}
 
-	if innerW <= 0 || innerH <= 0 || len(fw.Lines) == 0 {
+	if innerW <= 0 || innerH <= 0 {
+		return
+	}
+
+	if fw.ImagePath != "" {
+		scr.FillRect(innerX, innerY, innerW, innerH, fg, bg, AttrNone)
+		label := fmt.Sprintf("[Image: %s]", filepath.Base(fw.ImagePath))
+		scr.SetText(innerX, innerY, innerW, label, theme.Comment, bg, AttrNone)
+		return
+	}
+
+	if len(fw.Lines) == 0 {
 		return
 	}
 
@@ -296,7 +339,24 @@ func RenderFloat(scr *Screen, theme Theme, fw *FloatWindow) {
 	textX := innerX + padX
 	textW := innerW - padX*2
 
+	sel := -1
+	if fw.HasSelection && len(fw.Lines) > 0 {
+		sel = fw.Selected
+		if sel < 0 {
+			sel = 0
+		} else if sel >= len(fw.Lines) {
+			sel = len(fw.Lines) - 1
+		}
+	}
+
 	scrollTop := fw.ScrollTop
+	if sel >= 0 {
+		if sel < scrollTop {
+			scrollTop = sel
+		} else if sel >= scrollTop+innerH {
+			scrollTop = sel - innerH + 1
+		}
+	}
 	if scrollTop < 0 {
 		scrollTop = 0
 	}
@@ -304,6 +364,14 @@ func RenderFloat(scr *Screen, theme Theme, fw *FloatWindow) {
 		scrollTop = 0
 	} else if maxScroll := len(fw.Lines) - innerH; scrollTop > maxScroll {
 		scrollTop = maxScroll
+	}
+
+	selBG := theme.Selection
+	if !selBG.Set && !selBG.Transparent {
+		selBG = theme.Comment
+	}
+	if !selBG.Set && !selBG.Transparent {
+		selBG = theme.Purple
 	}
 
 	for i := 0; i < innerH; i++ {
@@ -315,11 +383,18 @@ func RenderFloat(scr *Screen, theme Theme, fw *FloatWindow) {
 		if lineIdx < len(fw.LineSpans) {
 			spans = fw.LineSpans[lineIdx]
 		}
-		renderFloatLine(scr, textX, innerY+i, textW, fw.Lines[lineIdx], spans, fg, bg)
+		rowBG := bg
+		rowAttr := AttrNone
+		if lineIdx == sel {
+			rowBG = selBG
+			rowAttr = AttrBold
+			scr.FillRect(innerX, innerY+i, innerW, 1, fg, selBG, AttrBold)
+		}
+		renderFloatLine(scr, textX, innerY+i, textW, fw.Lines[lineIdx], spans, fg, rowBG, rowAttr)
 	}
 }
 
-func renderFloatLine(scr *Screen, x, y, maxW int, line string, spans []Span, defaultFG, defaultBG Color) {
+func renderFloatLine(scr *Screen, x, y, maxW int, line string, spans []Span, defaultFG, defaultBG Color, baseAttr Attr) {
 	if maxW <= 0 || line == "" {
 		return
 	}
@@ -334,10 +409,10 @@ func renderFloatLine(scr *Screen, x, y, maxW int, line string, spans []Span, def
 			continue
 		}
 		if col+rw > maxW {
-			scr.SetCell(x+col, y, Cell{Rune: ' ', FG: defaultFG, BG: defaultBG})
+			scr.SetCell(x+col, y, Cell{Rune: ' ', FG: defaultFG, BG: defaultBG, Attr: baseAttr})
 			break
 		}
-		fg, bg, attr := defaultFG, defaultBG, AttrNone
+		fg, bg, attr := defaultFG, defaultBG, baseAttr
 		for spanIdx < len(spans) && spans[spanIdx].End <= byteOff {
 			spanIdx++
 		}
@@ -349,7 +424,7 @@ func renderFloatLine(scr *Screen, x, y, maxW int, line string, spans []Span, def
 			if sp.BG.Set || sp.BG.Transparent {
 				bg = sp.BG
 			}
-			attr = sp.Attr
+			attr = sp.Attr | baseAttr
 		}
 		scr.SetCell(x+col, y, Cell{Rune: r, FG: fg, BG: bg, Attr: attr})
 		col += rw

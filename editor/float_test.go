@@ -394,3 +394,214 @@ func TestFloatRenderKeyHintsFloat(t *testing.T) {
 		t.Fatalf("expected '(no bindings)' for empty hints, got %q", screenRowText(scrEmpty, 7))
 	}
 }
+
+func TestFloatRenderSelectionHighlightAndAutoScroll(t *testing.T) {
+	scr := NewScreen(24, 10)
+	theme := DraculaTheme
+
+	fw := &FloatWindow{
+		Lines:        []string{"alpha", "beta", "gamma", "delta", "epsilon"},
+		Anchor:       FloatAnchorCenter,
+		Border:       true,
+		Width:        14,
+		Height:       4, // innerW=12, innerH=2
+		PadX:         1,
+		ScrollTop:    0,
+		HasSelection: true,
+		Selected:     3, // "delta" -> must auto-scroll so visible rows are "gamma"(2), "delta"(3)
+	}
+	RenderFloat(scr, theme, fw)
+	x, y, w, _ := ComputeFloatRect(24, 10, fw)
+
+	// Row 0 of inner area should be "gamma" (unselected).
+	if row0 := screenRowText(scr, y+1); !strings.Contains(row0, "gamma") {
+		t.Fatalf("expected auto-scrolled top row 'gamma', got %q", row0)
+	}
+	unselectedCell := scr.CellAt(x+2, y+1)
+	if unselectedCell.BG != theme.Chrome || unselectedCell.Attr&AttrBold != 0 {
+		t.Fatalf("unselected cell unexpected style: %+v", unselectedCell)
+	}
+
+	// Row 1 of inner area should be "delta" (selected, full innerW highlighted with Selection BG + Bold).
+	if row1 := screenRowText(scr, y+2); !strings.Contains(row1, "delta") {
+		t.Fatalf("expected auto-scrolled selected row 'delta', got %q", row1)
+	}
+	for col := x + 1; col < x+w-1; col++ {
+		c := scr.CellAt(col, y+2)
+		if c.BG != theme.Selection || c.Attr&AttrBold == 0 {
+			t.Fatalf("selected row col %d expected BG=%+v AttrBold, got %+v", col, theme.Selection, c)
+		}
+	}
+	// Border corners/sides must not be overwritten.
+	if scr.CellAt(x, y+2).Rune != '│' || scr.CellAt(x+w-1, y+2).Rune != '│' {
+		t.Fatalf("border overwritten by selection fill")
+	}
+
+	// Selected above ScrollTop scrolls up.
+	fw.ScrollTop = 3
+	fw.Selected = 1 // "beta"
+	RenderFloat(scr, theme, fw)
+	if row0 := screenRowText(scr, y+1); !strings.Contains(row0, "beta") {
+		t.Fatalf("expected scrolled-up selected row 'beta', got %q", row0)
+	}
+	if scr.CellAt(x+2, y+1).BG != theme.Selection || scr.CellAt(x+2, y+1).Attr&AttrBold == 0 {
+		t.Fatalf("expected 'beta' highlighted")
+	}
+
+	// Out-of-range Selected clamps to last line without panicking.
+	fw.Selected = 99
+	RenderFloat(scr, theme, fw)
+	if row1 := screenRowText(scr, y+2); !strings.Contains(row1, "epsilon") {
+		t.Fatalf("expected clamped selected row 'epsilon', got %q", row1)
+	}
+	if scr.CellAt(x+2, y+2).BG != theme.Selection {
+		t.Fatalf("expected 'epsilon' highlighted")
+	}
+
+	// Theme fallback: Selection unset -> Comment; both unset -> Purple.
+	themeComment := theme
+	themeComment.Selection = Color{}
+	RenderFloat(scr, themeComment, fw)
+	if got := scr.CellAt(x+2, y+2).BG; got != themeComment.Comment {
+		t.Fatalf("expected Comment fallback BG %+v, got %+v", themeComment.Comment, got)
+	}
+	themePurple := themeComment
+	themePurple.Comment = Color{}
+	RenderFloat(scr, themePurple, fw)
+	if got := scr.CellAt(x+2, y+2).BG; got != themePurple.Purple {
+		t.Fatalf("expected Purple fallback BG %+v, got %+v", themePurple.Purple, got)
+	}
+
+	// HasSelection=false leaves no row highlighted.
+	fw.HasSelection = false
+	fw.ScrollTop = 0
+	RenderFloat(scr, theme, fw)
+	if scr.CellAt(x+2, y+1).BG == theme.Selection || scr.CellAt(x+2, y+2).BG == theme.Selection {
+		t.Fatalf("expected no selection highlight when HasSelection=false")
+	}
+}
+
+func TestSessionFloatHelpers(t *testing.T) {
+	sess := NewSession(80, 24, NewBuffer("*test*", "hello"))
+
+	// Initially no float.
+	if sess.FloatVisible() || sess.GetFloat() != nil {
+		t.Fatalf("expected no float initially")
+	}
+	if got := sess.ScrollFloat(5); got != 0 {
+		t.Fatalf("ScrollFloat with nil float = %d, want 0", got)
+	}
+	if got := sess.SetFloatSelected(0); got != -1 {
+		t.Fatalf("SetFloatSelected with nil float = %d, want -1", got)
+	}
+	if got := sess.MoveFloatSelection(1); got != -1 {
+		t.Fatalf("MoveFloatSelection with nil float = %d, want -1", got)
+	}
+	if x, y, w, h := sess.FloatRect(); x != 0 || y != 0 || w != 0 || h != 0 {
+		t.Fatalf("FloatRect with nil float = (%d,%d,%d,%d), want zeros", x, y, w, h)
+	}
+
+	fw := &FloatWindow{
+		Title:  "cand",
+		Lines:  []string{"one", "two", "three", "four", "five"},
+		Anchor: FloatAnchorCenter,
+		Border: true,
+		Height: 4, // innerH = 2
+		PadX:   1,
+	}
+	sess.SetFloat(fw)
+	if !sess.FloatVisible() || sess.GetFloat() != fw {
+		t.Fatalf("expected SetFloat/GetFloat/FloatVisible to reflect fw")
+	}
+
+	// ScrollFloat clamps at >= 0.
+	if got := sess.ScrollFloat(-5); got != 0 {
+		t.Fatalf("ScrollFloat(-5) = %d, want 0", got)
+	}
+	if got := sess.ScrollFloat(2); got != 2 {
+		t.Fatalf("ScrollFloat(2) = %d, want 2", got)
+	}
+	if got := sess.ScrollFloat(-1); got != 1 {
+		t.Fatalf("ScrollFloat(-1) = %d, want 1", got)
+	}
+
+	// MoveFloatSelection when !HasSelection starts at 0 for delta>=0.
+	if got := sess.MoveFloatSelection(1); got != 0 || !fw.HasSelection || fw.Selected != 0 {
+		t.Fatalf("MoveFloatSelection(1) initial got=%d has=%v sel=%d", got, fw.HasSelection, fw.Selected)
+	}
+	if got := sess.MoveFloatSelection(10); got != 4 || fw.Selected != 4 {
+		t.Fatalf("MoveFloatSelection(10) clamp got=%d sel=%d", got, fw.Selected)
+	}
+	if got := sess.MoveFloatSelection(-2); got != 2 || fw.Selected != 2 {
+		t.Fatalf("MoveFloatSelection(-2) got=%d sel=%d", got, fw.Selected)
+	}
+	if got := sess.MoveFloatSelection(-10); got != 0 || fw.Selected != 0 {
+		t.Fatalf("MoveFloatSelection(-10) clamp got=%d sel=%d", got, fw.Selected)
+	}
+
+	// Clear selection and move with negative delta -> starts at last line.
+	if got := sess.SetFloatSelected(-1); got != -1 || fw.HasSelection || fw.Selected != 0 {
+		t.Fatalf("SetFloatSelected(-1) got=%d has=%v sel=%d", got, fw.HasSelection, fw.Selected)
+	}
+	if got := sess.MoveFloatSelection(-1); got != 4 || !fw.HasSelection || fw.Selected != 4 {
+		t.Fatalf("MoveFloatSelection(-1) initial got=%d has=%v sel=%d", got, fw.HasSelection, fw.Selected)
+	}
+
+	// SetFloatSelected clamps upper bound and updates ScrollTop.
+	if got := sess.SetFloatSelected(99); got != 4 || !fw.HasSelection || fw.Selected != 4 {
+		t.Fatalf("SetFloatSelected(99) got=%d has=%v sel=%d", got, fw.HasSelection, fw.Selected)
+	}
+	if fw.ScrollTop != 3 {
+		t.Fatalf("expected ScrollTop=3 for sel=4 with innerH=2, got %d", fw.ScrollTop)
+	}
+
+	// Empty lines guard.
+	sess.SetFloat(&FloatWindow{Lines: nil})
+	if got := sess.MoveFloatSelection(1); got != -1 {
+		t.Fatalf("MoveFloatSelection on empty float = %d, want -1", got)
+	}
+
+	// ClearFloat hides it.
+	sess.ClearFloat()
+	if sess.FloatVisible() || sess.GetFloat() != nil {
+		t.Fatalf("expected float cleared")
+	}
+}
+
+func TestSessionAutoCursorRenderDoesNotMutate(t *testing.T) {
+	buf := NewBuffer("*code*", "line0\nline1\nline2\nline3\n")
+	// Move point to line 2, col 3 ("ne2").
+	pt := buf.LineColToOffset(2, 3)
+	buf.SetPoint(pt)
+
+	sess := NewSession(60, 20, buf)
+	fw := &FloatWindow{
+		Title:      "complete",
+		Lines:      []string{"foo", "bar"},
+		Anchor:     FloatAnchorCursor,
+		Border:     true,
+		PadX:       1,
+		Row:        99,
+		Col:        99,
+		AutoCursor: true,
+	}
+	sess.SetFloat(fw)
+	sess.Render()
+
+	// Original Row/Col on s.Float must NOT be mutated.
+	if fw.Row != 99 || fw.Col != 99 {
+		t.Fatalf("AutoCursor mutated fw.Row/Col: got (%d, %d), want (99, 99)", fw.Row, fw.Col)
+	}
+
+	// Expected anchor is the rendered cursor (gutterWidth + 3, line 2).
+	win := sess.ActiveWindow()
+	wantX := win.GutterWidth(sess.PagerMode) + 3
+	wantY := 2 + 1 // row below cursor
+	x, y, _, _ := sess.FloatRect()
+	if x != wantX || y != wantY {
+		t.Fatalf("FloatRect() = (%d, %d), want (%d, %d)", x, y, wantX, wantY)
+	}
+	if got := sess.Screen().CellAt(x, y).Rune; got != '╭' {
+		t.Fatalf("expected float top-left corner '╭' at (%d, %d), got %q", x, y, got)
+	}
+}

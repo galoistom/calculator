@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"math/big"
 	"os"
 	"path/filepath"
 	"sort"
@@ -405,6 +407,8 @@ func newEditorApp(baseEnv *scheme.Environment, evalOut *bytes.Buffer, width, hei
 	app.registerCommentPrimitives()
 	app.registerEditStructPrimitives()
 	app.registerRegistryPrimitives()
+	app.registerFloatPrimitives()
+	app.registerImagePrimitives()
 
 	for _, path := range scheme.EditorSources {
 		chunk, _, err := loadEditorChunk(app.env, path)
@@ -452,6 +456,9 @@ func (a *EditorApp) Styles() *editor.StyleTable { return a.styles }
 func (a *EditorApp) detectBufferMode(buf *editor.Buffer) string {
 	if buf == nil {
 		return "text-mode"
+	}
+	if buf.ImageView != nil {
+		return "image-mode"
 	}
 	firstLine := ""
 	if buf.LineCount() > 0 {
@@ -1167,6 +1174,44 @@ func expectInt(name string, v scheme.Expr) (int, error) {
 		return 0, fmt.Errorf("%s expects an exact integer", name)
 	}
 	return int(val), nil
+}
+
+func expectFloat(name string, v scheme.Expr) (float64, error) {
+	n, ok := v.(scheme.Number)
+	if !ok {
+		return 0, fmt.Errorf("%s expects a real number", name)
+	}
+	if iv, ok := scheme.AsInt64(n); ok {
+		return float64(iv), nil
+	}
+	s, err := scheme.FormatValue(n)
+	if err != nil {
+		return 0, fmt.Errorf("%s expects a real number", name)
+	}
+	if f, err := strconv.ParseFloat(s, 64); err == nil {
+		return f, nil
+	}
+	var rat big.Rat
+	if _, ok := rat.SetString(s); ok {
+		f, _ := rat.Float64()
+		return f, nil
+	}
+	return 0, fmt.Errorf("%s expects a real number, got %s", name, s)
+}
+
+func floatToScheme(f float64) scheme.Expr {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return scheme.Integer(0)
+	}
+	s := strconv.FormatFloat(f, 'g', -1, 64)
+	if !strings.ContainsAny(s, ".eE") {
+		s += ".0"
+	}
+	forms, err := scheme.ParseAll("", s)
+	if err == nil && len(forms) == 1 {
+		return forms[0]
+	}
+	return scheme.Integer(int(f))
 }
 
 func exprToStringList(name string, v scheme.Expr) ([]string, error) {
@@ -3749,4 +3794,507 @@ func (a *EditorApp) OpenFile(path string) error {
 	}
 	a.lspNotifyOpen(buf)
 	return nil
+}
+
+func parseFloatAnchor(name string, v scheme.Expr) (editor.FloatAnchor, error) {
+	var raw string
+	switch x := v.(type) {
+	case scheme.Symbol:
+		raw = x.Name()
+	case *scheme.String:
+		raw = x.Print()
+	default:
+		return editor.FloatAnchorCursor, fmt.Errorf("%s: anchor expects a symbol or string", name)
+	}
+	switch raw {
+	case "cursor":
+		return editor.FloatAnchorCursor, nil
+	case "bottom-right":
+		return editor.FloatAnchorBottomRight, nil
+	case "bottom-full":
+		return editor.FloatAnchorBottomFull, nil
+	case "center":
+		return editor.FloatAnchorCenter, nil
+	case "top-right":
+		return editor.FloatAnchorTopRight, nil
+	default:
+		return editor.FloatAnchorCursor, fmt.Errorf("%s: unknown anchor %q", name, raw)
+	}
+}
+
+func floatAnchorSymbol(anchor editor.FloatAnchor) scheme.Symbol {
+	switch anchor {
+	case editor.FloatAnchorBottomRight:
+		return scheme.NewSymbol("bottom-right")
+	case editor.FloatAnchorBottomFull:
+		return scheme.NewSymbol("bottom-full")
+	case editor.FloatAnchorCenter:
+		return scheme.NewSymbol("center")
+	case editor.FloatAnchorTopRight:
+		return scheme.NewSymbol("top-right")
+	default:
+		return scheme.NewSymbol("cursor")
+	}
+}
+
+func applyFloatOpts(name string, fw *editor.FloatWindow, opts scheme.Expr) (bool, error) {
+	hasRowOrCol := false
+	cur := opts
+	for cur != nil && !isNull(cur) {
+		p, ok := cur.(*scheme.Pair)
+		if !ok {
+			return false, fmt.Errorf("%s: opts must be a proper alist", name)
+		}
+		entry, ok := p.Car().(*scheme.Pair)
+		if !ok {
+			return false, fmt.Errorf("%s: opts entries must be pairs", name)
+		}
+		keySym, ok := entry.Car().(scheme.Symbol)
+		if !ok {
+			return false, fmt.Errorf("%s: option key must be a symbol", name)
+		}
+		key := keySym.Name()
+		val := entry.Cdr()
+		switch key {
+		case "title":
+			s, err := expectString(name+" title", val)
+			if err != nil {
+				return false, err
+			}
+			fw.Title = s
+		case "anchor":
+			anc, err := parseFloatAnchor(name, val)
+			if err != nil {
+				return false, err
+			}
+			fw.Anchor = anc
+		case "border":
+			fw.Border = scheme.IsTrue(val)
+		case "ascii-border":
+			fw.ASCIIBorder = scheme.IsTrue(val)
+		case "width":
+			n, err := expectInt(name+" width", val)
+			if err != nil {
+				return false, err
+			}
+			fw.Width = n
+		case "height":
+			n, err := expectInt(name+" height", val)
+			if err != nil {
+				return false, err
+			}
+			fw.Height = n
+		case "max-width":
+			n, err := expectInt(name+" max-width", val)
+			if err != nil {
+				return false, err
+			}
+			fw.MaxWidth = n
+		case "max-height":
+			n, err := expectInt(name+" max-height", val)
+			if err != nil {
+				return false, err
+			}
+			fw.MaxHeight = n
+		case "scroll-top":
+			n, err := expectInt(name+" scroll-top", val)
+			if err != nil {
+				return false, err
+			}
+			if n < 0 {
+				n = 0
+			}
+			fw.ScrollTop = n
+		case "row":
+			n, err := expectInt(name+" row", val)
+			if err != nil {
+				return false, err
+			}
+			fw.Row = n
+			hasRowOrCol = true
+		case "col":
+			n, err := expectInt(name+" col", val)
+			if err != nil {
+				return false, err
+			}
+			fw.Col = n
+			hasRowOrCol = true
+		case "pad-x":
+			n, err := expectInt(name+" pad-x", val)
+			if err != nil {
+				return false, err
+			}
+			fw.PadX = n
+		case "selected":
+			if b, ok := val.(scheme.Boolean); ok && !bool(b) {
+				fw.HasSelection = false
+				fw.Selected = 0
+			} else {
+				n, err := expectInt(name+" selected", val)
+				if err != nil {
+					return false, err
+				}
+				if n < 0 {
+					fw.HasSelection = false
+					fw.Selected = 0
+				} else {
+					fw.HasSelection = true
+					fw.Selected = n
+				}
+			}
+		case "image":
+			s, err := expectString(name+" image", val)
+			if err != nil {
+				return false, err
+			}
+			fw.ImagePath = editor.ExpandUserPath(s)
+		case "image-zoom":
+			z, err := expectFloat(name+" image-zoom", val)
+			if err != nil {
+				return false, err
+			}
+			fw.ImageZoom = z
+		default:
+			return false, fmt.Errorf("%s: unknown option %q", name, key)
+		}
+		cur = p.Cdr()
+	}
+	return hasRowOrCol, nil
+}
+
+func (a *EditorApp) registerFloatPrimitives() {
+	env := a.env
+
+	varPrim := func(name string, f func([]scheme.Expr) (scheme.Expr, error)) {
+		env.Define(name, scheme.NewAction(name, f))
+	}
+
+	varPrim("editor-float-open!", func(args []scheme.Expr) (scheme.Expr, error) {
+		if len(args) < 1 || len(args) > 2 {
+			return nil, fmt.Errorf("editor-float-open! expects 1 or 2 arguments")
+		}
+		lines, err := exprToStringList("editor-float-open!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		if lines == nil {
+			lines = []string{}
+		}
+		fw := &editor.FloatWindow{
+			Lines:      lines,
+			Anchor:     editor.FloatAnchorCursor,
+			Border:     true,
+			PadX:       1,
+			AutoCursor: true,
+		}
+		hasRowOrCol := false
+		if len(args) == 2 && !isNull(args[1]) {
+			hasRowOrCol, err = applyFloatOpts("editor-float-open!", fw, args[1])
+			if err != nil {
+				return nil, err
+			}
+		}
+		fw.AutoCursor = fw.Anchor == editor.FloatAnchorCursor && !hasRowOrCol
+		if fw.HasSelection {
+			if len(fw.Lines) == 0 {
+				fw.HasSelection = false
+				fw.Selected = 0
+			} else if fw.Selected >= len(fw.Lines) {
+				fw.Selected = len(fw.Lines) - 1
+			}
+		}
+		a.session.SetFloat(fw)
+		return scheme.Boolean(true), nil
+	})
+
+	varPrim("editor-float-open-image!", func(args []scheme.Expr) (scheme.Expr, error) {
+		if len(args) < 1 || len(args) > 2 {
+			return nil, fmt.Errorf("editor-float-open-image! expects 1 or 2 arguments")
+		}
+		path, err := expectString("editor-float-open-image!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		fw := &editor.FloatWindow{
+			Lines:      []string{},
+			ImagePath:  editor.ExpandUserPath(path),
+			Anchor:     editor.FloatAnchorCursor,
+			Border:     true,
+			PadX:       1,
+			AutoCursor: true,
+		}
+		hasRowOrCol := false
+		if len(args) == 2 && !isNull(args[1]) {
+			hasRowOrCol, err = applyFloatOpts("editor-float-open-image!", fw, args[1])
+			if err != nil {
+				return nil, err
+			}
+		}
+		fw.AutoCursor = fw.Anchor == editor.FloatAnchorCursor && !hasRowOrCol
+		a.session.SetFloat(fw)
+		return scheme.Boolean(true), nil
+	})
+
+	scheme.Primitive(env, "editor-float-close!", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		a.session.ClearFloat()
+		return scheme.Boolean(true), nil
+	})
+
+	scheme.Primitive(env, "editor-float-visible?", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		return scheme.Truth(a.session.FloatVisible()), nil
+	})
+
+	scheme.Primitive(env, "editor-float-set-lines!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
+		lines, err := exprToStringList("editor-float-set-lines!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		if lines == nil {
+			lines = []string{}
+		}
+		fw := a.session.GetFloat()
+		if fw == nil {
+			return scheme.Boolean(false), nil
+		}
+		fw.Lines = lines
+		if len(lines) == 0 {
+			fw.HasSelection = false
+			fw.Selected = 0
+			fw.ScrollTop = 0
+		} else if fw.HasSelection {
+			if fw.Selected >= len(lines) {
+				fw.Selected = len(lines) - 1
+			} else if fw.Selected < 0 {
+				fw.Selected = 0
+			}
+		}
+		return scheme.Boolean(true), nil
+	})
+
+	scheme.Primitive(env, "editor-float-set-title!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
+		title, err := expectString("editor-float-set-title!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		fw := a.session.GetFloat()
+		if fw == nil {
+			return scheme.Boolean(false), nil
+		}
+		fw.Title = title
+		return scheme.Boolean(true), nil
+	})
+
+	scheme.Primitive(env, "editor-float-set-selected!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
+		if b, ok := args[0].(scheme.Boolean); ok && !bool(b) {
+			a.session.SetFloatSelected(-1)
+			return scheme.Boolean(false), nil
+		}
+		idx, err := expectInt("editor-float-set-selected!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		if idx < 0 {
+			a.session.SetFloatSelected(-1)
+			return scheme.Boolean(false), nil
+		}
+		res := a.session.SetFloatSelected(idx)
+		if res < 0 {
+			return scheme.Boolean(false), nil
+		}
+		return scheme.Integer(res), nil
+	})
+
+	scheme.Primitive(env, "editor-float-get-selected", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		fw := a.session.GetFloat()
+		if fw == nil || !fw.HasSelection || fw.Selected < 0 || fw.Selected >= len(fw.Lines) {
+			return scheme.Boolean(false), nil
+		}
+		return scheme.Integer(fw.Selected), nil
+	})
+
+	scheme.Primitive(env, "editor-float-move-selected!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
+		delta, err := expectInt("editor-float-move-selected!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		res := a.session.MoveFloatSelection(delta)
+		if res < 0 {
+			return scheme.Boolean(false), nil
+		}
+		return scheme.Integer(res), nil
+	})
+
+	scheme.Primitive(env, "editor-float-scroll!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
+		delta, err := expectInt("editor-float-scroll!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		if !a.session.FloatVisible() {
+			return scheme.Boolean(false), nil
+		}
+		top := a.session.ScrollFloat(delta)
+		return scheme.Integer(top), nil
+	})
+
+	scheme.Primitive(env, "editor-float-selected-text", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		fw := a.session.GetFloat()
+		if fw == nil || !fw.HasSelection || fw.Selected < 0 || fw.Selected >= len(fw.Lines) {
+			return scheme.Boolean(false), nil
+		}
+		return scheme.NewString(fw.Lines[fw.Selected]), nil
+	})
+
+	scheme.Primitive(env, "editor-float-info", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		fw := a.session.GetFloat()
+		if fw == nil {
+			return scheme.Boolean(false), nil
+		}
+		x, y, w, h := a.session.FloatRect()
+		var selExpr scheme.Expr = scheme.Boolean(false)
+		if fw.HasSelection && fw.Selected >= 0 && fw.Selected < len(fw.Lines) {
+			selExpr = scheme.Integer(fw.Selected)
+		}
+		return scheme.MakeList(
+			scheme.Cons(scheme.NewSymbol("title"), scheme.NewString(fw.Title)),
+			scheme.Cons(scheme.NewSymbol("anchor"), floatAnchorSymbol(fw.Anchor)),
+			scheme.Cons(scheme.NewSymbol("x"), scheme.Integer(x)),
+			scheme.Cons(scheme.NewSymbol("y"), scheme.Integer(y)),
+			scheme.Cons(scheme.NewSymbol("width"), scheme.Integer(w)),
+			scheme.Cons(scheme.NewSymbol("height"), scheme.Integer(h)),
+			scheme.Cons(scheme.NewSymbol("scroll-top"), scheme.Integer(fw.ScrollTop)),
+			scheme.Cons(scheme.NewSymbol("selected"), selExpr),
+			scheme.Cons(scheme.NewSymbol("line-count"), scheme.Integer(len(fw.Lines))),
+		), nil
+	})
+}
+
+func (a *EditorApp) registerImagePrimitives() {
+	env := a.env
+
+	varPrim := func(name string, f func([]scheme.Expr) (scheme.Expr, error)) {
+		env.Define(name, scheme.NewAction(name, f))
+	}
+
+	scheme.Primitive(env, "editor-image-buffer?", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		b := a.session.ActiveBuffer()
+		return scheme.Truth(b != nil && b.ImageView != nil), nil
+	})
+
+	scheme.Primitive(env, "editor-image-zoom!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
+		factor, err := expectFloat("editor-image-zoom!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		z := a.session.ZoomImage(factor)
+		return floatToScheme(z), nil
+	})
+
+	scheme.Primitive(env, "editor-image-pan!", 2, func(args []scheme.Expr) (scheme.Expr, error) {
+		dx, err := expectFloat("editor-image-pan! dx", args[0])
+		if err != nil {
+			return nil, err
+		}
+		dy, err := expectFloat("editor-image-pan! dy", args[1])
+		if err != nil {
+			return nil, err
+		}
+		a.session.PanImage(dx, dy)
+		return scheme.Boolean(true), nil
+	})
+
+	scheme.Primitive(env, "editor-image-reset!", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		a.session.ResetImage()
+		return scheme.Boolean(true), nil
+	})
+
+	scheme.Primitive(env, "editor-image-info", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		b := a.session.ActiveBuffer()
+		if b == nil || b.ImageView == nil {
+			return scheme.Boolean(false), nil
+		}
+		iv := b.ImageView
+		return scheme.MakeList(
+			scheme.Cons(scheme.NewSymbol("path"), scheme.NewString(iv.Path)),
+			scheme.Cons(scheme.NewSymbol("zoom"), floatToScheme(iv.Zoom)),
+			scheme.Cons(scheme.NewSymbol("pan-x"), floatToScheme(iv.PanX)),
+			scheme.Cons(scheme.NewSymbol("pan-y"), floatToScheme(iv.PanY)),
+			scheme.Cons(scheme.NewSymbol("width"), scheme.Integer(iv.ImgWidth)),
+			scheme.Cons(scheme.NewSymbol("height"), scheme.Integer(iv.ImgHeight)),
+		), nil
+	})
+
+	scheme.Primitive(env, "editor-inline-images-enable!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
+		b := a.session.ActiveBuffer()
+		if b == nil {
+			return scheme.Boolean(false), nil
+		}
+		enabled := scheme.IsTrue(args[0])
+		b.InlineImagesEnabled = enabled
+		if enabled && len(b.InlineImages) == 0 {
+			b.ScanInlineImages()
+		}
+		return scheme.Truth(b.InlineImagesEnabled), nil
+	})
+
+	scheme.Primitive(env, "editor-inline-images-enabled?", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		b := a.session.ActiveBuffer()
+		return scheme.Truth(b != nil && b.InlineImagesEnabled), nil
+	})
+
+	varPrim("editor-inline-image-set!", func(args []scheme.Expr) (scheme.Expr, error) {
+		if len(args) < 2 || len(args) > 3 {
+			return nil, fmt.Errorf("editor-inline-image-set! expects 2 or 3 arguments")
+		}
+		line, err := expectInt("editor-inline-image-set! line", args[0])
+		if err != nil {
+			return nil, err
+		}
+		path, err := expectString("editor-inline-image-set! path", args[1])
+		if err != nil {
+			return nil, err
+		}
+		rows := 0
+		if len(args) == 3 {
+			rows, err = expectInt("editor-inline-image-set! rows", args[2])
+			if err != nil {
+				return nil, err
+			}
+		}
+		b := a.session.ActiveBuffer()
+		if b == nil {
+			return scheme.Boolean(false), nil
+		}
+		b.SetInlineImage(line, editor.ExpandUserPath(path), rows)
+		return scheme.Boolean(true), nil
+	})
+
+	scheme.Primitive(env, "editor-inline-image-remove!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
+		line, err := expectInt("editor-inline-image-remove!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		b := a.session.ActiveBuffer()
+		if b == nil {
+			return scheme.Boolean(false), nil
+		}
+		b.RemoveInlineImage(line)
+		return scheme.Boolean(true), nil
+	})
+
+	scheme.Primitive(env, "editor-inline-image-clear!", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		b := a.session.ActiveBuffer()
+		if b == nil {
+			return scheme.Boolean(false), nil
+		}
+		b.ClearInlineImages()
+		return scheme.Boolean(true), nil
+	})
+
+	scheme.Primitive(env, "editor-inline-images-scan!", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		b := a.session.ActiveBuffer()
+		if b == nil {
+			return scheme.Integer(0), nil
+		}
+		return scheme.Integer(b.ScanInlineImages()), nil
+	})
 }

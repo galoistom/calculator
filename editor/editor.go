@@ -2,7 +2,13 @@ package editor
 
 import (
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -558,6 +564,11 @@ type Session struct {
 	Float          *FloatWindow
 	WhichKeyPrefix string
 	WhichKeyHints  []KeyHint
+	images         []ImagePlacement
+
+	lastRenderedCursorX   int
+	lastRenderedCursorY   int
+	lastRenderedCursorVis bool
 
 	// Thread-safe async event pump for background process output.
 	eventMu     sync.Mutex
@@ -782,6 +793,152 @@ func (s *Session) SetOverlays(cells []OverlayCell) {
 	s.frame.Overlays = cells
 }
 
+// SetFloat sets the active floating window overlay (or nil to hide it).
+func (s *Session) SetFloat(fw *FloatWindow) {
+	if s == nil {
+		return
+	}
+	s.Float = fw
+}
+
+// GetFloat returns the currently active floating window overlay (or nil).
+func (s *Session) GetFloat() *FloatWindow {
+	if s == nil {
+		return nil
+	}
+	return s.Float
+}
+
+// ClearFloat hides and clears the active floating window overlay.
+func (s *Session) ClearFloat() {
+	if s == nil {
+		return
+	}
+	s.Float = nil
+}
+
+// FloatVisible reports whether a floating window overlay is currently active.
+func (s *Session) FloatVisible() bool {
+	return s != nil && s.Float != nil
+}
+
+// ScrollFloat adjusts the active floating window's ScrollTop by delta, clamping at >= 0.
+// Returns the new ScrollTop, or 0 if no float is active.
+func (s *Session) ScrollFloat(delta int) int {
+	if s == nil || s.Float == nil {
+		return 0
+	}
+	newTop := s.Float.ScrollTop + delta
+	if newTop < 0 {
+		newTop = 0
+	}
+	s.Float.ScrollTop = newTop
+	return newTop
+}
+
+// SetFloatSelected sets the 0-based selected line index on the active floating window.
+// Passing idx < 0 clears the selection and returns -1. Returns -1 if no float is active or has no lines.
+func (s *Session) SetFloatSelected(idx int) int {
+	if s == nil || s.Float == nil {
+		return -1
+	}
+	if idx < 0 || len(s.Float.Lines) == 0 {
+		s.Float.HasSelection = false
+		s.Float.Selected = 0
+		return -1
+	}
+	if idx >= len(s.Float.Lines) {
+		idx = len(s.Float.Lines) - 1
+	}
+	s.Float.HasSelection = true
+	s.Float.Selected = idx
+	s.ensureFloatSelectionVisible()
+	return idx
+}
+
+// MoveFloatSelection moves the floating window selection by delta lines, clamping within bounds.
+// If no line is currently selected, starts at 0 for delta >= 0 or len(Lines)-1 for delta < 0.
+// Returns the new 0-based index, or -1 if no float is active or it has no lines.
+func (s *Session) MoveFloatSelection(delta int) int {
+	if s == nil || s.Float == nil || len(s.Float.Lines) == 0 {
+		return -1
+	}
+	var idx int
+	if !s.Float.HasSelection {
+		if delta >= 0 {
+			idx = 0
+		} else {
+			idx = len(s.Float.Lines) - 1
+		}
+	} else {
+		idx = s.Float.Selected + delta
+	}
+	if idx < 0 {
+		idx = 0
+	} else if idx >= len(s.Float.Lines) {
+		idx = len(s.Float.Lines) - 1
+	}
+	s.Float.HasSelection = true
+	s.Float.Selected = idx
+	s.ensureFloatSelectionVisible()
+	return idx
+}
+
+// FloatRect computes the screen rectangle (x, y, w, h) for the active floating window using
+// the current screen dimensions and last rendered cursor position when AutoCursor is enabled.
+func (s *Session) FloatRect() (x, y, w, h int) {
+	if s == nil || s.Float == nil {
+		return 0, 0, 0, 0
+	}
+	var screenW, screenH int
+	if s.screen != nil {
+		screenW, screenH = s.screen.Size()
+	} else if s.frame != nil {
+		screenW, screenH = s.frame.Width, s.frame.Height
+	}
+	fw := s.Float
+	if fw.Anchor == FloatAnchorCursor && fw.AutoCursor && s.lastRenderedCursorVis {
+		cp := *fw
+		cp.Row = s.lastRenderedCursorY
+		cp.Col = s.lastRenderedCursorX
+		fw = &cp
+	}
+	return ComputeFloatRect(screenW, screenH, fw)
+}
+
+func (s *Session) ensureFloatSelectionVisible() {
+	if s == nil || s.Float == nil || !s.Float.HasSelection || len(s.Float.Lines) == 0 {
+		return
+	}
+	_, _, w, h := s.FloatRect()
+	if w <= 0 || h <= 0 {
+		return
+	}
+	innerH := h
+	if s.Float.Border && w >= 2 && h >= 2 {
+		innerH = h - 2
+	} else if !s.Float.Border && s.Float.Title != "" && innerH > 0 {
+		innerH--
+	}
+	if innerH <= 0 {
+		return
+	}
+	sel := s.Float.Selected
+	if sel < s.Float.ScrollTop {
+		s.Float.ScrollTop = sel
+	} else if sel >= s.Float.ScrollTop+innerH {
+		s.Float.ScrollTop = sel - innerH + 1
+	}
+	if maxScroll := len(s.Float.Lines) - innerH; maxScroll >= 0 && s.Float.ScrollTop > maxScroll {
+		s.Float.ScrollTop = maxScroll
+	} else if maxScroll < 0 {
+		s.Float.ScrollTop = 0
+	}
+	if s.Float.ScrollTop < 0 {
+		s.Float.ScrollTop = 0
+	}
+}
+
 // Frame returns the session's viewport Frame.
 func (s *Session) Frame() *Frame { return s.frame }
 
@@ -901,11 +1058,32 @@ func (s *Session) KillBuffer(name string) bool {
 
 // OpenFile loads path into a new buffer (or switches to it if already open).
 func (s *Session) OpenFile(path string) (*Buffer, error) {
+	absPath := path
+	if path != "" {
+		if abs, err := filepath.Abs(path); err == nil {
+			absPath = abs
+		}
+	}
 	for i, b := range s.buffers {
-		if b.Path() == path && path != "" {
+		if path != "" && (b.Path() == path || b.Path() == absPath) {
 			s.SwitchBufferByIndex(i)
 			return b, nil
 		}
+	}
+	if IsImageFile(path) {
+		if _, err := os.Stat(path); err != nil {
+			return nil, err
+		}
+		var imgW, imgH int
+		if f, err := os.Open(absPath); err == nil {
+			if cfg, _, err := image.DecodeConfig(f); err == nil {
+				imgW, imgH = cfg.Width, cfg.Height
+			}
+			f.Close()
+		}
+		buf := NewImageBuffer(filepath.Base(absPath), absPath, imgW, imgH)
+		s.AddBuffer(buf)
+		return buf, nil
 	}
 	buf, err := LoadFile(path)
 	if err != nil {
@@ -913,6 +1091,66 @@ func (s *Session) OpenFile(path string) (*Buffer, error) {
 	}
 	s.AddBuffer(buf)
 	return buf, nil
+}
+
+// Images returns the image placements collected during the most recent Render().
+func (s *Session) Images() []ImagePlacement {
+	if s == nil {
+		return nil
+	}
+	return s.images
+}
+
+// ZoomImage multiplies the active image buffer's zoom by factor and returns the new zoom.
+// Returns 0 if the active buffer is not an image buffer.
+func (s *Session) ZoomImage(factor float64) float64 {
+	if s == nil {
+		return 0
+	}
+	buf := s.ActiveBuffer()
+	if buf == nil || buf.ImageView == nil {
+		return 0
+	}
+	if buf.ImageView.Zoom <= 0 {
+		buf.ImageView.Zoom = 1.0
+	}
+	if factor > 0 {
+		z := buf.ImageView.Zoom * factor
+		if z < 0.05 {
+			z = 0.05
+		} else if z > 64.0 {
+			z = 64.0
+		}
+		buf.ImageView.Zoom = z
+	}
+	return buf.ImageView.Zoom
+}
+
+// PanImage shifts the active image buffer's pan offset by (dx, dy) cell units.
+func (s *Session) PanImage(dx, dy float64) {
+	if s == nil {
+		return
+	}
+	buf := s.ActiveBuffer()
+	if buf == nil || buf.ImageView == nil {
+		return
+	}
+	buf.ImageView.PanX += dx
+	buf.ImageView.PanY += dy
+}
+
+// ResetImage resets the active image buffer's zoom to 1.0 and pan to (0, 0).
+func (s *Session) ResetImage() {
+	if s == nil {
+		return
+	}
+	buf := s.ActiveBuffer()
+	if buf == nil || buf.ImageView == nil {
+		return
+	}
+	buf.ImageView.Zoom = 1.0
+	buf.ImageView.PanX = 0
+	buf.ImageView.PanY = 0
 }
 
 // SaveActiveBuffer saves the active buffer to its associated path.
@@ -1030,6 +1268,7 @@ func (s *Session) Render() {
 	s.syncDisplayFlags()
 	s.syncActiveToWindow()
 	s.layoutWindows()
+	s.images = s.images[:0]
 
 	theme := s.frame.Theme
 	baseBG := theme.BG
@@ -1048,6 +1287,7 @@ func (s *Session) Render() {
 		parenSpans:    s.parenSpans,
 		searchSpans:   s.searchSpans,
 		overlayByLine: indexOverlays(s.overlays),
+		images:        &s.images,
 	}
 
 	activeWin := s.ActiveWindow()
@@ -1090,9 +1330,38 @@ func (s *Session) Render() {
 		drawPagerBadge(s.screen, w, h, showMB, theme)
 	}
 
+	s.lastRenderedCursorX = cursorX
+	s.lastRenderedCursorY = cursorY
+	s.lastRenderedCursorVis = cursorVis
+
 	// Draw floating window / which-key overlay when active.
 	if s.Float != nil {
-		RenderFloat(s.screen, theme, s.Float)
+		fw := s.Float
+		if fw.Anchor == FloatAnchorCursor && fw.AutoCursor && cursorVis {
+			cp := *fw
+			cp.Row = cursorY
+			cp.Col = cursorX
+			fw = &cp
+		}
+		RenderFloat(s.screen, theme, fw)
+		if fw.ImagePath != "" {
+			innerX, innerY, innerW, innerH := ComputeFloatInnerRect(w, h, fw)
+			if innerW > 0 && innerH > 0 {
+				s.images = append(s.images, ImagePlacement{
+					Path:     fw.ImagePath,
+					CellX:    innerX,
+					CellY:    innerY,
+					CellW:    innerW,
+					CellH:    innerH,
+					Zoom:     fw.ImageZoom,
+					ClipX:    innerX,
+					ClipY:    innerY,
+					ClipW:    innerW,
+					ClipH:    innerH,
+					IsInline: false,
+				})
+			}
+		}
 	} else if len(s.WhichKeyHints) > 0 {
 		RenderKeyHintsFloat(s.screen, theme, s.WhichKeyPrefix, s.WhichKeyHints)
 	}

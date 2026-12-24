@@ -43,6 +43,9 @@ type guiState struct {
 
 	lastIMEArea sdlRect
 	hasIMEArea  bool
+
+	images     imageCache
+	frameCount uint64
 }
 
 func cellGlyphStyle(attr editor.Attr) GlyphStyle {
@@ -112,6 +115,7 @@ func Run(session *editor.Session, opts Options) error {
 		return err
 	}
 	defer func() {
+		st.images.destroyAll()
 		if st.atlasTex != nil {
 			sdlDestroyTexture(st.atlasTex)
 		}
@@ -633,6 +637,34 @@ func (st *guiState) render() error {
 				sdlRenderFillRect(st.renderer, &rect)
 			}
 		}
+	}
+
+	// Pass 2.5: Images (standalone image-mode, floating previews, and inline images).
+	st.frameCount++
+	for _, img := range st.session.Images() {
+		entry, ok := st.images.getOrLoad(st.renderer, img.Path, st.frameCount)
+		if !ok {
+			continue
+		}
+		targetRect := sdlFRect{
+			X: float32(img.CellX * cellW),
+			Y: float32(img.CellY * cellH),
+			W: float32(img.CellW * cellW),
+			H: float32(img.CellH * cellH),
+		}
+		clipRect := sdlFRect{
+			X: float32(img.ClipX * cellW),
+			Y: float32(img.ClipY * cellH),
+			W: float32(img.ClipW * cellW),
+			H: float32(img.ClipH * cellH),
+		}
+		src, dst, imgVisible := computeImageSrcDst(entry.w, entry.h, targetRect, clipRect, img.Zoom, img.PanX, img.PanY, cellW, cellH)
+		if imgVisible {
+			sdlRenderTexture(st.renderer, entry.tex, &src, &dst)
+		}
+	}
+	if st.frameCount%60 == 0 {
+		st.images.evictStale(st.frameCount, 600)
 	}
 
 	// Pass 3: Cursor trail, cursor block/outline, and inline IME preedit overlay.
