@@ -152,8 +152,9 @@ const (
 	sdlWindowResizable        sdlWindowFlags = 0x0000000000000020
 	sdlWindowHighPixelDensity sdlWindowFlags = 0x0000000000002000
 
-	sdlPixelFormatRGBA32   sdlPixelFormat   = 376840196
-	sdlTextureAccessStatic sdlTextureAccess = 0
+	sdlPixelFormatRGBA32      sdlPixelFormat   = 376840196
+	sdlTextureAccessStatic    sdlTextureAccess = 0
+	sdlTextureAccessStreaming sdlTextureAccess = 1
 	sdlBlendModeBlend      sdlBlendMode     = 0x00000001
 	sdlScaleModeNearest    sdlScaleMode     = 0
 

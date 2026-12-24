@@ -755,6 +755,7 @@ type renderConfig struct {
 	searchSpans   map[int][]Span
 	overlayByLine map[int]map[int]OverlayCell
 	images        *[]ImagePlacement
+	videos        *[]VideoPlacement
 }
 
 func indexOverlays(cells []OverlayCell) map[int]map[int]OverlayCell {
@@ -826,6 +827,54 @@ func renderWindowPane(
 					ClipW:    w.Width,
 					ClipH:    vh,
 					IsInline: false,
+				})
+			}
+		}
+		if showML {
+			mlRow := w.Y + w.Height - 1
+			mlBG := theme.Chrome
+			leftFG := theme.Comment
+			rightFG := theme.Comment
+			leftAttr := AttrNone
+			if isActive {
+				mlBG = theme.Selection
+				leftFG = theme.Purple
+				rightFG = theme.Cyan
+				leftAttr = AttrBold
+			}
+			scr.FillRect(w.X, mlRow, w.Width, 1, theme.FG, mlBG, AttrNone)
+			if w.Width >= 2 {
+				leftW := scr.SetText(w.X+1, mlRow, w.Width-2, statusLeft, leftFG, mlBG, leftAttr)
+				rightCols := stringDisplayWidth(statusRight)
+				rightX := w.X + w.Width - 1 - rightCols
+				if rightX > w.X+1+leftW+1 {
+					scr.SetText(rightX, mlRow, rightCols, statusRight, rightFG, mlBG, AttrNone)
+				}
+			}
+		}
+		return 0, 0, false
+	}
+
+	if buf != nil && buf.VideoView != nil {
+		if vh > 0 && w.Width > 0 {
+			vidName := filepath.Base(buf.VideoView.Path)
+			if buf.VideoView.Path == "" {
+				vidName = buf.Name()
+			}
+			label := fmt.Sprintf("[Video: %s]", vidName)
+			scr.SetText(w.X, w.Y, w.Width, label, theme.Comment, baseBG, AttrNone)
+			if cfg.videos != nil {
+				*cfg.videos = append(*cfg.videos, VideoPlacement{
+					Path:    buf.VideoView.Path,
+					CellX:   w.X,
+					CellY:   w.Y,
+					CellW:   w.Width,
+					CellH:   vh,
+					ClipX:   w.X,
+					ClipY:   w.Y,
+					ClipW:   w.Width,
+					ClipH:   vh,
+					IsFloat: false,
 				})
 			}
 		}

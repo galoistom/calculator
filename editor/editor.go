@@ -565,6 +565,8 @@ type Session struct {
 	WhichKeyPrefix string
 	WhichKeyHints  []KeyHint
 	images         []ImagePlacement
+	videos         []VideoPlacement
+	videoBackend   VideoBackend
 
 	lastRenderedCursorX   int
 	lastRenderedCursorY   int
@@ -1085,6 +1087,14 @@ func (s *Session) OpenFile(path string) (*Buffer, error) {
 		s.AddBuffer(buf)
 		return buf, nil
 	}
+	if IsVideoFile(path) {
+		if _, err := os.Stat(path); err != nil {
+			return nil, err
+		}
+		buf := NewVideoBuffer(filepath.Base(absPath), absPath)
+		s.AddBuffer(buf)
+		return buf, nil
+	}
 	buf, err := LoadFile(path)
 	if err != nil {
 		return nil, err
@@ -1099,6 +1109,78 @@ func (s *Session) Images() []ImagePlacement {
 		return nil
 	}
 	return s.images
+}
+
+// Videos returns the video placements collected during the most recent Render().
+func (s *Session) Videos() []VideoPlacement {
+	if s == nil {
+		return nil
+	}
+	return s.videos
+}
+
+// SetVideoBackend attaches a VideoBackend to the session.
+func (s *Session) SetVideoBackend(b VideoBackend) {
+	if s == nil {
+		return
+	}
+	s.videoBackend = b
+}
+
+// OpenVideo opens path on the attached VideoBackend, if any.
+func (s *Session) OpenVideo(path string) error {
+	if s == nil || s.videoBackend == nil {
+		return nil
+	}
+	return s.videoBackend.Open(path)
+}
+
+// CloseVideo closes playback on the attached VideoBackend, if any.
+func (s *Session) CloseVideo() {
+	if s == nil || s.videoBackend == nil {
+		return
+	}
+	s.videoBackend.Close()
+}
+
+// VideoTogglePause toggles pause/play on the attached VideoBackend and returns the new paused state.
+func (s *Session) VideoTogglePause() bool {
+	if s == nil || s.videoBackend == nil {
+		return false
+	}
+	return s.videoBackend.TogglePause()
+}
+
+// VideoSeek seeks by deltaSec seconds on the attached VideoBackend, if any.
+func (s *Session) VideoSeek(deltaSec float64) {
+	if s == nil || s.videoBackend == nil {
+		return
+	}
+	s.videoBackend.Seek(deltaSec)
+}
+
+// VideoSetVolume sets the playback volume on the attached VideoBackend, if any.
+func (s *Session) VideoSetVolume(vol float64) {
+	if s == nil || s.videoBackend == nil {
+		return
+	}
+	s.videoBackend.SetVolume(vol)
+}
+
+// VideoSetSpeed sets the playback speed on the attached VideoBackend, if any.
+func (s *Session) VideoSetSpeed(speed float64) {
+	if s == nil || s.videoBackend == nil {
+		return
+	}
+	s.videoBackend.SetSpeed(speed)
+}
+
+// VideoState returns the current VideoState from the attached VideoBackend, or zero-value if nil.
+func (s *Session) VideoState() VideoState {
+	if s == nil || s.videoBackend == nil {
+		return VideoState{}
+	}
+	return s.videoBackend.State()
 }
 
 // ZoomImage multiplies the active image buffer's zoom by factor and returns the new zoom.
@@ -1225,7 +1307,10 @@ func (s *Session) Running() bool { return s.running }
 func (s *Session) SetRunning(v bool) { s.running = v }
 
 // Quit marks the session to exit its Run loop.
-func (s *Session) Quit() { s.running = false }
+func (s *Session) Quit() {
+	s.running = false
+	s.CloseVideo()
+}
 
 // KillRing returns the last killed text (e.g. from KillLine).
 func (s *Session) KillRing() string { return s.killRing }
@@ -1269,6 +1354,7 @@ func (s *Session) Render() {
 	s.syncActiveToWindow()
 	s.layoutWindows()
 	s.images = s.images[:0]
+	s.videos = s.videos[:0]
 
 	theme := s.frame.Theme
 	baseBG := theme.BG
@@ -1288,6 +1374,7 @@ func (s *Session) Render() {
 		searchSpans:   s.searchSpans,
 		overlayByLine: indexOverlays(s.overlays),
 		images:        &s.images,
+		videos:        &s.videos,
 	}
 
 	activeWin := s.ActiveWindow()
@@ -1359,6 +1446,23 @@ func (s *Session) Render() {
 					ClipW:    innerW,
 					ClipH:    innerH,
 					IsInline: false,
+				})
+			}
+		}
+		if fw.VideoPath != "" {
+			innerX, innerY, innerW, innerH := ComputeFloatInnerRect(w, h, fw)
+			if innerW > 0 && innerH > 0 {
+				s.videos = append(s.videos, VideoPlacement{
+					Path:    fw.VideoPath,
+					CellX:   innerX,
+					CellY:   innerY,
+					CellW:   innerW,
+					CellH:   innerH,
+					ClipX:   innerX,
+					ClipY:   innerY,
+					ClipW:   innerW,
+					ClipH:   innerH,
+					IsFloat: true,
 				})
 			}
 		}

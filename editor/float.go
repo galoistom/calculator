@@ -38,6 +38,7 @@ type FloatWindow struct {
 	Selected     int  // 0-based selected line index when HasSelection is true.
 	ImagePath    string
 	ImageZoom    float64
+	VideoPath    string
 }
 
 // KeyHint describes a single keybinding entry rendered in a which-key floating grid.
@@ -86,6 +87,8 @@ func ComputeFloatRect(screenW, screenH int, fw *FloatWindow) (x, y, w, h int) {
 		w = maxW
 	case fw.ImagePath != "" && len(fw.Lines) == 0:
 		w = min(maxW, 40)
+	case fw.VideoPath != "" && len(fw.Lines) == 0:
+		w = min(maxW, 48)
 	default:
 		maxLineW := 0
 		for _, line := range fw.Lines {
@@ -128,6 +131,8 @@ func ComputeFloatRect(screenW, screenH int, fw *FloatWindow) (x, y, w, h int) {
 		h = fw.Height
 	case fw.ImagePath != "" && len(fw.Lines) == 0:
 		h = min(maxH, 16)
+	case fw.VideoPath != "" && len(fw.Lines) == 0:
+		h = min(maxH, 18)
 	default:
 		contentH := len(fw.Lines)
 		if contentH < 1 {
@@ -324,6 +329,13 @@ func RenderFloat(scr *Screen, theme Theme, fw *FloatWindow) {
 	if fw.ImagePath != "" {
 		scr.FillRect(innerX, innerY, innerW, innerH, fg, bg, AttrNone)
 		label := fmt.Sprintf("[Image: %s]", filepath.Base(fw.ImagePath))
+		scr.SetText(innerX, innerY, innerW, label, theme.Comment, bg, AttrNone)
+		return
+	}
+
+	if fw.VideoPath != "" {
+		scr.FillRect(innerX, innerY, innerW, innerH, fg, bg, AttrNone)
+		label := fmt.Sprintf("[Video: %s]", filepath.Base(fw.VideoPath))
 		scr.SetText(innerX, innerY, innerW, label, theme.Comment, bg, AttrNone)
 		return
 	}

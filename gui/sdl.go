@@ -45,6 +45,7 @@ type guiState struct {
 	hasIMEArea  bool
 
 	images     imageCache
+	video      *mpvPlayer
 	frameCount uint64
 }
 
@@ -111,10 +112,18 @@ func Run(session *editor.Session, opts Options) error {
 		pixelDensity: 1,
 		focused:      true,
 	}
+	st.video = newVideoRenderer(st.session)
+	st.session.SetVideoBackend(st.video)
 	if err := st.recreateAtlas(); err != nil {
+		st.session.SetVideoBackend(nil)
+		st.video.destroy()
 		return err
 	}
 	defer func() {
+		st.session.SetVideoBackend(nil)
+		if st.video != nil {
+			st.video.destroy()
+		}
 		st.images.destroyAll()
 		if st.atlasTex != nil {
 			sdlDestroyTexture(st.atlasTex)
@@ -306,6 +315,9 @@ func (st *guiState) handleEvent(ev *sdlEvent, isMac bool) bool {
 
 	case sdlEventRenderDeviceReset, sdlEventRenderTargetsReset:
 		_ = st.recreateAtlas()
+		if st.video != nil {
+			st.video.releaseTexture()
+		}
 		return true
 
 	case sdlEventWindowFocusGained:
@@ -665,6 +677,21 @@ func (st *guiState) render() error {
 	}
 	if st.frameCount%60 == 0 {
 		st.images.evictStale(st.frameCount, 600)
+	}
+
+	if st.video != nil {
+		videos := st.session.Videos()
+		if len(videos) == 0 {
+			if st.video.hasActive() {
+				st.video.Close()
+			}
+		} else {
+			for _, vp := range videos {
+				if tex, src, dst, ok := st.video.renderVideoFrame(st.renderer, vp, cellW, cellH); ok {
+					sdlRenderTexture(st.renderer, tex, &src, &dst)
+				}
+			}
+		}
 	}
 
 	// Pass 3: Cursor trail, cursor block/outline, and inline IME preedit overlay.

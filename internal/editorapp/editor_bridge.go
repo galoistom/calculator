@@ -409,6 +409,7 @@ func newEditorApp(baseEnv *scheme.Environment, evalOut *bytes.Buffer, width, hei
 	app.registerRegistryPrimitives()
 	app.registerFloatPrimitives()
 	app.registerImagePrimitives()
+	app.registerVideoPrimitives()
 
 	for _, path := range scheme.EditorSources {
 		chunk, _, err := loadEditorChunk(app.env, path)
@@ -459,6 +460,9 @@ func (a *EditorApp) detectBufferMode(buf *editor.Buffer) string {
 	}
 	if buf.ImageView != nil {
 		return "image-mode"
+	}
+	if buf.VideoView != nil {
+		return "video-mode"
 	}
 	firstLine := ""
 	if buf.LineCount() > 0 {
@@ -3954,6 +3958,12 @@ func applyFloatOpts(name string, fw *editor.FloatWindow, opts scheme.Expr) (bool
 				return false, err
 			}
 			fw.ImageZoom = z
+		case "video":
+			s, err := expectString(name+" video", val)
+			if err != nil {
+				return false, err
+			}
+			fw.VideoPath = editor.ExpandUserPath(s)
 		default:
 			return false, fmt.Errorf("%s: unknown option %q", name, key)
 		}
@@ -4026,6 +4036,35 @@ func (a *EditorApp) registerFloatPrimitives() {
 		hasRowOrCol := false
 		if len(args) == 2 && !isNull(args[1]) {
 			hasRowOrCol, err = applyFloatOpts("editor-float-open-image!", fw, args[1])
+			if err != nil {
+				return nil, err
+			}
+		}
+		fw.AutoCursor = fw.Anchor == editor.FloatAnchorCursor && !hasRowOrCol
+		a.session.SetFloat(fw)
+		return scheme.Boolean(true), nil
+	})
+
+	varPrim("editor-float-open-video!", func(args []scheme.Expr) (scheme.Expr, error) {
+		if len(args) < 1 || len(args) > 2 {
+			return nil, fmt.Errorf("editor-float-open-video! expects 1 or 2 arguments")
+		}
+		path, err := expectString("editor-float-open-video!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		fw := &editor.FloatWindow{
+			Lines:     []string{},
+			VideoPath: editor.ExpandUserPath(path),
+			Anchor:    editor.FloatAnchorCenter,
+			Border:    true,
+			Width:     48,
+			Height:    18,
+			PadX:      1,
+		}
+		hasRowOrCol := false
+		if len(args) == 2 && !isNull(args[1]) {
+			hasRowOrCol, err = applyFloatOpts("editor-float-open-video!", fw, args[1])
 			if err != nil {
 				return nil, err
 			}
@@ -4298,3 +4337,75 @@ func (a *EditorApp) registerImagePrimitives() {
 		return scheme.Integer(b.ScanInlineImages()), nil
 	})
 }
+
+func (a *EditorApp) registerVideoPrimitives() {
+	env := a.env
+
+	scheme.Primitive(env, "editor-video-buffer?", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		b := a.session.ActiveBuffer()
+		return scheme.Truth(b != nil && b.VideoView != nil), nil
+	})
+
+	scheme.Primitive(env, "editor-video-play!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
+		path, err := expectString("editor-video-play!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		if err := a.session.OpenVideo(editor.ExpandUserPath(path)); err != nil {
+			return nil, err
+		}
+		return scheme.Boolean(true), nil
+	})
+
+	scheme.Primitive(env, "editor-video-toggle-pause!", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		return scheme.Truth(a.session.VideoTogglePause()), nil
+	})
+
+	scheme.Primitive(env, "editor-video-seek!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
+		delta, err := expectFloat("editor-video-seek!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		a.session.VideoSeek(delta)
+		return scheme.Boolean(true), nil
+	})
+
+	scheme.Primitive(env, "editor-video-set-volume!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
+		vol, err := expectFloat("editor-video-set-volume!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		a.session.VideoSetVolume(vol)
+		return scheme.Boolean(true), nil
+	})
+
+	scheme.Primitive(env, "editor-video-set-speed!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
+		speed, err := expectFloat("editor-video-set-speed!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		a.session.VideoSetSpeed(speed)
+		return scheme.Boolean(true), nil
+	})
+
+	scheme.Primitive(env, "editor-video-stop!", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		a.session.CloseVideo()
+		return scheme.Boolean(true), nil
+	})
+
+	scheme.Primitive(env, "editor-video-info", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		st := a.session.VideoState()
+		return scheme.MakeList(
+			scheme.Cons(scheme.NewSymbol("path"), scheme.NewString(st.Path)),
+			scheme.Cons(scheme.NewSymbol("paused"), scheme.Truth(st.Paused)),
+			scheme.Cons(scheme.NewSymbol("position"), floatToScheme(st.Position)),
+			scheme.Cons(scheme.NewSymbol("duration"), floatToScheme(st.Duration)),
+			scheme.Cons(scheme.NewSymbol("volume"), floatToScheme(st.Volume)),
+			scheme.Cons(scheme.NewSymbol("speed"), floatToScheme(st.Speed)),
+			scheme.Cons(scheme.NewSymbol("width"), scheme.Integer(st.Width)),
+			scheme.Cons(scheme.NewSymbol("height"), scheme.Integer(st.Height)),
+			scheme.Cons(scheme.NewSymbol("error"), scheme.NewString(st.Error)),
+		), nil
+	})
+}
+

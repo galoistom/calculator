@@ -42,6 +42,7 @@ var EditorSources = []string{
 	"stdlib/editor/describe.scm",
 	"stdlib/editor/zoom.scm",
 	"stdlib/editor/image.scm",
+	"stdlib/editor/video.scm",
 }
 
 func loadLibrary(builtins *Environment) (*Environment, error) {

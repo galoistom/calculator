@@ -224,6 +224,7 @@ type Buffer struct {
 	ansiStyles    [][]Span
 
 	ImageView           *ImageViewState
+	VideoView           *VideoViewState
 	InlineImages        map[int]InlineImage
 	InlineImagesEnabled bool
 }
@@ -307,6 +308,21 @@ func NewImageBuffer(name, path string, imgW, imgH int) *Buffer {
 			Zoom:      1.0,
 			ImgWidth:  imgW,
 			ImgHeight: imgH,
+		},
+	}
+}
+
+// NewVideoBuffer creates a read-only buffer representing a standalone video view.
+func NewVideoBuffer(name, path string) *Buffer {
+	return &Buffer{
+		name:          name,
+		path:          path,
+		modeName:      "Video",
+		goalCol:       -1,
+		coalesceBreak: true,
+		readOnly:      true,
+		VideoView: &VideoViewState{
+			Path: path,
 		},
 	}
 }
