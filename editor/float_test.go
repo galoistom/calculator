@@ -605,3 +605,56 @@ func TestSessionAutoCursorRenderDoesNotMutate(t *testing.T) {
 		t.Fatalf("expected float top-left corner '╭' at (%d, %d), got %q", x, y, got)
 	}
 }
+
+func TestSessionOpenFloatBufferCenteredAndInteractive(t *testing.T) {
+	mainBuf := NewBuffer("main.scm", "(+ 1 2)\n")
+	sess := NewSession(100, 30, mainBuf)
+	shellBuf := NewBuffer("*eshell*", "~/proj $ echo hi\nhi\n~/proj $ ")
+	shellBuf.SetPoint(shellBuf.Len())
+
+	fw := sess.OpenFloatBuffer(shellBuf, "*eshell*")
+	if fw == nil || !sess.FloatBufferVisible() {
+		t.Fatal("expected OpenFloatBuffer to open centered float")
+	}
+	if sess.ActiveBuffer() != shellBuf {
+		t.Fatalf("ActiveBuffer = %v, want *eshell*", sess.ActiveBuffer())
+	}
+	if len(sess.Windows()) != 1 || sess.Windows()[0].Buffer != mainBuf {
+		t.Fatalf("tiled window layout should remain untouched on main.scm")
+	}
+
+	x, y, w, h := sess.FloatBufferRect()
+	if x <= 0 || y <= 0 || x+w >= 100 || y+h >= 29 {
+		t.Fatalf("expected centered float inside 100x30 screen, got (%d,%d %dx%d)", x, y, w, h)
+	}
+	if diff := (100 - w) - 2*x; diff < -1 || diff > 1 {
+		t.Fatalf("float not horizontally centered: x=%d w=%d screenW=100", x, w)
+	}
+
+	sess.Render()
+	if got := sess.Screen().CellAt(x, y).Rune; got != '╭' {
+		t.Fatalf("expected rounded top-left border '╭' at (%d,%d), got %q", x, y, got)
+	}
+	if !strings.Contains(screenRowText(sess.Screen(), y), "*eshell*") {
+		t.Fatalf("expected title *eshell* in top border row: %q", screenRowText(sess.Screen(), y))
+	}
+
+	// Typing inside the floating buffer updates shellBuf and keeps cursor inside the float box.
+	sess.HandleKey(KeyEvent{Key: "x", Rune: 'x'})
+	sess.Render()
+	if !strings.HasSuffix(shellBuf.Text(), "x") {
+		t.Fatalf("expected typed 'x' in floating buffer, got %q", shellBuf.Text())
+	}
+	cx, cy, cvis := sess.Screen().Cursor()
+	if !cvis || cx <= x || cx >= x+w-1 || cy <= y || cy >= y+h-1 {
+		t.Fatalf("expected cursor inside float (%d,%d %dx%d), got (%d,%d) vis=%v", x, y, w, h, cx, cy, cvis)
+	}
+
+	// Closing float restores focus to mainBuf without altering tiled windows.
+	if !sess.CloseFloatBuffer() || sess.FloatBufferVisible() {
+		t.Fatal("expected CloseFloatBuffer to close float")
+	}
+	if sess.ActiveBuffer() != mainBuf {
+		t.Fatalf("ActiveBuffer after close = %q, want main.scm", sess.ActiveBuffer().Name())
+	}
+}

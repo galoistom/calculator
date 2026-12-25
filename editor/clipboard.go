@@ -2,6 +2,7 @@ package editor
 
 import (
 	"encoding/base64"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -20,6 +21,18 @@ const (
 // MaxOSC52Bytes caps the raw UTF-8 clipboard payload before base64 encoding
 // so huge kills cannot wedge a terminal emulator.
 const MaxOSC52Bytes = 1 << 20 // 1 MiB
+
+// ErrClipboardUnsupported is returned when OS clipboard commands are unavailable.
+var ErrClipboardUnsupported = errors.New("editor: system clipboard unavailable")
+
+// NormalizeClipboardText normalizes CRLF and lone CR line endings to LF.
+func NormalizeClipboardText(s string) string {
+	if !strings.ContainsRune(s, '\r') {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\r", "\n")
+}
 
 func osc52TruncateUTF8(s string, maxBytes int) string {
 	if len(s) <= maxBytes {

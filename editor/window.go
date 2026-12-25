@@ -183,12 +183,25 @@ func (w *Window) ViewportHeight(showModeLine bool) int {
 	return w.Height
 }
 
+func displayedLineCount(buf *Buffer) int {
+	if buf == nil {
+		return 0
+	}
+	lines := buf.LineCount()
+	if lines > 1 {
+		if s, e := buf.LineBounds(lines - 1); s == e {
+			lines--
+		}
+	}
+	return lines
+}
+
 // GutterWidth returns the width of w's line-number gutter (0 when disabled or in pager mode).
 func (w *Window) GutterWidth(pagerMode bool) int {
 	if pagerMode || !w.ShowLineNumbers || w.Buffer == nil {
 		return 0
 	}
-	lines := w.Buffer.LineCount()
+	lines := displayedLineCount(w.Buffer)
 	digits := 1
 	for n := lines; n >= 10; n /= 10 {
 		digits++
@@ -746,6 +759,7 @@ func (w *Window) PosToOffset(col, row int, showModeLine, pagerMode bool) (int, b
 
 type renderConfig struct {
 	theme         Theme
+	bgOverride    Color
 	pagerMode     bool
 	showModeLine  bool
 	maxHLBytes    int
@@ -789,6 +803,8 @@ func renderWindowPane(
 	baseBG := theme.BG
 	if cfg.pagerMode {
 		baseBG = TransparentColor
+	} else if cfg.bgOverride.Set || cfg.bgOverride.Transparent {
+		baseBG = cfg.bgOverride
 	}
 
 	showML := cfg.showModeLine && !cfg.pagerMode && w.Height >= 2
@@ -953,9 +969,6 @@ func renderWindowPane(
 		for row < vh {
 			scrRow := w.Y + row
 			if buf == nil || lineIdx < 0 || lineIdx >= totalLines {
-				if gw > 0 {
-					scr.SetText(w.X, scrRow, gw, "~", theme.Comment, baseBG, AttrNone)
-				}
 				row++
 				lineIdx++
 				continue
@@ -963,11 +976,11 @@ func renderWindowPane(
 			if lineIdx == curLine {
 				curRow = row
 			}
-			if gw > 0 {
+			lineStart, lineEnd := buf.LineBounds(lineIdx)
+			if gw > 0 && showGutterLineNumber(buf, lineIdx, totalLines, lineStart, lineEnd) {
 				drawGutterNumber(scr, w.X, scrRow, gw, lineIdx, lineIdx == curLine && isActive, theme, baseBG)
 			}
 			if textW > 0 {
-				lineStart, lineEnd := buf.LineBounds(lineIdx)
 				renderLineSlice(
 					scr, buf, lineIdx, lineStart, lineEnd, 0, lineEnd-lineStart, 0,
 					scrRow, textX, textW, w.ScrollLeft, w.tabWidth(),
@@ -997,9 +1010,6 @@ func renderWindowPane(
 		for row < vh {
 			scrRow := w.Y + row
 			if buf == nil || lineIdx < 0 || lineIdx >= totalLines {
-				if gw > 0 {
-					scr.SetText(w.X, scrRow, gw, "~", theme.Comment, baseBG, AttrNone)
-				}
 				row++
 				lineIdx++
 				continue
@@ -1012,7 +1022,7 @@ func renderWindowPane(
 					break
 				}
 				scrRow = w.Y + row
-				if gw > 0 && sIdx == 0 {
+				if gw > 0 && sIdx == 0 && showGutterLineNumber(buf, lineIdx, totalLines, lineStart, lineEnd) {
 					drawGutterNumber(scr, w.X, scrRow, gw, lineIdx, lineIdx == curLine && isActive, theme, baseBG)
 				}
 				isLastSeg := (sIdx == len(segs)-1) && (lineStart+seg.endByte >= lineEnd)
@@ -1091,6 +1101,16 @@ func visualColInSubSlice(buf *Buffer, startOff, endOff, tabW int) int {
 		raw = raw[sz:]
 	}
 	return visCol
+}
+
+func showGutterLineNumber(buf *Buffer, lineIdx, totalLines, lineStart, lineEnd int) bool {
+	if buf == nil || lineIdx < 0 || lineIdx >= totalLines {
+		return false
+	}
+	if lineIdx == totalLines-1 && totalLines > 1 && lineStart == lineEnd {
+		return false
+	}
+	return true
 }
 
 func drawGutterNumber(scr *Screen, x, row, gw, lineIdx int, isCur bool, theme Theme, baseBG Color) {
@@ -1454,9 +1474,16 @@ func (s *Session) layoutWindows() {
 	}
 	s.dividers = s.dividers[:0]
 	s.winRoot.layout(0, 0, w, h, &s.dividers)
+	s.layoutFloatWindow()
 }
 
 func (s *Session) syncActiveToWindow() {
+	if s.floatWin != nil {
+		if s.floatWin.Buffer != nil {
+			s.floatWin.Point = s.floatWin.Buffer.Point()
+		}
+		return
+	}
 	if s.activeWinNode == nil || s.activeWinNode.win == nil {
 		return
 	}
@@ -1467,10 +1494,10 @@ func (s *Session) syncActiveToWindow() {
 }
 
 func (s *Session) syncWindowToActive() {
-	if s.activeWinNode == nil || s.activeWinNode.win == nil {
+	w := s.ActiveWindow()
+	if w == nil {
 		return
 	}
-	w := s.activeWinNode.win
 	if w.Buffer != nil {
 		w.Point = clampOffset(w.Point, w.Buffer.Len())
 		w.Buffer.SetPoint(w.Point)
@@ -1522,22 +1549,34 @@ func (s *Session) Windows() []*Window {
 	return s.winRoot.collectWindows(nil)
 }
 
-// ActiveWindow returns the currently focused leaf Window.
+// ActiveWindow returns the currently focused Window (floating window if open, else active tiled leaf).
 func (s *Session) ActiveWindow() *Window {
+	if s.floatWin != nil {
+		return s.floatWin
+	}
 	if s.activeWinNode == nil {
 		return nil
 	}
 	return s.activeWinNode.win
 }
 
-// SetActiveWindow focuses target if it belongs to the session's window tree.
+// SetActiveWindow focuses target if it is the active floating window or belongs to the tiled tree.
 func (s *Session) SetActiveWindow(target *Window) bool {
-	if s.winRoot == nil || target == nil {
+	if target == nil {
+		return false
+	}
+	if s.floatWin != nil && target == s.floatWin {
+		return true
+	}
+	if s.winRoot == nil {
 		return false
 	}
 	node := s.winRoot.findNode(target)
 	if node == nil {
 		return false
+	}
+	if s.floatWin != nil {
+		s.CloseFloatBuffer()
 	}
 	if node == s.activeWinNode {
 		return true
@@ -1625,8 +1664,12 @@ func (s *Session) OtherWindow(delta int) *Window {
 	return s.ActiveWindow()
 }
 
-// DeleteWindow closes the active window (C-x 0). Refuses to delete the last remaining window.
+// DeleteWindow closes the active floating window if open, or deletes the active tiled split (C-x 0).
+// Refuses to delete the last remaining tiled window.
 func (s *Session) DeleteWindow() bool {
+	if s.floatWin != nil {
+		return s.CloseFloatBuffer()
+	}
 	if s.winRoot == nil || s.winRoot.isLeaf() || s.activeWinNode == nil {
 		return false
 	}
@@ -1660,6 +1703,9 @@ func (s *Session) DeleteWindow() bool {
 
 // DeleteOtherWindows closes all windows except the currently active window (C-x 1).
 func (s *Session) DeleteOtherWindows() {
+	if s.floatWin != nil {
+		s.CloseFloatBuffer()
+	}
 	if s.activeWinNode == nil {
 		return
 	}
@@ -1701,9 +1747,15 @@ func (s *Session) SwapWindows() bool {
 	return true
 }
 
-// WindowAt returns the leaf Window containing terminal cell (col, row), or nil if outside all windows.
+// WindowAt returns the Window containing terminal cell (col, row), prioritizing an active floating window.
 func (s *Session) WindowAt(col, row int) *Window {
 	s.layoutWindows()
+	if s.floatWin != nil && s.floatWinSpec != nil {
+		x, y, w, h := ComputeFloatRect(s.frame.Width, s.frame.Height, s.floatWinSpec)
+		if col >= x && col < x+w && row >= y && row < y+h {
+			return s.floatWin
+		}
+	}
 	for _, w := range s.Windows() {
 		if col >= w.X && col < w.X+w.Width && row >= w.Y && row < w.Y+w.Height {
 			return w

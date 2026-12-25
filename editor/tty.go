@@ -93,6 +93,18 @@ func (t *TTY) DisableMouse() error {
 	return t.disableMouseLocked(true)
 }
 
+// EnableBracketedPaste enables terminal bracketed paste mode (\x1b[?2004h).
+func (t *TTY) EnableBracketedPaste() error {
+	_, err := t.Write([]byte("\x1b[?2004h"))
+	return err
+}
+
+// DisableBracketedPaste disables terminal bracketed paste mode (\x1b[?2004l).
+func (t *TTY) DisableBracketedPaste() error {
+	_, err := t.Write([]byte("\x1b[?2004l"))
+	return err
+}
+
 func (t *TTY) disableMouseLocked(force bool) error {
 	if !force && t.mouseMode == MouseModeOff {
 		return nil

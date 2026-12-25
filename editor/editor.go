@@ -109,7 +109,7 @@ func (f *Frame) GutterWidth(buf *Buffer) int {
 	if f.PagerMode || !f.ShowLineNumbers || buf == nil {
 		return 0
 	}
-	lines := buf.LineCount()
+	lines := displayedLineCount(buf)
 	digits := 1
 	for n := lines; n >= 10; n /= 10 {
 		digits++
@@ -562,6 +562,8 @@ type Session struct {
 	searchSpans    map[int][]Span
 	overlays       []OverlayCell
 	Float          *FloatWindow
+	floatWin       *Window
+	floatWinSpec   *FloatWindow
 	WhichKeyPrefix string
 	WhichKeyHints  []KeyHint
 	images         []ImagePlacement
@@ -593,6 +595,10 @@ type Session struct {
 	// OnClipboard is invoked when built-in kill/mouse-selection copies text, allowing
 	// callers (e.g. Wave 2) to wire OSC 52 clipboard synchronization automatically.
 	OnClipboard func(text string)
+
+	// OnPaste is invoked when a bracketed or GUI paste event arrives.
+	// Returning true indicates the hook consumed the paste and suppresses default handling.
+	OnPaste func(text string) bool
 
 	// OnZoom is invoked by Scheme text-scale commands (delta > 0 zoom in, < 0 zoom out, reset=true resets).
 	OnZoom func(delta int, reset bool)
@@ -966,6 +972,9 @@ func (s *Session) AddBuffer(buf *Buffer) {
 	if buf == nil {
 		return
 	}
+	if s.floatWin != nil {
+		s.CloseFloatBuffer()
+	}
 	s.syncActiveToWindow()
 	s.buffers = append(s.buffers, buf)
 	s.activeIdx = len(s.buffers) - 1
@@ -1009,6 +1018,9 @@ func (s *Session) SwitchBufferByIndex(idx int) bool {
 	if idx < 0 || idx >= len(s.buffers) {
 		return false
 	}
+	if s.floatWin != nil {
+		s.CloseFloatBuffer()
+	}
 	s.syncActiveToWindow()
 	s.activeIdx = idx
 	buf := s.buffers[idx]
@@ -1022,6 +1034,137 @@ func (s *Session) SwitchBufferByIndex(idx int) bool {
 		s.frame.EnsureCursorVisible(buf)
 	}
 	return true
+}
+
+// AddBackgroundBuffer registers buf in the session's buffer list without changing any tiled window.
+func (s *Session) AddBackgroundBuffer(buf *Buffer) {
+	if s == nil || buf == nil {
+		return
+	}
+	for _, b := range s.buffers {
+		if b == buf {
+			return
+		}
+	}
+	s.buffers = append(s.buffers, buf)
+}
+
+func (s *Session) windowHasModeLine(w *Window) bool {
+	if w != nil && w == s.floatWin {
+		return false
+	}
+	return s.ShowModeLine && !s.PagerMode
+}
+
+func (s *Session) layoutFloatWindow() {
+	if s == nil || s.floatWin == nil || s.floatWinSpec == nil || s.frame == nil {
+		return
+	}
+	screenW, screenH := s.frame.Width, s.frame.Height
+	availH := screenH
+	if screenH > 1 {
+		availH = screenH - 1
+	}
+	w := (screenW * 4) / 5
+	if screenW >= 56 && w < 48 {
+		w = 48
+	}
+	if screenW >= 12 && w > screenW-4 {
+		w = screenW - 4
+	}
+	if w < 1 {
+		w = screenW
+	}
+	h := (availH * 18) / 25
+	if availH >= 16 && h < 12 {
+		h = 12
+	}
+	if availH >= 6 && h > availH-2 {
+		h = availH - 2
+	}
+	if h < 1 {
+		h = availH
+	}
+	s.floatWinSpec.Width = w
+	s.floatWinSpec.Height = h
+	ix, iy, iw, ih := ComputeFloatInnerRect(screenW, screenH, s.floatWinSpec)
+	s.floatWin.X = ix
+	s.floatWin.Y = iy
+	s.floatWin.Width = iw
+	s.floatWin.Height = ih
+}
+
+// OpenFloatBuffer opens buf inside a centered interactive floating window.
+func (s *Session) OpenFloatBuffer(buf *Buffer, title string) *Window {
+	if s == nil || buf == nil {
+		return nil
+	}
+	s.syncActiveToWindow()
+	s.AddBackgroundBuffer(buf)
+	if title == "" {
+		title = buf.Name()
+	}
+	s.floatWinSpec = &FloatWindow{
+		Title:  title,
+		Anchor: FloatAnchorCenter,
+		Border: true,
+		PadX:   1,
+	}
+	s.floatWin = &Window{
+		ID:              s.nextWinID,
+		Buffer:          buf,
+		Point:           buf.Point(),
+		ShowLineNumbers: false,
+		TruncateLines:   false,
+		WordWrap:        true,
+		TabWidth:        s.TabWidth,
+	}
+	s.nextWinID++
+	s.layoutFloatWindow()
+	s.floatWin.EnsureCursorVisible(false, false)
+	s.syncWindowToActive()
+	return s.floatWin
+}
+
+// CloseFloatBuffer closes the active floating buffer window and restores focus to the tiled window.
+func (s *Session) CloseFloatBuffer() bool {
+	if s == nil || s.floatWin == nil {
+		return false
+	}
+	if s.floatWin.Buffer != nil {
+		s.floatWin.Buffer.SetPoint(clampOffset(s.floatWin.Buffer.Point(), s.floatWin.Buffer.Len()))
+	}
+	s.floatWin = nil
+	s.floatWinSpec = nil
+	s.syncWindowToActive()
+	if w := s.ActiveWindow(); w != nil {
+		w.EnsureCursorVisible(s.ShowModeLine, s.PagerMode)
+		s.frame.ScrollLine = w.ScrollTop
+		s.frame.ScrollCol = w.ScrollLeft
+	}
+	return true
+}
+
+// FloatBufferVisible reports whether an interactive floating buffer window is open.
+func (s *Session) FloatBufferVisible() bool {
+	return s != nil && s.floatWin != nil
+}
+
+// FloatBufferWindow returns the active floating buffer window, or nil.
+func (s *Session) FloatBufferWindow() *Window {
+	if s == nil {
+		return nil
+	}
+	return s.floatWin
+}
+
+// FloatBufferRect returns the outer screen rectangle (x, y, w, h) of the active floating buffer window.
+func (s *Session) FloatBufferRect() (x, y, w, h int) {
+	if s == nil || s.floatWin == nil || s.floatWinSpec == nil || s.frame == nil {
+		return 0, 0, 0, 0
+	}
+	s.layoutFloatWindow()
+	return ComputeFloatRect(s.frame.Width, s.frame.Height, s.floatWinSpec)
 }
 
 // KillBuffer removes the named buffer. Always keeps at least one *scratch* buffer,
@@ -1038,6 +1181,10 @@ func (s *Session) KillBuffer(name string) bool {
 		return false
 	}
 	killed := s.buffers[idx]
+	if s.floatWin != nil && s.floatWin.Buffer == killed {
+		s.floatWin = nil
+		s.floatWinSpec = nil
+	}
 	s.buffers = append(s.buffers[:idx], s.buffers[idx+1:]...)
 	if len(s.buffers) == 0 {
 		s.buffers = []*Buffer{NewBuffer("*scratch*", "")}
@@ -1328,6 +1475,9 @@ func (s *Session) Resize(width, height int) {
 	for _, w := range s.Windows() {
 		w.EnsureCursorVisible(s.ShowModeLine, s.PagerMode)
 	}
+	if s.floatWin != nil {
+		s.floatWin.EnsureCursorVisible(false, false)
+	}
 	if w := s.ActiveWindow(); w != nil {
 		s.frame.ScrollLine = w.ScrollTop
 		s.frame.ScrollCol = w.ScrollLeft
@@ -1382,7 +1532,7 @@ func (s *Session) Render() {
 	var cursorVis bool
 
 	for _, win := range s.Windows() {
-		isActive := (win == activeWin)
+		isActive := (s.floatWin == nil && win == activeWin)
 		if isActive {
 			win.EnsureCursorVisible(s.ShowModeLine, s.PagerMode)
 			s.frame.ScrollLine = win.ScrollTop
@@ -1415,6 +1565,28 @@ func (s *Session) Render() {
 	showMB := (!s.PagerMode && h >= 3) || (s.PagerMode && (s.minibuffer.Active || s.message != "") && h >= 2)
 	if s.PagerMode {
 		drawPagerBadge(s.screen, w, h, showMB, theme)
+	}
+
+	// Draw active centered/floating buffer window (e.g. popup *eshell*) above tiled panes.
+	if s.floatWin != nil && s.floatWinSpec != nil {
+		s.layoutFloatWindow()
+		if s.floatWin.Buffer != nil {
+			s.floatWin.Point = clampOffset(s.floatWin.Buffer.Point(), s.floatWin.Buffer.Len())
+		}
+		s.floatWin.EnsureCursorVisible(false, false)
+		s.frame.ScrollLine = s.floatWin.ScrollTop
+		s.frame.ScrollCol = s.floatWin.ScrollLeft
+		RenderFloat(s.screen, theme, s.floatWinSpec)
+		floatBG := theme.Chrome
+		if !floatBG.Set && !floatBG.Transparent {
+			floatBG = theme.BG
+		}
+		floatCfg := cfg
+		floatCfg.showModeLine = false
+		floatCfg.pagerMode = false
+		floatCfg.bgOverride = floatBG
+		cx, cy, cvis := renderWindowPane(s.screen, s.floatWin, true, "", "", &floatCfg)
+		cursorX, cursorY, cursorVis = cx, cy, cvis
 	}
 
 	s.lastRenderedCursorX = cursorX
@@ -1520,40 +1692,44 @@ func (s *Session) notifyClipboard(text string) {
 	}
 }
 
+func (s *Session) syncViewportAfterDispatch() {
+	s.syncActiveToWindow()
+	if w := s.ActiveWindow(); w != nil {
+		w.EnsureCursorVisible(s.ShowModeLine && w != s.floatWin, s.PagerMode && w != s.floatWin)
+		s.frame.ScrollLine = w.ScrollTop
+		s.frame.ScrollCol = w.ScrollLeft
+	}
+}
+
 // HandleKey dispatches one KeyEvent through OnMouse/OnKey first, falling back to built-in
 // mouse, minibuffer, or Emacs-style buffer/window commands.
 func (s *Session) HandleKey(ev KeyEvent) bool {
 	if ev.Mouse != nil {
 		if s.OnMouse != nil && s.OnMouse(*ev.Mouse) {
-			s.syncActiveToWindow()
-			if w := s.ActiveWindow(); w != nil {
-				w.EnsureCursorVisible(s.ShowModeLine, s.PagerMode)
-				s.frame.ScrollLine = w.ScrollTop
-				s.frame.ScrollCol = w.ScrollLeft
-			}
+			s.syncViewportAfterDispatch()
 			return true
 		}
 		return s.handleMouse(*ev.Mouse)
 	}
-	if s.OnKey != nil && s.OnKey(ev.Key) {
-		s.syncActiveToWindow()
-		if w := s.ActiveWindow(); w != nil {
-			w.EnsureCursorVisible(s.ShowModeLine, s.PagerMode)
-			s.frame.ScrollLine = w.ScrollTop
-			s.frame.ScrollCol = w.ScrollLeft
+	if ev.Key == "PASTE" {
+		var handled bool
+		if s.OnPaste != nil {
+			handled = s.OnPaste(ev.Paste)
+		} else {
+			handled = s.handlePaste(ev.Paste)
 		}
+		s.syncViewportAfterDispatch()
+		return handled
+	}
+	if s.OnKey != nil && s.OnKey(ev.Key) {
+		s.syncViewportAfterDispatch()
 		return true
 	}
 	if s.minibuffer.Active {
 		return s.handleMinibufferKey(ev)
 	}
 	handled := s.handleBufferKey(ev)
-	s.syncActiveToWindow()
-	if w := s.ActiveWindow(); w != nil {
-		w.EnsureCursorVisible(s.ShowModeLine, s.PagerMode)
-		s.frame.ScrollLine = w.ScrollTop
-		s.frame.ScrollCol = w.ScrollLeft
-	}
+	s.syncViewportAfterDispatch()
 	return handled
 }
 
@@ -1588,7 +1764,8 @@ func (s *Session) handleMouse(me MouseEvent) bool {
 		w.ScrollTop = newTop
 
 		// Keep cursor inside the scrolled viewport so EnsureCursorVisible doesn't snap back.
-		vh := w.ViewportHeight(s.ShowModeLine && !s.PagerMode)
+		hasML := s.windowHasModeLine(w)
+		vh := w.ViewportHeight(hasML)
 		if vh < 1 {
 			vh = 1
 		}
@@ -1613,7 +1790,9 @@ func (s *Session) handleMouse(me MouseEvent) bool {
 
 	if me.Press && me.Button == 0 {
 		s.SetActiveWindow(w)
-		if off, ok := w.PosToOffset(me.Col, me.Row, s.ShowModeLine, s.PagerMode); ok {
+		showML := s.ShowModeLine && w != s.floatWin
+		pager := s.PagerMode && w != s.floatWin
+		if off, ok := w.PosToOffset(me.Col, me.Row, showML, pager); ok {
 			w.Buffer.ClearMark()
 			w.Buffer.SetPoint(off)
 			w.Point = off
@@ -1629,7 +1808,9 @@ func (s *Session) handleMouse(me MouseEvent) bool {
 			w = s.mouseDragWin
 		}
 		s.SetActiveWindow(w)
-		if off, ok := w.PosToOffset(me.Col, me.Row, s.ShowModeLine, s.PagerMode); ok {
+		showML := s.ShowModeLine && w != s.floatWin
+		pager := s.PagerMode && w != s.floatWin
+		if off, ok := w.PosToOffset(me.Col, me.Row, showML, pager); ok {
 			if !w.Buffer.MarkActive() {
 				anchor := s.mouseDragAnchor
 				if !s.mouseDragging {
@@ -1658,6 +1839,40 @@ func (s *Session) handleMouse(me MouseEvent) bool {
 	}
 
 	return false
+}
+
+func (s *Session) handlePaste(text string) bool {
+	text = NormalizeClipboardText(text)
+	if text == "" {
+		return false
+	}
+	if s.minibuffer.Active {
+		handled := false
+		for _, r := range text {
+			if r == '\n' {
+				continue
+			}
+			if r == '\t' {
+				r = ' '
+			}
+			if s.handleMinibufferKey(KeyEvent{Key: string(r), Rune: r}) {
+				handled = true
+			}
+		}
+		return handled
+	}
+	buf := s.ActiveBuffer()
+	if buf == nil {
+		return false
+	}
+	if buf.ReadOnly() {
+		s.SetMessage("Buffer is read-only")
+		return true
+	}
+	buf.BreakUndoBoundary()
+	buf.Insert(buf.Point(), text)
+	buf.BreakUndoBoundary()
+	return true
 }
 
 func (s *Session) handleMinibufferKey(ev KeyEvent) bool {
@@ -1904,6 +2119,11 @@ func (s *Session) Run(tty *TTY) error {
 		return err
 	}
 	defer tty.ExitAltScreen()
+
+	if err := tty.EnableBracketedPaste(); err != nil {
+		return err
+	}
+	defer tty.DisableBracketedPaste()
 
 	if s.MouseMode > MouseModeOff {
 		if err := tty.EnableMouse(s.MouseMode); err != nil {

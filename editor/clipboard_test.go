@@ -143,3 +143,27 @@ func TestListDirSortingAndTilde(t *testing.T) {
 		t.Fatal("expected error for nonexistent directory")
 	}
 }
+
+func TestNormalizeClipboardTextAndSessionPaste(t *testing.T) {
+	if got := NormalizeClipboardText("a\r\nb\rc\n"); got != "a\nb\nc\n" {
+		t.Fatalf("NormalizeClipboardText = %q, want %q", got, "a\nb\nc\n")
+	}
+
+	buf := NewBuffer("test.txt", "ab")
+	buf.SetPoint(1)
+	sess := NewSession(40, 10, buf)
+	if !sess.HandleKey(KeyEvent{Key: "PASTE", Paste: "X\r\nY"}) {
+		t.Fatal("expected PASTE to be handled")
+	}
+	if buf.Text() != "aX\nYb" {
+		t.Fatalf("buf.Text() = %q, want %q", buf.Text(), "aX\nYb")
+	}
+
+	sess.StartMinibuffer("Find: ", "", nil, nil)
+	if !sess.HandleKey(KeyEvent{Key: "PASTE", Paste: "foo\nbar\tbaz"}) {
+		t.Fatal("expected minibuffer PASTE to be handled")
+	}
+	if got := sess.Minibuffer().Input; got != "foobar baz" {
+		t.Fatalf("minibuffer input = %q, want %q", got, "foobar baz")
+	}
+}

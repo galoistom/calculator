@@ -178,3 +178,46 @@ func TestDecodeSGRMouse(t *testing.T) {
 		t.Fatalf("streaming SGR mouse failed: %+v", out)
 	}
 }
+
+func TestDecodeBracketedPaste(t *testing.T) {
+	// Single-shot bracketed paste with CRLF, lone CR, UTF-8, and surrounding keys.
+	raw := []byte("a\x1b[200~hello\r\n世界\rnext\x1b[201~b")
+	evs := DecodeKeys(raw)
+	if len(evs) != 3 {
+		t.Fatalf("DecodeKeys bracketed paste got %d events: %+v", len(evs), evs)
+	}
+	if evs[0].Key != "a" || evs[2].Key != "b" {
+		t.Fatalf("unexpected surrounding keys: %+v", evs)
+	}
+	if evs[1].Key != "PASTE" || evs[1].Paste != "hello\n世界\nnext" {
+		t.Fatalf("unexpected paste event: %+v", evs[1])
+	}
+
+	// Empty bracketed paste emits no PASTE event.
+	if empty := DecodeKeys([]byte("\x1b[200~\x1b[201~")); len(empty) != 0 {
+		t.Fatalf("expected empty paste to emit nothing, got %+v", empty)
+	}
+
+	// Streaming splits across start marker, payload, and end marker.
+	d := NewKeyDecoder()
+	chunks := [][]byte{
+		[]byte("\x1b[20"),
+		[]byte("0~first\x1b"),
+		[]byte("[201"),
+		[]byte("x\x1b["),
+		[]byte("201~z"),
+	}
+	var collected []KeyEvent
+	for i, ch := range chunks {
+		collected = append(collected, d.Feed(ch)...)
+		if i < len(chunks)-1 && d.HasPending() {
+			// While inside bracketed paste, HasPending should not trigger ESC flush timer.
+			if i >= 1 && i <= 3 {
+				t.Fatalf("chunk %d: HasPending() = true inside paste", i)
+			}
+		}
+	}
+	if len(collected) != 2 || collected[0].Key != "PASTE" || collected[0].Paste != "first\x1b[201x" || collected[1].Key != "z" {
+		t.Fatalf("streaming bracketed paste failed: %+v", collected)
+	}
+}

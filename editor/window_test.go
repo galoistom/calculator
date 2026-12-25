@@ -549,3 +549,52 @@ func TestSplitWindowPerBufferModeNames(t *testing.T) {
 		t.Fatalf("expected uninitialized buffer mode line (Text), got %q", plainLeft)
 	}
 }
+
+func TestEmacsTrailingEmptyLineAndNoTilde(t *testing.T) {
+	// Buffer ending with '\n' leaves a trailing empty line at EOF without showing a line number,
+	// and rows past EOF have no Vim '~' markers.
+	buf := NewBuffer("test.scm", "alpha\nbeta\n")
+	for _, trunc := range []bool{true, false} {
+		sess := NewSession(40, 8, buf)
+		sess.SetTruncateLines(trunc)
+		buf.SetPoint(buf.Len()) // cursor on trailing empty line (line index 2)
+		sess.Render()
+		scr := sess.Screen()
+		rowText := func(r int) string {
+			var sb strings.Builder
+			for c := 0; c < 40; c++ {
+				ch := scr.CellAt(c, r).Rune
+				if ch == 0 {
+					ch = ' '
+				}
+				sb.WriteRune(ch)
+			}
+			return sb.String()
+		}
+		if !strings.Contains(rowText(0), "1") || !strings.Contains(rowText(0), "alpha") {
+			t.Fatalf("trunc=%v row 0 = %q, want line 1 alpha", trunc, rowText(0))
+		}
+		if !strings.Contains(rowText(1), "2") || !strings.Contains(rowText(1), "beta") {
+			t.Fatalf("trunc=%v row 1 = %q, want line 2 beta", trunc, rowText(1))
+		}
+		if strings.TrimSpace(rowText(2)) != "" {
+			t.Fatalf("trunc=%v row 2 (trailing empty line) = %q, want blank gutter & empty text", trunc, rowText(2))
+		}
+		if strings.Contains(rowText(3), "~") || strings.Contains(rowText(4), "~") {
+			t.Fatalf("trunc=%v expected no '~' below EOF: row3=%q row4=%q", trunc, rowText(3), rowText(4))
+		}
+		cx, cy, vis := scr.Cursor()
+		gw := sess.ActiveWindow().GutterWidth(false)
+		if !vis || cy != 2 || cx != gw {
+			t.Fatalf("trunc=%v cursor = (%d,%d) vis=%v, want (%d,2) true", trunc, cx, cy, vis, gw)
+		}
+	}
+
+	// Empty buffer still shows line number 1 on row 0.
+	empty := NewBuffer("empty.txt", "")
+	sessEmpty := NewSession(40, 6, empty)
+	sessEmpty.Render()
+	if got := sessEmpty.Screen().CellAt(2, 0).Rune; got != '1' {
+		t.Fatalf("empty buffer row 0 gutter = %q, want '1'", got)
+	}
+}

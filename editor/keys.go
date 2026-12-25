@@ -1,9 +1,15 @@
 package editor
 
 import (
+	"bytes"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+)
+
+const (
+	bracketedPasteEnd  = "\x1b[201~"
+	pasteStartSentinel = "\x00PASTE_START"
 )
 
 // MouseEvent represents a decoded SGR (1006) terminal mouse event.
@@ -22,10 +28,11 @@ type MouseEvent struct {
 	Ctrl      bool
 }
 
-// KeyEvent represents a decoded Emacs-style terminal key or mouse event.
+// KeyEvent represents a decoded Emacs-style terminal key, mouse, or paste event.
 type KeyEvent struct {
-	Key   string // Emacs notation: "C-f", "M-x", "RET", "UP", "MOUSE", "a", "你", etc.
+	Key   string // Emacs notation: "C-f", "M-x", "RET", "UP", "MOUSE", "PASTE", "a", "你", etc.
 	Rune  rune   // Non-zero for printable character input without Ctrl/Meta modifiers.
+	Paste string // Payload when Key == "PASTE"
 	Ctrl  bool
 	Meta  bool
 	Shift bool
@@ -37,7 +44,9 @@ func (k KeyEvent) String() string { return k.Key }
 
 // KeyDecoder incrementally decodes raw terminal byte streams into Emacs KeyEvents.
 type KeyDecoder struct {
-	pending []byte
+	pending  []byte
+	inPaste  bool
+	pasteBuf []byte
 }
 
 // NewKeyDecoder creates a new streaming KeyDecoder.
@@ -55,7 +64,7 @@ func DecodeKeys(b []byte) []KeyEvent {
 
 // HasPending reports whether incomplete bytes (such as a lone ESC) are buffered.
 func (d *KeyDecoder) HasPending() bool {
-	return len(d.pending) > 0
+	return !d.inPaste && len(d.pending) > 0
 }
 
 // Feed appends raw terminal bytes and returns all complete decoded KeyEvents.
@@ -68,15 +77,61 @@ func (d *KeyDecoder) Feed(b []byte) []KeyEvent {
 
 // Flush resolves any remaining buffered bytes (e.g. a standalone ESC after a timeout).
 func (d *KeyDecoder) Flush() []KeyEvent {
-	if len(d.pending) == 0 {
+	if !d.inPaste && len(d.pending) == 0 {
 		return nil
 	}
 	return d.drain(true)
 }
 
+func trailingPrefixLen(buf, marker []byte) int {
+	maxKeep := len(marker) - 1
+	if maxKeep > len(buf) {
+		maxKeep = len(buf)
+	}
+	for k := maxKeep; k > 0; k-- {
+		if bytes.Equal(buf[len(buf)-k:], marker[:k]) {
+			return k
+		}
+	}
+	return 0
+}
+
 func (d *KeyDecoder) drain(flush bool) []KeyEvent {
 	var events []KeyEvent
-	for len(d.pending) > 0 {
+	pasteEnd := []byte(bracketedPasteEnd)
+	for len(d.pending) > 0 || (d.inPaste && flush) {
+		if d.inPaste {
+			if idx := bytes.Index(d.pending, pasteEnd); idx >= 0 {
+				d.pasteBuf = append(d.pasteBuf, d.pending[:idx]...)
+				text := NormalizeClipboardText(string(d.pasteBuf))
+				d.pasteBuf = nil
+				d.inPaste = false
+				d.pending = d.pending[idx+len(pasteEnd):]
+				if text != "" {
+					events = append(events, KeyEvent{Key: "PASTE", Paste: text})
+				}
+				continue
+			}
+			if flush {
+				d.pasteBuf = append(d.pasteBuf, d.pending...)
+				text := NormalizeClipboardText(string(d.pasteBuf))
+				d.pasteBuf = nil
+				d.inPaste = false
+				d.pending = d.pending[:0]
+				if text != "" {
+					events = append(events, KeyEvent{Key: "PASTE", Paste: text})
+				}
+				break
+			}
+			keep := trailingPrefixLen(d.pending, pasteEnd)
+			split := len(d.pending) - keep
+			if split > 0 {
+				d.pasteBuf = append(d.pasteBuf, d.pending[:split]...)
+				copy(d.pending, d.pending[split:])
+				d.pending = d.pending[:keep]
+			}
+			break
+		}
 		ev, consumed, needMore := decodeNextKey(d.pending, flush)
 		if needMore {
 			break
@@ -84,10 +139,15 @@ func (d *KeyDecoder) drain(flush bool) []KeyEvent {
 		if consumed <= 0 {
 			consumed = 1
 		}
+		d.pending = d.pending[consumed:]
+		if ev.Key == pasteStartSentinel {
+			d.inPaste = true
+			d.pasteBuf = d.pasteBuf[:0]
+			continue
+		}
 		if ev.Key != "" {
 			events = append(events, ev)
 		}
-		d.pending = d.pending[consumed:]
 	}
 	if len(d.pending) == 0 {
 		d.pending = d.pending[:0]
@@ -515,6 +575,10 @@ func decodeCSI(buf []byte, flush bool) (KeyEvent, int, bool) {
 			baseKey = "F11"
 		case 24:
 			baseKey = "F12"
+		case 200:
+			if modCode == 0 {
+				return KeyEvent{Key: pasteStartSentinel}, consumed, false
+			}
 		}
 	}
 
