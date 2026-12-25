@@ -700,6 +700,50 @@ func autoPairPrecedingBackslashes(buf *Buffer, pos int) int {
 	return count
 }
 
+func autoPairPrecedingBackslashesString(text string, pos int) int {
+	count := 0
+	for p := pos; p > 0; {
+		r, sz := utf8.DecodeLastRuneInString(text[:p])
+		if sz == 0 || r != '\\' {
+			break
+		}
+		count++
+		p -= sz
+	}
+	return count
+}
+
+func decideAutoPairInsert(prevR rune, hasPrev bool, prevBackslashes int, nextR rune, nextSz int, hasNext bool, pos int, r rune) (insert string, newPos int, handled bool) {
+	if closeR, isOpen := autoPairMatchingClose(r); isOpen {
+		if hasNext && isWordRune(nextR) {
+			return "", pos, false
+		}
+		return string([]rune{r, closeR}), pos + utf8.RuneLen(r), true
+	}
+
+	switch r {
+	case ')', ']', '}':
+		if hasNext && nextR == r {
+			return "", pos + nextSz, true
+		}
+		return "", pos, false
+
+	case '"':
+		if prevBackslashes%2 == 1 {
+			return "", pos, false
+		}
+		if hasNext && nextR == '"' {
+			return "", pos + nextSz, true
+		}
+		if hasPrev && (prevR == '\\' || isWordRune(prevR)) {
+			return "", pos, false
+		}
+		return `""`, pos + 1, true
+	}
+
+	return "", pos, false
+}
+
 // AutoPairInsert handles electric-pair-mode insertion at buf.Point():
 //   - '(', '[', '{': inserts matching pair and places point between them unless next rune is alphanumeric.
 //   - ')', ']', '}': skips over the closing delimiter if next rune already equals r.
@@ -714,45 +758,46 @@ func AutoPairInsert(buf *Buffer, r rune) (handled bool) {
 	pos := buf.Point()
 	nextR, nextSz, hasNext := buf.runeAt(pos)
 	prevR, _, hasPrev := buf.prevRuneAt(pos)
-
-	if closeR, isOpen := autoPairMatchingClose(r); isOpen {
-		if hasNext && isWordRune(nextR) {
-			return false
-		}
-		buf.BeginUndoGroup()
-		buf.Insert(pos, string([]rune{r, closeR}))
-		buf.EndUndoGroup()
-		buf.SetPoint(pos + utf8.RuneLen(r))
-		return true
-	}
-
-	switch r {
-	case ')', ']', '}':
-		if hasNext && nextR == r {
-			buf.SetPoint(pos + nextSz)
-			return true
-		}
+	insert, newPos, ok := decideAutoPairInsert(prevR, hasPrev, autoPairPrecedingBackslashes(buf, pos), nextR, nextSz, hasNext, pos, r)
+	if !ok {
 		return false
-
-	case '"':
-		if autoPairPrecedingBackslashes(buf, pos)%2 == 1 {
-			return false
-		}
-		if hasNext && nextR == '"' {
-			buf.SetPoint(pos + nextSz)
-			return true
-		}
-		if hasPrev && (prevR == '\\' || isWordRune(prevR)) {
-			return false
-		}
-		buf.BeginUndoGroup()
-		buf.Insert(pos, `""`)
-		buf.EndUndoGroup()
-		buf.SetPoint(pos + 1)
-		return true
 	}
+	if insert != "" {
+		buf.BeginUndoGroup()
+		buf.Insert(pos, insert)
+		buf.EndUndoGroup()
+	}
+	buf.SetPoint(newPos)
+	return true
+}
 
-	return false
+// AutoPairInsertString applies the same electric-pair-mode insertion/skip rules to a single-line string and cursor offset.
+func AutoPairInsertString(text string, cursor int, r rune) (string, int, bool) {
+	if cursor < 0 {
+		cursor = 0
+	}
+	if cursor > len(text) {
+		cursor = len(text)
+	}
+	var nextR rune
+	var nextSz int
+	hasNext := cursor < len(text)
+	if hasNext {
+		nextR, nextSz = utf8.DecodeRuneInString(text[cursor:])
+	}
+	var prevR rune
+	hasPrev := cursor > 0
+	if hasPrev {
+		prevR, _ = utf8.DecodeLastRuneInString(text[:cursor])
+	}
+	insert, newPos, ok := decideAutoPairInsert(prevR, hasPrev, autoPairPrecedingBackslashesString(text, cursor), nextR, nextSz, hasNext, cursor, r)
+	if !ok {
+		return text, cursor, false
+	}
+	if insert != "" {
+		text = text[:cursor] + insert + text[cursor:]
+	}
+	return text, newPos, true
 }
 
 // AutoPairBackspace deletes both delimiters in a single undo group when point sits
@@ -771,6 +816,19 @@ func AutoPairBackspace(buf *Buffer) (handled bool) {
 	buf.Delete(pos-prevSz, prevSz+nextSz)
 	buf.EndUndoGroup()
 	return true
+}
+
+// AutoPairBackspaceString deletes both empty pair delimiters around cursor inside text.
+func AutoPairBackspaceString(text string, cursor int) (string, int, bool) {
+	if cursor <= 0 || cursor >= len(text) {
+		return text, cursor, false
+	}
+	prevR, prevSz := utf8.DecodeLastRuneInString(text[:cursor])
+	nextR, nextSz := utf8.DecodeRuneInString(text[cursor:])
+	if prevSz == 0 || nextSz == 0 || !isEmptyAutoPair(prevR, nextR) {
+		return text, cursor, false
+	}
+	return text[:cursor-prevSz] + text[cursor+nextSz:], cursor - prevSz, true
 }
 
 // --- Disk External Change Detection ---

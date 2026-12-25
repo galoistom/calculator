@@ -1666,6 +1666,12 @@
          (updated (string-append (substring text 0 cur) s (substring text cur n))))
     (editor-minibuffer-set-text! updated (+ cur (string-length s)))))
 
+(define (mb-type-key! key)
+  (if (and editor-auto-pair-enabled
+           (editor-minibuffer-auto-pair-insert! key))
+      #t
+      (mb-insert-at-cursor! key)))
+
 (define (mb-delete-backward!)
   (let* ((text (editor-minibuffer-text))
          (n (string-length text))
@@ -1677,6 +1683,12 @@
            (- cur 1))
           #t)
         #f)))
+
+(define (mb-backspace!)
+  (if (and editor-auto-pair-enabled
+           (editor-minibuffer-auto-pair-backspace!))
+      #t
+      (mb-delete-backward!)))
 
 (define (mb-delete-forward!)
   (let* ((text (editor-minibuffer-text))
@@ -1792,7 +1804,7 @@
     (editor-minibuffer-set-cursor! (mb-next-word (editor-minibuffer-text) (editor-minibuffer-cursor)))
     #t)
    ((or (string=? key "DEL") (string=? key "BACKSPACE"))
-    (mb-delete-backward!)
+    (mb-backspace!)
     #t)
    ((or (string=? key "C-d") (string=? key "DELETE") (string=? key "DC"))
     (mb-delete-forward!)
@@ -1817,7 +1829,7 @@
           (editor-message! "Kill ring is empty")))
     #t)
    ((printable-key? key)
-    (mb-insert-at-cursor! key)
+    (mb-type-key! key)
     #t)
    (else #t)))
 

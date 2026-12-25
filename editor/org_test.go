@@ -461,6 +461,29 @@ func TestAutoPairInsertAndBackspace(t *testing.T) {
 	}
 }
 
+func TestAutoPairString(t *testing.T) {
+	s, cur, ok := AutoPairInsertString("", 0, '(')
+	if !ok || s != "()" || cur != 1 {
+		t.Fatalf("AutoPairInsertString('(') got (%q, %d, %v)", s, cur, ok)
+	}
+	s, cur, ok = AutoPairInsertString(s, cur, ')')
+	if !ok || s != "()" || cur != 2 {
+		t.Fatalf("AutoPairInsertString(')') skip got (%q, %d, %v)", s, cur, ok)
+	}
+	s, cur, ok = AutoPairInsertString("中[]文", len("中["), ']')
+	if !ok || s != "中[]文" || cur != len("中[]") {
+		t.Fatalf("UTF-8 skip got (%q, %d, %v)", s, cur, ok)
+	}
+	s, cur, ok = AutoPairBackspaceString("中\"\"文", len("中\""))
+	if !ok || s != "中文" || cur != len("中") {
+		t.Fatalf("AutoPairBackspaceString('\"\"') got (%q, %d, %v)", s, cur, ok)
+	}
+	// Backspace before word-adj quote/non-empty pair does not trigger.
+	if _, _, ok := AutoPairInsertString("foo", 3, '"'); ok {
+		t.Fatalf("AutoPairInsertString('\"') after word rune should return false")
+	}
+}
+
 func TestFileStamp(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "sample.txt")

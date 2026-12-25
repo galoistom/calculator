@@ -343,7 +343,7 @@
     (let ((n (string-length (editor-minibuffer-text))))
       (cond
        ((> n 0)
-        (if (mb-delete-backward!)
+        (if (mb-backspace!)
             (begin
               (set! ido-user-cycled? #f)
               (ido-refresh! #t))
@@ -401,7 +401,7 @@
         (ido-refresh! #t)))))
    ;; Printable char: insert at cursor and re-filter
    ((printable-key? key)
-    (mb-insert-at-cursor! key)
+    (mb-type-key! key)
     (set! ido-user-cycled? #f)
     (ido-refresh! #t))
    (else #f)))

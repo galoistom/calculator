@@ -3627,24 +3627,32 @@ func (a *EditorApp) registerPrimitives() {
 		}
 		return scheme.Integer(pt), nil
 	})
+	extractAutoPairRune := func(prim string, arg scheme.Expr) (rune, bool, error) {
+		switch v := arg.(type) {
+		case *scheme.String:
+			s := v.Print()
+			if utf8.RuneCountInString(s) != 1 {
+				return 0, false, nil
+			}
+			r, sz := utf8.DecodeRuneInString(s)
+			return r, sz > 0, nil
+		case scheme.Character:
+			return rune(v), true, nil
+		default:
+			return 0, false, fmt.Errorf("%s expects a string or char", prim)
+		}
+	}
 	scheme.Primitive(env, "editor-auto-pair-insert!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
 		b := a.session.ActiveBuffer()
 		if b == nil {
 			return scheme.Boolean(false), nil
 		}
-		var r rune
-		switch v := args[0].(type) {
-		case *scheme.String:
-			s := v.Print()
-			var sz int
-			r, sz = utf8.DecodeRuneInString(s)
-			if sz <= 0 {
-				return scheme.Boolean(false), nil
-			}
-		case scheme.Character:
-			r = rune(v)
-		default:
-			return nil, fmt.Errorf("editor-auto-pair-insert! expects a string or char")
+		r, ok, err := extractAutoPairRune("editor-auto-pair-insert!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return scheme.Boolean(false), nil
 		}
 		return scheme.Truth(editor.AutoPairInsert(b, r)), nil
 	})
@@ -3654,6 +3662,39 @@ func (a *EditorApp) registerPrimitives() {
 			return scheme.Boolean(false), nil
 		}
 		return scheme.Truth(editor.AutoPairBackspace(b)), nil
+	})
+	scheme.Primitive(env, "editor-minibuffer-auto-pair-insert!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
+		mb := a.session.Minibuffer()
+		if mb == nil || !mb.Active {
+			return scheme.Boolean(false), nil
+		}
+		r, ok, err := extractAutoPairRune("editor-minibuffer-auto-pair-insert!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return scheme.Boolean(false), nil
+		}
+		updated, cur, handled := editor.AutoPairInsertString(mb.Input, mb.Cursor, r)
+		if !handled {
+			return scheme.Boolean(false), nil
+		}
+		mb.Input = updated
+		mb.Cursor = cur
+		return scheme.Boolean(true), nil
+	})
+	scheme.Primitive(env, "editor-minibuffer-auto-pair-backspace!", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		mb := a.session.Minibuffer()
+		if mb == nil || !mb.Active {
+			return scheme.Boolean(false), nil
+		}
+		updated, cur, ok := editor.AutoPairBackspaceString(mb.Input, mb.Cursor)
+		if !ok {
+			return scheme.Boolean(false), nil
+		}
+		mb.Input = updated
+		mb.Cursor = cur
+		return scheme.Boolean(true), nil
 	})
 	scheme.Primitive(env, "editor-indent-line!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
 		b := a.session.ActiveBuffer()

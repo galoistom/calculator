@@ -2535,3 +2535,38 @@ func TestBlankScratchAndMessagesBuffer(t *testing.T) {
 		t.Fatalf("expected C-x b *Messages* to open *Messages*, got %q", sess.ActiveBuffer().Name())
 	}
 }
+
+func TestMinibufferAutoPairGlobal(t *testing.T) {
+	app := newTestEditorApp(t, "notes.txt", "")
+	defer app.Close()
+	sess := app.Session()
+
+	// 1. Simple minibuffer (M-:): (), [], {}, "" auto-pair, skip over closing, and backspace empty pair.
+	sendKeys(app, "M-:")
+	sendText(app, "([{\"")
+	mb := sess.Minibuffer()
+	if mb.Input != `([{""}])` || mb.Cursor != 4 {
+		t.Fatalf("expected nested auto-pair '([{\"\"'}])' cursor=4, got (%q, %d)", mb.Input, mb.Cursor)
+	}
+	sendKeys(app, "BACKSPACE")
+	if mb.Input != `([{}])` || mb.Cursor != 3 {
+		t.Fatalf("expected backspace on empty \"\" to delete pair -> '([{}])' cursor=3, got (%q, %d)", mb.Input, mb.Cursor)
+	}
+	sendText(app, "}])")
+	if mb.Input != `([{}])` || mb.Cursor != 6 {
+		t.Fatalf("expected closing delimiter skips -> '([{}])' cursor=6, got (%q, %d)", mb.Input, mb.Cursor)
+	}
+	sendKeys(app, "C-g")
+
+	// 2. ido minibuffer (M-x): also auto-pairs and skips/backspaces consistently.
+	sendKeys(app, "M-x")
+	sendText(app, "(")
+	if mb.Input != "()" || mb.Cursor != 1 {
+		t.Fatalf("expected ido minibuffer auto-pair '()' cursor=1, got (%q, %d)", mb.Input, mb.Cursor)
+	}
+	sendKeys(app, "BACKSPACE")
+	if mb.Input != "" || mb.Cursor != 0 {
+		t.Fatalf("expected backspace in ido minibuffer to delete '()' -> '' cursor=0, got (%q, %d)", mb.Input, mb.Cursor)
+	}
+	sendKeys(app, "C-g")
+}
