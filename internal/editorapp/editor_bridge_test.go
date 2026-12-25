@@ -2171,3 +2171,250 @@ func TestMinibufferCursorNavigationAndEditing(t *testing.T) {
 	}
 	sendKeys(app, "C-g")
 }
+
+func TestEditorBidirectionalClipboardSync(t *testing.T) {
+	sysClip := "external-init"
+	opts := DefaultEditorOptions()
+	opts.NoInitFile = true
+	opts.OnClipboardSet = func(text string) { sysClip = text }
+	opts.OnClipboardGet = func() (string, error) { return sysClip, nil }
+
+	buf := editor.NewBuffer("clip.scm", "(define a 1)\n(define b 2)\n")
+	app, err := NewEditorAppWithOptions(80, 24, buf, opts)
+	if err != nil {
+		t.Fatalf("NewEditorAppWithOptions: %v", err)
+	}
+	defer app.Close()
+	sess := app.Session()
+
+	// 1. C-y (yank) imports external clipboard into kill-ring and inserts it.
+	sendKeys(app, "C-y")
+	if !strings.HasPrefix(buf.Text(), "external-init") {
+		t.Fatalf("after initial C-y buf=%q", buf.Text())
+	}
+
+	// Repeating C-y when external clipboard hasn't changed does not duplicate kill-ring entries.
+	sendKeys(app, "C-y")
+	if len(app.killRing) != 1 || app.killRing[0] != "external-init" {
+		t.Fatalf("unexpected killRing after repeated C-y: %+v", app.killRing)
+	}
+
+	// 2. Internal kill (C-k) pushes to kill-ring and updates system clipboard.
+	sendKeys(app, "C-k")
+	if sysClip != "(define a 1)" {
+		t.Fatalf("sysClip after C-k = %q, want %q", sysClip, "(define a 1)")
+	}
+
+	// 3. External clipboard changes back to earlier text -> C-y detects change and imports it,
+	//    and M-y (yank-pop) cycles back to the prior internal kill.
+	sysClip = "external-init"
+	sendKeys(app, "C-y")
+	if !strings.Contains(buf.Text(), "external-initexternal-init") {
+		t.Fatalf("after external C-y buf=%q", buf.Text())
+	}
+	sendKeys(app, "M-y")
+	if !strings.Contains(buf.Text(), "(define a 1)") {
+		t.Fatalf("after M-y buf=%q, want previous kill restored", buf.Text())
+	}
+
+	// 4. GUI RecordClipboardCopy (Cmd+C) updates both kill-ring and system clipboard.
+	app.RecordClipboardCopy("gui-copied")
+	if sysClip != "gui-copied" || app.killRing[len(app.killRing)-1] != "gui-copied" {
+		t.Fatalf("RecordClipboardCopy did not sync both: sys=%q ring=%+v", sysClip, app.killRing)
+	}
+
+	// 5. Mouse drag selection (Session.OnClipboard) updates both EditorApp.killRing and system clipboard.
+	sess.HandleKey(editor.KeyEvent{
+		Key:   "MOUSE",
+		Mouse: &editor.MouseEvent{Button: 0, Col: 0, Row: 1, Press: true},
+	})
+	sess.HandleKey(editor.KeyEvent{
+		Key:   "MOUSE",
+		Mouse: &editor.MouseEvent{Button: 0, Col: 7, Row: 1, Drag: true},
+	})
+	sess.HandleKey(editor.KeyEvent{
+		Key:   "MOUSE",
+		Mouse: &editor.MouseEvent{Button: 0, Col: 7, Row: 1, Release: true},
+	})
+	if sysClip == "gui-copied" || sysClip == "" || app.killRing[len(app.killRing)-1] != sysClip {
+		t.Fatalf("mouse selection did not sync killRing and sysClip: sys=%q ring=%+v", sysClip, app.killRing)
+	}
+
+	// 6. PASTE event inserts verbatim without auto-pair / auto-indent corruption.
+	buf.Delete(0, buf.Len())
+	buf.SetPoint(0)
+	if !sess.HandleKey(editor.KeyEvent{Key: "PASTE", Paste: "(let ((x 1))\r\n  x)"}) {
+		t.Fatal("expected PASTE event to be handled")
+	}
+	if buf.Text() != "(let ((x 1))\n  x)" {
+		t.Fatalf("PASTE corrupted text: %q", buf.Text())
+	}
+
+	// 7. C-y in simple minibuffer syncs from system clipboard and flattens newlines.
+	sysClip = "goto\n42"
+	sendKeys(app, "M-g", "M-g")
+	sendKeys(app, "C-y")
+	if got := sess.Minibuffer().Input; got != "goto 42" {
+		t.Fatalf("minibuffer C-y input = %q, want %q", got, "goto 42")
+	}
+	sendKeys(app, "C-g")
+}
+
+func TestEshellToggleCenteredFloatWindow(t *testing.T) {
+	opts := DefaultEditorOptions()
+	opts.NoInitFile = true
+	mainBuf := editor.NewBuffer("work.scm", "(define x 10)\n")
+	app, err := NewEditorAppWithOptions(100, 30, mainBuf, opts)
+	if err != nil {
+		t.Fatalf("NewEditorAppWithOptions: %v", err)
+	}
+	defer app.Close()
+	sess := app.Session()
+
+	// C-c s opens *eshell* in a centered floating window without splitting tiled windows.
+	sendKeys(app, "C-c", "s")
+	if !sess.FloatBufferVisible() {
+		t.Fatal("expected C-c s to open floating *eshell* window")
+	}
+	if sess.ActiveBuffer().Name() != "*eshell*" || sess.ModeName() != "Eshell" {
+		t.Fatalf("active buffer=%q mode=%q, want *eshell* / Eshell", sess.ActiveBuffer().Name(), sess.ModeName())
+	}
+	if len(sess.Windows()) != 1 || sess.Windows()[0].Buffer != mainBuf {
+		t.Fatalf("expected underlying tiled window to stay on work.scm")
+	}
+
+	x, y, w, h := sess.FloatBufferRect()
+	if x <= 0 || y <= 0 || w < 40 || h < 10 {
+		t.Fatalf("unexpected float rect: (%d,%d %dx%d)", x, y, w, h)
+	}
+
+	// Execute a command inside the floating eshell, then hide with C-c s.
+	sendText(app, "(+ 1 2)\r")
+	if !strings.Contains(sess.ActiveBuffer().Text(), "3") {
+		t.Fatalf("expected Scheme eval output in floating eshell: %q", sess.ActiveBuffer().Text())
+	}
+	sendKeys(app, "C-c", "s")
+	if sess.FloatBufferVisible() {
+		t.Fatal("expected second C-c s to hide floating *eshell*")
+	}
+	if sess.ActiveBuffer() != mainBuf {
+		t.Fatalf("after hide ActiveBuffer=%q, want work.scm", sess.ActiveBuffer().Name())
+	}
+
+	// Re-open with M-` and verify session output was preserved; hide with C-c C-q.
+	sendKeys(app, "M-`")
+	if !sess.FloatBufferVisible() || !strings.Contains(sess.ActiveBuffer().Text(), "3") {
+		t.Fatalf("expected M-` to reopen preserved *eshell* float")
+	}
+	sendKeys(app, "C-c", "C-q")
+	if sess.FloatBufferVisible() || sess.ActiveBuffer() != mainBuf {
+		t.Fatalf("expected C-c C-q to hide float back to work.scm")
+	}
+
+	// Re-open and run exit -> kills *eshell* and closes float.
+	sendKeys(app, "C-c", "s")
+	sendText(app, "exit\r")
+	if sess.FloatBufferVisible() || sess.FindBuffer("*eshell*") != nil || sess.ActiveBuffer() != mainBuf {
+		t.Fatalf("expected exit to kill *eshell* and close float, visible=%v active=%q", sess.FloatBufferVisible(), sess.ActiveBuffer().Name())
+	}
+}
+
+func TestDiredSpaceFloatingPreview(t *testing.T) {
+	dir := t.TempDir()
+	subDir := filepath.Join(dir, "alpha-dir")
+	if err := os.Mkdir(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	scmPath := filepath.Join(dir, "demo.scm")
+	if err := os.WriteFile(scmPath, []byte("(define (sq x) (* x x))\n(sq 7)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	binPath := filepath.Join(dir, "blob.bin")
+	if err := os.WriteFile(binPath, []byte{0x00, 0x01, 0x02, 0x7f}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	imgPath := filepath.Join(dir, "pic.png")
+	if err := os.WriteFile(imgPath, []byte("not-decoded-here"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := DefaultEditorOptions()
+	opts.NoInitFile = true
+	app, err := NewEditorAppWithOptions(100, 30, editor.NewBuffer("*scratch*", ""), opts)
+	if err != nil {
+		t.Fatalf("NewEditorAppWithOptions: %v", err)
+	}
+	defer app.Close()
+	sess := app.Session()
+
+	// Open dired on dir.
+	sendKeys(app, "C-x", "d")
+	sendKeys(app, "C-a", "C-k")
+	sendText(app, dir+"\r")
+	if sess.ActiveBuffer().Name() != "*dired*" {
+		t.Fatalf("expected *dired*, got %q", sess.ActiveBuffer().Name())
+	}
+
+	// Move down to alpha-dir (skipping "..") and press Space -> directory float preview.
+	sendKeys(app, "n")
+	sendKeys(app, " ")
+	if !sess.FloatVisible() {
+		t.Fatal("expected Space on directory to open float preview")
+	}
+	fw := sess.GetFloat()
+	if fw.Anchor != editor.FloatAnchorCenter || !strings.Contains(fw.Title, "alpha-dir/") {
+		t.Fatalf("unexpected dir float: anchor=%v title=%q", fw.Anchor, fw.Title)
+	}
+
+	// Live preview next entry: n moves to blob.bin -> binary preview.
+	sendKeys(app, "n")
+	fw = sess.GetFloat()
+	if fw == nil || !strings.Contains(strings.Join(fw.Lines, "\n"), "[Binary file: blob.bin]") {
+		t.Fatalf("expected binary preview for blob.bin, got %+v", fw)
+	}
+
+	// Live preview next entry: n moves to demo.scm -> text preview with syntax spans.
+	sendKeys(app, "n")
+	fw = sess.GetFloat()
+	if fw == nil || len(fw.Lines) < 2 || len(fw.LineSpans) == 0 || len(fw.LineSpans[0]) == 0 {
+		t.Fatalf("expected syntax-highlighted text preview for demo.scm, got %+v", fw)
+	}
+	if !strings.Contains(fw.Lines[0], "(define (sq x)") {
+		t.Fatalf("unexpected demo.scm preview line 0: %q", fw.Lines[0])
+	}
+
+	// Live preview next entry: n moves to pic.png -> image float preview.
+	sendKeys(app, "n")
+	fw = sess.GetFloat()
+	if fw == nil || fw.ImagePath != imgPath {
+		t.Fatalf("expected image preview for %q, got %+v", imgPath, fw)
+	}
+
+	// Space again closes the preview without quitting *dired*.
+	sendKeys(app, " ")
+	if sess.FloatVisible() || sess.ActiveBuffer().Name() != "*dired*" {
+		t.Fatalf("expected Space to close preview and stay in *dired*")
+	}
+
+	// Re-open on demo.scm and press RET -> closes preview and opens demo.scm.
+	sendKeys(app, "p", " ")
+	if !sess.FloatVisible() {
+		t.Fatal("expected preview open on demo.scm")
+	}
+	sendKeys(app, "RET")
+	if sess.FloatVisible() || sess.ActiveBuffer().Path() != scmPath {
+		t.Fatalf("expected RET to close preview and open %q, visible=%v path=%q", scmPath, sess.FloatVisible(), sess.ActiveBuffer().Path())
+	}
+
+	// Verify C-x d uses ido directory completion (lists subdirs, fuzzy-matches subdir, RET opens).
+	sendKeys(app, "C-x", "d", "C-k")
+	sendText(app, dir+"/")
+	mb := sess.Minibuffer()
+	if !mb.Active || len(mb.Candidates) != 1 || mb.Candidates[0] != "alpha-dir/" {
+		t.Fatalf("expected ido candidates to show only subdir alpha-dir/, active=%v cands=%v", mb.Active, mb.Candidates)
+	}
+	sendText(app, "alp\r")
+	if sess.ActiveBuffer().Name() != "*dired*" || !strings.Contains(sess.ActiveBuffer().Text(), "alpha-dir") {
+		t.Fatalf("expected ido dired to open alpha-dir, buf=%q text=%q", sess.ActiveBuffer().Name(), sess.ActiveBuffer().Text())
+	}
+}

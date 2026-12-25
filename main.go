@@ -156,6 +156,9 @@ func runEditorCLI(args []string, opt, bootstrap bool) error {
 		w, h = 80, 24
 	}
 	opts.ClipboardWriter = tty
+	if opts.ClipboardMode != editor.OSC52Disabled {
+		opts.SystemClipboard = true
+	}
 
 	var app *editorapp.EditorApp
 	if opts.Bootstrap {

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"calculator/editor"
@@ -56,10 +57,12 @@ type EditorOptions struct {
 	FontSize             int
 	MacNoSwapCmdOpt      bool // false (default) swaps Left Command <-> Left Option on macOS
 	InvertScroll         bool // true flips vertical mouse/trackpad scroll direction
-	CursorTrailMs        int  // <0 uses GUI default (180ms); 0 disables
+	CursorTrailMs        int  // <0 uses GUI default (480ms); 0 disables
 	CursorTrailThreshold int  // <0 uses GUI default (1 cell)
 	ClipboardWriter      io.Writer
 	OnClipboardSet       func(string)
+	OnClipboardGet       func() (string, error)
+	SystemClipboard      bool // enable native OS clipboard tool fallback (pbcopy/pbpaste, wl-copy/wl-paste, xclip/xsel)
 }
 
 // DefaultEditorOptions returns the standard interactive defaults for `--edit`.
@@ -318,6 +321,8 @@ type EditorApp struct {
 	clipboardMode    int
 	clipboardWriter  io.Writer
 	onClipboardSet   func(string)
+	onClipboardGet   func() (string, error)
+	systemClipboard  bool
 	lastClipboard    string
 	lastClipboardSeq string
 	noInitFile       bool
@@ -386,6 +391,8 @@ func newEditorApp(baseEnv *scheme.Environment, evalOut *bytes.Buffer, width, hei
 		clipboardMode:   opts.ClipboardMode,
 		clipboardWriter: opts.ClipboardWriter,
 		onClipboardSet:  opts.OnClipboardSet,
+		onClipboardGet:  opts.OnClipboardGet,
+		systemClipboard: opts.SystemClipboard,
 		noInitFile:      opts.NoInitFile,
 		styles:          editor.DefaultStyleTable(),
 		highlighters:    make(map[*editor.Buffer]*bufHighlighter),
@@ -397,7 +404,8 @@ func newEditorApp(baseEnv *scheme.Environment, evalOut *bytes.Buffer, width, hei
 	if opts.PagerMode {
 		app.session.SetPagerMode(true)
 	}
-	app.session.OnClipboard = app.copyToClipboard
+	app.session.OnClipboard = app.handleSessionClipboard
+	app.session.OnPaste = app.pasteText
 	app.session.HighlightBufferLine = app.highlightBufferLine
 	app.initLSP(opts.AutoStartLSP)
 
@@ -410,6 +418,7 @@ func newEditorApp(baseEnv *scheme.Environment, evalOut *bytes.Buffer, width, hei
 	app.registerFloatPrimitives()
 	app.registerImagePrimitives()
 	app.registerVideoPrimitives()
+	app.registerDiredPreviewPrimitives()
 
 	for _, path := range scheme.EditorSources {
 		chunk, _, err := loadEditorChunk(app.env, path)
@@ -778,6 +787,120 @@ func (a *EditorApp) SetClipboardHandler(fn func(string)) {
 	a.onClipboardSet = fn
 }
 
+// SetClipboardGetter registers a frontend callback used to read the system clipboard.
+func (a *EditorApp) SetClipboardGetter(fn func() (string, error)) {
+	a.onClipboardGet = fn
+}
+
+// SetSystemClipboard enables or disables native OS clipboard tool fallback.
+func (a *EditorApp) SetSystemClipboard(enabled bool) {
+	a.systemClipboard = enabled
+}
+
+func (a *EditorApp) pushKillRing(text string) {
+	if text == "" {
+		return
+	}
+	a.killRing = append(a.killRing, text)
+	if len(a.killRing) > 64 {
+		a.killRing = a.killRing[len(a.killRing)-64:]
+	}
+}
+
+func (a *EditorApp) pushKillRingIfNew(text string) {
+	if text == "" {
+		return
+	}
+	if len(a.killRing) == 0 || a.killRing[len(a.killRing)-1] != text {
+		a.pushKillRing(text)
+	}
+}
+
+func (a *EditorApp) readSystemClipboard() (string, bool) {
+	var (
+		text string
+		err  error
+	)
+	switch {
+	case a.onClipboardGet != nil:
+		text, err = a.onClipboardGet()
+	case a.systemClipboard:
+		text, err = editor.ReadSystemClipboard()
+	default:
+		return "", false
+	}
+	if err != nil {
+		return "", false
+	}
+	return editor.NormalizeClipboardText(text), true
+}
+
+func (a *EditorApp) syncClipboardFromSystem() string {
+	text, ok := a.readSystemClipboard()
+	if !ok || text == "" {
+		return ""
+	}
+	if text != a.lastClipboard {
+		a.lastClipboard = text
+		a.pushKillRingIfNew(text)
+	}
+	return text
+}
+
+func (a *EditorApp) handleSessionClipboard(text string) {
+	if text == "" {
+		return
+	}
+	a.pushKillRingIfNew(text)
+	a.copyToClipboard(text)
+}
+
+// RecordClipboardCopy records text copied by a frontend shortcut (e.g. Cmd+C)
+// into both the kill ring and the system clipboard.
+func (a *EditorApp) RecordClipboardCopy(text string) {
+	if text == "" {
+		return
+	}
+	a.pushKillRingIfNew(text)
+	a.copyToClipboard(text)
+}
+
+func (a *EditorApp) pasteText(text string) bool {
+	text = editor.NormalizeClipboardText(text)
+	if text == "" {
+		return false
+	}
+	if a.session.Minibuffer().Active {
+		for _, r := range text {
+			if r == '\n' {
+				continue
+			}
+			if r == '\t' {
+				r = ' '
+			}
+			if unicode.IsControl(r) {
+				continue
+			}
+			a.dispatchKey(string(r))
+		}
+		return true
+	}
+	buf := a.session.ActiveBuffer()
+	if buf == nil {
+		return false
+	}
+	if buf.ReadOnly() {
+		a.session.SetMessage("Buffer is read-only")
+		return true
+	}
+	buf.BreakUndoBoundary()
+	buf.Insert(buf.Point(), text)
+	buf.BreakUndoBoundary()
+	a.lspCheckBufferChange(buf)
+	a.refreshParenHighlights()
+	return true
+}
+
 func (a *EditorApp) copyToClipboard(text string) {
 	if text == "" {
 		return
@@ -785,6 +908,8 @@ func (a *EditorApp) copyToClipboard(text string) {
 	a.lastClipboard = text
 	if a.onClipboardSet != nil {
 		a.onClipboardSet(text)
+	} else if a.systemClipboard {
+		_ = editor.WriteSystemClipboard(text)
 	}
 	if a.clipboardWriter != nil {
 		a.lastClipboardSeq = editor.OSC52Sequence(text, a.clipboardMode)
@@ -1911,12 +2036,7 @@ func (a *EditorApp) registerPrimitives() {
 		if err != nil {
 			return nil, err
 		}
-		if text != "" {
-			a.killRing = append(a.killRing, text)
-			if len(a.killRing) > 64 {
-				a.killRing = a.killRing[len(a.killRing)-64:]
-			}
-		}
+		a.pushKillRing(text)
 		return okSym, nil
 	})
 	scheme.Primitive(env, "editor-kill-ring-append!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
@@ -2170,6 +2290,15 @@ func (a *EditorApp) registerPrimitives() {
 		return okSym, nil
 	})
 	scheme.Primitive(env, "editor-last-clipboard", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		return scheme.NewString(a.lastClipboard), nil
+	})
+	scheme.Primitive(env, "editor-sync-clipboard!", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		return scheme.NewString(a.syncClipboardFromSystem()), nil
+	})
+	scheme.Primitive(env, "editor-get-clipboard", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		if text, ok := a.readSystemClipboard(); ok {
+			return scheme.NewString(text), nil
+		}
 		return scheme.NewString(a.lastClipboard), nil
 	})
 
@@ -4205,6 +4334,59 @@ func (a *EditorApp) registerFloatPrimitives() {
 			scheme.Cons(scheme.NewSymbol("line-count"), scheme.Integer(len(fw.Lines))),
 		), nil
 	})
+
+	varPrim("editor-float-buffer-open!", func(args []scheme.Expr) (scheme.Expr, error) {
+		if len(args) < 1 || len(args) > 2 {
+			return nil, fmt.Errorf("editor-float-buffer-open! expects 1 or 2 arguments")
+		}
+		name, err := expectString("editor-float-buffer-open!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		title := name
+		if len(args) == 2 {
+			title, err = expectString("editor-float-buffer-open! title", args[1])
+			if err != nil {
+				return nil, err
+			}
+		}
+		buf := a.session.FindBuffer(name)
+		if buf == nil {
+			buf = editor.NewBuffer(name, "")
+			a.session.AddBackgroundBuffer(buf)
+		}
+		a.session.OpenFloatBuffer(buf, title)
+		return scheme.Boolean(true), nil
+	})
+
+	scheme.Primitive(env, "editor-float-buffer-close!", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		return scheme.Truth(a.session.CloseFloatBuffer()), nil
+	})
+
+	scheme.Primitive(env, "editor-float-buffer-visible?", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		return scheme.Truth(a.session.FloatBufferVisible()), nil
+	})
+
+	scheme.Primitive(env, "editor-float-buffer-name", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		w := a.session.FloatBufferWindow()
+		if w == nil || w.Buffer == nil {
+			return scheme.Boolean(false), nil
+		}
+		return scheme.NewString(w.Buffer.Name()), nil
+	})
+
+	scheme.Primitive(env, "editor-float-buffer-rect", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		if !a.session.FloatBufferVisible() {
+			return scheme.Boolean(false), nil
+		}
+		x, y, w, h := a.session.FloatBufferRect()
+		return scheme.MakeList(
+			scheme.Integer(x),
+			scheme.Integer(y),
+			scheme.Integer(w),
+			scheme.Integer(h),
+		), nil
+	})
 }
 
 func (a *EditorApp) registerImagePrimitives() {
@@ -4408,4 +4590,3 @@ func (a *EditorApp) registerVideoPrimitives() {
 		), nil
 	})
 }
-

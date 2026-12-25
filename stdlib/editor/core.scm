@@ -929,19 +929,21 @@
     (set! editor-append-next-kill #t)
     (editor-message! "If the next command is a kill, it will append")))
 
-(define-command 'yank "Insert the top entry from the kill ring."
+(define-command 'yank "Insert the top entry from the kill ring (syncing from system clipboard)."
   (lambda ()
     (if (editor-read-only?)
         (editor-message! "Buffer is read-only")
-        (let ((text (editor-kill-ring-top)))
-          (if (> (string-length text) 0)
-              (let ((start (editor-point)))
-                (editor-insert! text)
-                (set! editor-last-yank-start start)
-                (set! editor-last-yank-end (editor-point))
-                (set! editor-last-yank-index 0)
-                (set! editor-last-was-yank #t))
-              (editor-message! "Kill ring is empty"))))))
+        (begin
+          (editor-sync-clipboard!)
+          (let ((text (editor-kill-ring-top)))
+            (if (> (string-length text) 0)
+                (let ((start (editor-point)))
+                  (editor-insert! text)
+                  (set! editor-last-yank-start start)
+                  (set! editor-last-yank-end (editor-point))
+                  (set! editor-last-yank-index 0)
+                  (set! editor-last-was-yank #t))
+                (editor-message! "Kill ring is empty")))))))
 
 (define-command 'yank-pop "Replace just-yanked text with the previous kill-ring entry."
   (lambda ()
@@ -1631,6 +1633,20 @@
          (next (max 0 (min n (+ (editor-minibuffer-cursor) delta)))))
     (editor-minibuffer-set-cursor! next)))
 
+(define (mb-sanitize-paste s)
+  (let loop ((i 0) (n (string-length s)) (acc ""))
+    (if (>= i n)
+        acc
+        (let* ((ch (string-ref s i))
+               (cp (char->integer ch)))
+          (cond
+           ((or (= cp 10) (= cp 13) (= cp 9))
+            (loop (+ i 1) n (string-append acc " ")))
+           ((or (< cp 32) (= cp 127))
+            (loop (+ i 1) n acc))
+           (else
+            (loop (+ i 1) n (string-append acc (substring s i (+ i 1))))))))))
+
 (define (mb-insert-at-cursor! s)
   (let* ((text (editor-minibuffer-text))
          (n (string-length text))
@@ -1780,6 +1796,13 @@
     #t)
    ((string=? key "C-u")
     (mb-kill-backward-line!)
+    #t)
+   ((string=? key "C-y")
+    (editor-sync-clipboard!)
+    (let ((text (mb-sanitize-paste (editor-kill-ring-top))))
+      (if (> (string-length text) 0)
+          (mb-insert-at-cursor! text)
+          (editor-message! "Kill ring is empty")))
     #t)
    ((printable-key? key)
     (mb-insert-at-cursor! key)

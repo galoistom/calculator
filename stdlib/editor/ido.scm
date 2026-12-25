@@ -15,6 +15,7 @@
 (define ido-on-accept #f)
 (define ido-category 'default)
 (define ido-file-mode? #f)
+(define ido-dir-mode? #f)
 (define ido-literal-default? #f)
 (define ido-user-cycled? #f)
 (define ido-dir "")
@@ -125,6 +126,7 @@
   (set! ido-matches null)
   (set! ido-rotate-idx 0)
   (set! ido-user-cycled? #f)
+  (set! ido-dir-mode? #f)
   (set! ido-literal-default? #f)
   (set! ido-popup-open? #f)
   (set! ido-popup-items null)
@@ -152,6 +154,7 @@
         (cat (or (alist-get options 'category) 'default))
         (mru-fn (alist-get options 'mru-fn))
         (file-mode? (if (alist-get options 'file-mode?) #t #f))
+        (dir-mode? (if (alist-get options 'dir-mode?) #t #f))
         (literal-default? (if (alist-get options 'literal-default?) #t #f))
         (dir (or (alist-get options 'dir) "")))
     (set! ido-active #t)
@@ -161,6 +164,7 @@
     (set! ido-on-accept on-accept)
     (set! ido-category cat)
     (set! ido-file-mode? file-mode?)
+    (set! ido-dir-mode? dir-mode?)
     (set! ido-literal-default? literal-default?)
     (set! ido-user-cycled? #f)
     (set! ido-popup-open? #f)
@@ -261,16 +265,25 @@
     (let ((query (editor-minibuffer-text)))
       (ido-accept-value!
        (if ido-file-mode? (string-append ido-dir query) query))))
-   ;; RET: accept popup selection, literal default (write-file), or front candidate
+   ;; RET: accept popup selection, literal default (write-file), directory mode, or front candidate
    ((string=? key "RET")
     (let ((query (editor-minibuffer-text)))
       (cond
        ((and ido-popup-open? (pair? ido-popup-items))
         (let ((chosen (ed-list-ref ido-popup-items ido-popup-index)))
-          (if (and ido-file-mode? (string-ends-with? chosen "/"))
+          (if (and ido-file-mode? (not ido-dir-mode?) (string-ends-with? chosen "/"))
               (ido-descend-dir! (string-append ido-dir chosen))
               (ido-accept-value!
                (if ido-file-mode? (string-append ido-dir chosen) chosen)))))
+       (ido-dir-mode?
+        (cond
+         ((and (= (string-length query) 0) (not ido-user-cycled?))
+          (ido-accept-value! ido-dir))
+         ((pair? ido-matches)
+          (ido-accept-value!
+           (string-append ido-dir (ed-list-ref ido-matches ido-rotate-idx))))
+         (else
+          (ido-accept-value! (string-append ido-dir query)))))
        ((and ido-literal-default? (not ido-user-cycled?) (> (string-length query) 0))
         (let ((full (if ido-file-mode? (string-append ido-dir query) query)))
           (if (and ido-file-mode? (editor-path-is-dir? full))
@@ -408,6 +421,10 @@
     (if (> (string-length p) 0)
         (ido-ensure-slash (editor-path-dir p))
         (ido-ensure-slash (editor-cwd)))))
+
+(define (ido-dir-candidates dir)
+  (ed-filter (lambda (name) (string-ends-with? name "/"))
+             (editor-list-dir dir)))
 
 (define (open-file-result! path)
   (if (= (string-length path) 0)

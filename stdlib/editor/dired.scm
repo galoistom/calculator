@@ -6,6 +6,9 @@
 (define dired-entries null)
 (define dired-marks null)
 (define dired-prev-buffer #f)
+(define dired-preview-active #f)
+(define dired-preview-kind #f)
+(define dired-preview-path #f)
 
 (define (dired-entry-at-line line)
   (let ((idx (alist-get dired-line-map line)))
@@ -57,12 +60,21 @@
   (dired-render! #f)
   (editor-message! (string-append "Dired: " dired-dir)))
 
-(define-command 'dired "Open interactive directory manager in *dired* (C-x d)."
+(define-command 'dired "Open interactive directory manager in *dired* (C-x d, uses ido when enabled)."
   (lambda ()
-    (simple-minibuffer-start!
-     "Dired (directory): " (ido-starting-dir) 'dired
-     (lambda (dir)
-       (dired-open-dir! dir)))))
+    (if editor-ido-enabled
+        (ido-start!
+         "Dired (directory): "
+         (lambda () (ido-dir-candidates ido-dir))
+         dired-open-dir!
+         (list (cons 'category 'dired)
+               (cons 'file-mode? #t)
+               (cons 'dir-mode? #t)
+               (cons 'dir (ido-starting-dir))))
+        (simple-minibuffer-start!
+         "Dired (directory): " (ido-starting-dir) 'dired
+         (lambda (dir)
+           (dired-open-dir! dir))))))
 
 (define-command 'dired-next-line "Move to next entry in *dired*."
   (lambda ()
@@ -226,6 +238,7 @@
 
 (define-command 'dired-quit "Quit *dired* and return to previous buffer (q)."
   (lambda ()
+    (dired-preview-close!)
     (let ((prev dired-prev-buffer))
       (if (and prev (not (string=? prev "*dired*")) (member prev (editor-list-buffers)))
           (begin
@@ -235,6 +248,90 @@
             (editor-kill-buffer! "*dired*")
             (editor-init-mode!)))
       (editor-message! ""))))
+
+;; ---------------------------------------------------------------------------
+;; Floating Preview (SPC)
+;; ---------------------------------------------------------------------------
+
+(define (dired-preview-close!)
+  (if (eq? dired-preview-kind 'video)
+      (editor-video-stop!)
+      #f)
+  (set! dired-preview-active #f)
+  (set! dired-preview-kind #f)
+  (set! dired-preview-path #f)
+  (if (editor-float-visible?)
+      (editor-float-close!)
+      #f)
+  (editor-message! ""))
+
+(define (dired-preview-open-current!)
+  (let ((entry (dired-current-entry)))
+    (if (not entry)
+        (begin
+          (dired-preview-close!)
+          (editor-message! "No file on this line"))
+        (let ((name (car entry))
+              (path (cadr entry)))
+          (let ((kind (editor-dired-preview! path)))
+            (set! dired-preview-active #t)
+            (set! dired-preview-kind kind)
+            (set! dired-preview-path path)
+            (if (eq? kind 'video)
+                (editor-message! (string-append "Preview: " name " (SPC/q close · n/p next/prev · P pause · h/l seek · RET open)"))
+                (editor-message! (string-append "Preview: " name " (SPC/q close · n/p next/prev · PGDN/PGUP scroll · RET open)"))))))))
+
+(define-command 'dired-preview "Toggle centered floating preview for the entry at point in *dired* (SPC)."
+  (lambda ()
+    (let ((entry (dired-current-entry)))
+      (cond
+       ((and dired-preview-active
+             (editor-float-visible?)
+             entry
+             (equal? (cadr entry) dired-preview-path))
+        (dired-preview-close!))
+       (else
+        (dired-preview-open-current!))))))
+
+(define (dired-preview-handle-key key)
+  (cond
+   ((or (string=? key "SPC") (string=? key " ") (string=? key "q") (string=? key "ESC") (string=? key "C-g"))
+    (dired-preview-close!))
+   ((or (string=? key "n") (string=? key "C-n") (string=? key "DOWN") (string=? key "j"))
+    (call-command 'dired-next-line)
+    (dired-preview-open-current!))
+   ((or (string=? key "p") (string=? key "C-p") (string=? key "UP") (string=? key "k"))
+    (call-command 'dired-prev-line)
+    (dired-preview-open-current!))
+   ((string=? key "RET")
+    (dired-preview-close!)
+    (call-command 'dired-find-file))
+   ((or (string=? key "C-v") (string=? key "PGDN") (string=? key "J"))
+    (editor-float-scroll! 10))
+   ((or (string=? key "M-v") (string=? key "PGUP") (string=? key "K"))
+    (editor-float-scroll! -10))
+   ((and (eq? dired-preview-kind 'video) (string=? key "P"))
+    (call-command 'video-toggle-pause))
+   ((and (eq? dired-preview-kind 'video) (or (string=? key "LEFT") (string=? key "h")))
+    (call-command 'video-seek-backward))
+   ((and (eq? dired-preview-kind 'video) (or (string=? key "RIGHT") (string=? key "l")))
+    (call-command 'video-seek-forward))
+   ((and (eq? dired-preview-kind 'video) (string=? key "]"))
+    (call-command 'video-speed-up))
+   ((and (eq? dired-preview-kind 'video) (string=? key "["))
+    (call-command 'video-speed-down))
+   ((and (eq? dired-preview-kind 'video) (or (string=? key "+") (string=? key "=")))
+    (call-command 'video-volume-up))
+   ((and (eq? dired-preview-kind 'video) (string=? key "-"))
+    (call-command 'video-volume-down))
+   (else #f)))
+
+(register-special-handler!
+ 'dired-preview
+ (lambda () (and (string=? (editor-buffer-name) "*dired*")
+                 dired-preview-active
+                 (editor-float-visible?)))
+ dired-preview-handle-key)
 
 ;; Global & dired-mode keybindings
 (cx-set-key! "d" 'dired)
@@ -246,6 +343,8 @@
 (mode-set-key! 'dired-mode "C-p" 'dired-prev-line)
 (mode-set-key! 'dired-mode "UP" 'dired-prev-line)
 (mode-set-key! 'dired-mode "RET" 'dired-find-file)
+(mode-set-key! 'dired-mode "SPC" 'dired-preview)
+(mode-set-key! 'dired-mode " " 'dired-preview)
 (mode-set-key! 'dired-mode "^" 'dired-up-directory)
 (mode-set-key! 'dired-mode "m" 'dired-mark)
 (mode-set-key! 'dired-mode "u" 'dired-unmark)
