@@ -650,7 +650,8 @@ func (st *guiState) render() error {
 			}
 
 			style := cellGlyphStyle(c.Attr)
-			if editor.RuneWidth(c.Rune) != 1 {
+			rw := editor.RuneWidth(c.Rune)
+			if rw != 1 || isNerdFontRune(c.Rune) {
 				slot, err := st.atlas.Lookup(c.Rune, style)
 				if err == nil && !slot.Empty {
 					sdlSetTextureColorMod(st.atlasTex, fgR, fgG, fgB)
@@ -660,8 +661,12 @@ func (st *guiState) render() error {
 					sdlRenderTexture(st.renderer, st.atlasTex, &src, &dst)
 				}
 				if (c.Attr & editor.AttrUnderline) != 0 {
+					spanCols := rw
+					if spanCols < 1 {
+						spanCols = 1
+					}
 					sdlSetRenderDrawColor(st.renderer, fgR, fgG, fgB, alpha)
-					rect := sdlFRect{X: float32(col * cellW), Y: y + float32(cellH-2), W: float32(cellW * 2), H: 1}
+					rect := sdlFRect{X: float32(col * cellW), Y: y + float32(cellH-2), W: float32(cellW * spanCols), H: 1}
 					sdlRenderFillRect(st.renderer, &rect)
 				}
 				col++
@@ -676,7 +681,7 @@ func (st *guiState) render() error {
 				nc := scr.CellAt(col, row)
 				if nc.Rune == 0 || nc.Rune == ' ' || nc.Rune == '│' ||
 					nc.FG != c.FG || nc.BG != c.BG || nc.Attr != c.Attr ||
-					editor.RuneWidth(nc.Rune) != 1 {
+					editor.RuneWidth(nc.Rune) != 1 || isNerdFontRune(nc.Rune) {
 					break
 				}
 				st.runBuf = append(st.runBuf, nc.Rune)

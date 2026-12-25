@@ -431,3 +431,97 @@ func TestOptionsFontSizeDefaultsAndClamp(t *testing.T) {
 		t.Fatalf("max clamp FontSize=80 -> %d, want 42", got)
 	}
 }
+
+func TestNerdFontFallbackFitAndPowerlineCoverage(t *testing.T) {
+	primary, bold, italic, cjk := DiscoverFonts("", "")
+	if primary == "" {
+		t.Skip("no system monospace font available in test environment")
+	}
+	fallbacks := DiscoverFallbackFonts(primary, cjk)
+	if len(fallbacks) == 0 {
+		t.Skip("no Nerd Font fallback installed in test environment")
+	}
+	t.Logf("primary=%q fallbacks=%v", primary, fallbacks)
+
+	for _, sz := range []float64{17, 32} {
+		fs, err := NewFontSet(primary, bold, italic, cjk, sz)
+		if err != nil {
+			t.Fatalf("NewFontSet(sz=%.0f) failed: %v", sz, err)
+		}
+		cellW, cellH := fs.CellSize()
+
+		icons := []rune{
+			'\ue0a0',     // pl-branch
+			'\ue0b0',     // pl-left_hard_divider
+			'\ue5fa',     // custom-folder_npm
+			'\ue702',     // dev-git
+			'\uea60',     // cod-add
+			'\uf07c',     // fa-folder_open
+			'\uf120',     // fa-terminal
+			'\U000f024b', // md-folder (Nerd Font v3 supplementary PUA)
+		}
+		rendered := make(map[rune][]byte, len(icons))
+		for _, r := range icons {
+			rgba, w, h, wide := fs.Rasterize(r, GlyphRegular)
+			if wide || w != cellW || h != cellH {
+				fs.Close()
+				t.Fatalf("sz=%.0f rune %U: got (%dx%d wide=%v), want (%dx%d wide=false)", sz, r, w, h, wide, cellW, cellH)
+			}
+			if len(rgba) != w*h*4 {
+				fs.Close()
+				t.Fatalf("sz=%.0f rune %U: len(rgba)=%d (no fallback glyph?), want %d", sz, r, len(rgba), w*h*4)
+			}
+			rendered[r] = rgba
+		}
+
+		// Icons must not collapse to identical .notdef tofu boxes.
+		if string(rendered['\ue702']) == string(rendered['\uf07c']) ||
+			string(rendered['\uf07c']) == string(rendered['\U000f024b']) {
+			fs.Close()
+			t.Fatalf("sz=%.0f Nerd Font icons produced identical pixels (tofu fallback?)", sz)
+		}
+
+		// Powerline U+E0B0 hard divider must fill cell height top-to-bottom on left edge,
+		// reach the right edge at mid-height, and leave top-right/bottom-right corners transparent.
+		pl := rendered['\ue0b0']
+		topLeftAlpha := pl[3]
+		midLeftAlpha := pl[((cellH/2)*cellW)*4+3]
+		botLeftAlpha := pl[((cellH-1)*cellW)*4+3]
+		midRightAlpha := pl[((cellH/2)*cellW+cellW-1)*4+3]
+		topRightAlpha := pl[(cellW-1)*4+3]
+		botRightAlpha := pl[((cellH-1)*cellW+cellW-1)*4+3]
+		if topLeftAlpha == 0 || midLeftAlpha == 0 || botLeftAlpha == 0 || midRightAlpha == 0 || topRightAlpha != 0 || botRightAlpha != 0 {
+			fs.Close()
+			t.Fatalf("sz=%.0f U+E0B0 triangle geometry wrong: topL=%d midL=%d botL=%d midR=%d topR=%d botR=%d",
+				sz, topLeftAlpha, midLeftAlpha, botLeftAlpha, midRightAlpha, topRightAlpha, botRightAlpha)
+		}
+
+		// Bold variant of Nerd Font icon renders cleanly inside cell bounds.
+		bRgba, bw, bh, _ := fs.Rasterize('\uf120', GlyphBold)
+		if len(bRgba) != bw*bh*4 || bw != cellW || bh != cellH {
+			fs.Close()
+			t.Fatalf("sz=%.0f bold Nerd Font icon failed: len=%d (%dx%d)", sz, len(bRgba), bw, bh)
+		}
+		fs.Close()
+	}
+
+	// Verify explicit NF primary font (when present) also works cleanly without clipping.
+	for _, fb := range fallbacks {
+		if strings.Contains(strings.ToLower(fb), "cascadiamononf") {
+			fsNF, err := NewFontSet(fb, "", "", cjk, 17)
+			if err != nil {
+				t.Fatalf("NewFontSet(%q) failed: %v", fb, err)
+			}
+			cw, ch := fsNF.CellSize()
+			for _, r := range []rune{'\ue0b0', '\uf07c', '\U000f024b'} {
+				rgba, w, h, wide := fsNF.Rasterize(r, GlyphRegular)
+				if wide || w != cw || h != ch || len(rgba) != w*h*4 {
+					fsNF.Close()
+					t.Fatalf("explicit NF primary %q rune %U failed: %dx%d wide=%v len=%d", fb, r, w, h, wide, len(rgba))
+				}
+			}
+			fsNF.Close()
+			break
+		}
+	}
+}

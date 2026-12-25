@@ -38,22 +38,25 @@ const (
 	GlyphItalic
 )
 
-// FontSet manages a primary monospace font, optional bold and italic faces, and CJK fallback font
-// using pure Go OpenType/TrueType parsing, HarfBuzz-compatible shaping, and rasterization.
+// FontSet manages a primary monospace font, optional bold and italic faces,
+// Nerd Font / Unicode symbol fallbacks, and a CJK fallback font using pure Go
+// OpenType/TrueType parsing, HarfBuzz-compatible shaping, and rasterization.
 type FontSet struct {
-	primaryFont *sfnt.Font
-	boldFont    *sfnt.Font
-	italicFont  *sfnt.Font
-	cjkFont     *sfnt.Font
+	primaryFont   *sfnt.Font
+	boldFont      *sfnt.Font
+	italicFont    *sfnt.Font
+	cjkFont       *sfnt.Font
+	fallbackFonts []*sfnt.Font
 
 	primaryTT *ttfont.Face
 	boldTT    *ttfont.Face
 	italicTT  *ttfont.Face
 
-	primaryFace font.Face
-	boldFace    font.Face
-	italicFace  font.Face
-	cjkFace     font.Face
+	primaryFace   font.Face
+	boldFace      font.Face
+	italicFace    font.Face
+	cjkFace       font.Face
+	fallbackFaces []font.Face
 
 	shaper   shaping.HarfbuzzShaper
 	size     float64
@@ -62,6 +65,17 @@ type FontSet struct {
 	ascent   int
 	baseline int
 	glyphBuf sfnt.Buffer
+}
+
+func isNerdFontRune(r rune) bool {
+	return (r >= 0xE000 && r <= 0xF8FF) ||
+		(r >= 0xF0000 && r <= 0x10FFFD) ||
+		(r >= 0x23FB && r <= 0x23FE) ||
+		r == 0x2B58
+}
+
+func isPowerlineFillRune(r rune) bool {
+	return r >= 0xE0B0 && r <= 0xE0D7
 }
 
 // ShapedCluster represents a single shaped output cluster (1 rune or a multi-rune ligature).
@@ -239,6 +253,122 @@ func DiscoverFonts(primaryOverride, cjkOverride string) (primary, bold, italic, 
 	return primary, bold, italic, cjk
 }
 
+func appendUniqueFontPath(dst []string, seen map[string]struct{}, cand string) []string {
+	if !isScalableFont(cand) {
+		return dst
+	}
+	clean := filepath.Clean(cand)
+	if _, ok := seen[clean]; ok {
+		return dst
+	}
+	seen[clean] = struct{}{}
+	return append(dst, clean)
+}
+
+// DiscoverFallbackFonts locates Nerd Font icon and Unicode symbol fallback fonts
+// on Linux and macOS, excluding already-selected primary and CJK paths.
+func DiscoverFallbackFonts(primaryPath, cjkPath string) []string {
+	seen := make(map[string]struct{})
+	if primaryPath != "" {
+		seen[filepath.Clean(primaryPath)] = struct{}{}
+	}
+	if cjkPath != "" {
+		seen[filepath.Clean(cjkPath)] = struct{}{}
+	}
+
+	home, _ := os.UserHomeDir()
+	var out []string
+
+	if runtime.GOOS == "darwin" {
+		var nfCands []string
+		if home != "" {
+			nfCands = append(nfCands,
+				filepath.Join(home, "Library/Fonts/SymbolsNerdFontMono-Regular.ttf"),
+				filepath.Join(home, "Library/Fonts/SymbolsNerdFont-Regular.ttf"),
+				filepath.Join(home, "Library/Fonts/NFM.ttf"),
+				filepath.Join(home, "Library/Fonts/CaskaydiaMonoNerdFontMono-Regular.ttf"),
+				filepath.Join(home, "Library/Fonts/CaskaydiaMonoNerdFont-Regular.ttf"),
+				filepath.Join(home, "Library/Fonts/CaskaydiaCoveNerdFontMono-Regular.ttf"),
+				filepath.Join(home, "Library/Fonts/CascadiaMonoNF.ttf"),
+				filepath.Join(home, "Library/Fonts/CascadiaCodeNF.ttf"),
+				filepath.Join(home, "Library/Fonts/HackNerdFontMono-Regular.ttf"),
+				filepath.Join(home, "Library/Fonts/HackNerdFont-Regular.ttf"),
+				filepath.Join(home, "Library/Fonts/MesloLGSNerdFontMono-Regular.ttf"),
+				filepath.Join(home, "Library/Fonts/MesloLGS NF Regular.ttf"),
+				filepath.Join(home, "Library/Fonts/JetBrainsMonoNerdFontMono-Regular.ttf"),
+			)
+		}
+		nfCands = append(nfCands,
+			"/Library/Fonts/SymbolsNerdFontMono-Regular.ttf",
+			"/Library/Fonts/SymbolsNerdFont-Regular.ttf",
+			"/Library/Fonts/CaskaydiaMonoNerdFontMono-Regular.ttf",
+			"/Library/Fonts/CascadiaMonoNF.ttf",
+			"/Library/Fonts/HackNerdFontMono-Regular.ttf",
+		)
+		out = appendUniqueFontPath(out, seen, firstExisting(nfCands...))
+		out = appendUniqueFontPath(out, seen, "/System/Library/Fonts/Apple Symbols.ttf")
+		return out
+	}
+
+	// Linux / BSD: prefer dedicated Symbols Nerd Font Mono first, then patched NF mono fonts,
+	// then standard Unicode symbol fonts.
+	var symNF []string
+	if home != "" {
+		symNF = append(symNF,
+			filepath.Join(home, ".local/share/fonts/NFM.ttf"),
+			filepath.Join(home, ".local/share/fonts/SymbolsNerdFontMono-Regular.ttf"),
+			filepath.Join(home, ".local/share/fonts/SymbolsNerdFont-Regular.ttf"),
+			filepath.Join(home, ".local/share/fonts/nerd-fonts/SymbolsNerdFontMono-Regular.ttf"),
+		)
+	}
+	symNF = append(symNF,
+		"/usr/share/fonts/TTF/SymbolsNerdFontMono-Regular.ttf",
+		"/usr/share/fonts/nerd-fonts/SymbolsNerdFontMono-Regular.ttf",
+		"/usr/share/fonts/truetype/nerd-fonts/SymbolsNerdFontMono-Regular.ttf",
+		"/usr/share/fonts/TTF/SymbolsNerdFont-Regular.ttf",
+	)
+	if p := firstExisting(symNF...); p != "" {
+		out = appendUniqueFontPath(out, seen, p)
+	} else {
+		out = appendUniqueFontPath(out, seen, fcMatch("Symbols Nerd Font Mono"))
+		out = appendUniqueFontPath(out, seen, fcMatch("Symbols Nerd Font"))
+	}
+
+	var patchedNF []string
+	if home != "" {
+		patchedNF = append(patchedNF,
+			filepath.Join(home, ".local/share/fonts/c/CascadiaMonoNF.ttf"),
+			filepath.Join(home, ".local/share/fonts/c/CascadiaCodeNF.ttf"),
+			filepath.Join(home, ".local/share/fonts/CascadiaMonoNF.ttf"),
+		)
+	}
+	patchedNF = append(patchedNF,
+		"/usr/share/fonts/TTF/HackNerdFontMono-Regular.ttf",
+		"/usr/share/fonts/TTF/HackNerdFont-Regular.ttf",
+		"/usr/share/fonts/TTF/CaskaydiaMonoNerdFontMono-Regular.ttf",
+		"/usr/share/fonts/TTF/JetBrainsMonoNerdFontMono-Regular.ttf",
+	)
+	if p := firstExisting(patchedNF...); p != "" {
+		out = appendUniqueFontPath(out, seen, p)
+	} else if len(out) == 0 {
+		out = appendUniqueFontPath(out, seen, fcMatch("CaskaydiaMono Nerd Font Mono"))
+		out = appendUniqueFontPath(out, seen, fcMatch("Hack Nerd Font Mono"))
+	}
+
+	symUnicode := firstExisting(
+		"/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf",
+		"/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
+		"/usr/share/fonts/noto/NotoSansSymbols-Regular.ttf",
+		"/usr/share/fonts/truetype/noto/NotoSansSymbols-Regular.ttf",
+	)
+	if symUnicode != "" {
+		out = appendUniqueFontPath(out, seen, symUnicode)
+	} else {
+		out = appendUniqueFontPath(out, seen, fcMatch("Noto Sans Symbols 2"))
+	}
+	return out
+}
+
 func fcMatch(pattern string) string {
 	out, err := exec.Command("fc-match", "-f", "%{file}", pattern).Output()
 	if err != nil {
@@ -359,6 +489,11 @@ func NewFontSet(primaryPath, boldPath, italicPath, cjkPath string, pxSize float6
 			fs.cjkFont = cf
 		}
 	}
+	for _, fp := range DiscoverFallbackFonts(primaryPath, cjkPath) {
+		if ff, _, ferr := loadSFNT(fp, false); ferr == nil && ff != nil {
+			fs.fallbackFonts = append(fs.fallbackFonts, ff)
+		}
+	}
 	if err := fs.SetSize(pxSize); err != nil {
 		fs.Close()
 		return nil, err
@@ -399,12 +534,22 @@ func (fs *FontSet) SetSize(pxSize float64) error {
 			cf = f
 		}
 	}
+	var fbFaces []font.Face
+	if len(fs.fallbackFonts) > 0 {
+		fbFaces = make([]font.Face, len(fs.fallbackFonts))
+		for i, ff := range fs.fallbackFonts {
+			if f, ferr := opentype.NewFace(ff, opts); ferr == nil {
+				fbFaces[i] = f
+			}
+		}
+	}
 
 	fs.closeFaces()
 	fs.primaryFace = pf
 	fs.boldFace = bf
 	fs.italicFace = itf
 	fs.cjkFace = cf
+	fs.fallbackFaces = fbFaces
 	fs.size = pxSize
 
 	m := pf.Metrics()
@@ -458,6 +603,13 @@ func (fs *FontSet) closeFaces() {
 		_ = fs.cjkFace.Close()
 		fs.cjkFace = nil
 	}
+	for i, f := range fs.fallbackFaces {
+		if f != nil {
+			_ = f.Close()
+			fs.fallbackFaces[i] = nil
+		}
+	}
+	fs.fallbackFaces = nil
 }
 
 // Close releases all open font faces.
@@ -479,6 +631,169 @@ func (fs *FontSet) hasGlyph(f *sfnt.Font, r rune) bool {
 	return err == nil && idx != 0
 }
 
+func alphaMaskToRGBA(mask *image.Alpha, w, h int) []byte {
+	if mask == nil || w <= 0 || h <= 0 {
+		return nil
+	}
+	anyNonZero := false
+	for _, a := range mask.Pix {
+		if a != 0 {
+			anyNonZero = true
+			break
+		}
+	}
+	if !anyNonZero {
+		return nil
+	}
+	rgba := make([]byte, w*h*4)
+	for y := 0; y < h; y++ {
+		srcRow := y * mask.Stride
+		dstRow := y * w * 4
+		for x := 0; x < w; x++ {
+			a := mask.Pix[srcRow+x]
+			if a != 0 {
+				i := dstRow + x*4
+				rgba[i] = 255
+				rgba[i+1] = 255
+				rgba[i+2] = 255
+				rgba[i+3] = a
+			}
+		}
+	}
+	return rgba
+}
+
+func (fs *FontSet) selectFontForRune(r rune, style GlyphStyle) (chosenFont *sfnt.Font, chosenFace font.Face, usedDedicatedBold bool) {
+	bold := (style & GlyphBold) != 0
+	italic := (style & GlyphItalic) != 0
+	switch {
+	case italic && fs.italicFace != nil && fs.hasGlyph(fs.italicFont, r):
+		return fs.italicFont, fs.italicFace, false
+	case bold && fs.boldFace != nil && fs.hasGlyph(fs.boldFont, r):
+		return fs.boldFont, fs.boldFace, true
+	case fs.hasGlyph(fs.primaryFont, r):
+		return fs.primaryFont, fs.primaryFace, false
+	}
+	for i, ff := range fs.fallbackFonts {
+		if i < len(fs.fallbackFaces) && fs.fallbackFaces[i] != nil && fs.hasGlyph(ff, r) {
+			return ff, fs.fallbackFaces[i], false
+		}
+	}
+	if fs.cjkFace != nil && fs.hasGlyph(fs.cjkFont, r) {
+		return fs.cjkFont, fs.cjkFace, false
+	}
+	return nil, fs.primaryFace, false
+}
+
+func (fs *FontSet) rasterizeFittedGlyph(f *sfnt.Font, r rune, w, h int, stretchToCell, bold bool) []byte {
+	if f == nil || w <= 0 || h <= 0 {
+		return nil
+	}
+	gid, err := f.GlyphIndex(&fs.glyphBuf, r)
+	if err != nil || gid == 0 {
+		return nil
+	}
+	ppem := fixed.Int26_6(math.Round(fs.size * 64))
+	segs, err := f.LoadGlyph(&fs.glyphBuf, gid, ppem, nil)
+	if err != nil || len(segs) == 0 {
+		return nil
+	}
+	bbox := segs.Bounds()
+	minX := float32(bbox.Min.X) / 64
+	minY := float32(bbox.Min.Y) / 64
+	maxX := float32(bbox.Max.X) / 64
+	maxY := float32(bbox.Max.Y) / 64
+	glyphW := maxX - minX
+	glyphH := maxY - minY
+	if glyphW <= 0 || glyphH <= 0 {
+		return nil
+	}
+
+	var scaleX, scaleY, tx, ty float32
+	if stretchToCell {
+		scaleX = float32(w) / glyphW
+		scaleY = float32(h) / glyphH
+		tx = -minX * scaleX
+		ty = -minY * scaleY
+	} else {
+		scale := float32(1.0)
+		if glyphW > float32(w) {
+			if s := float32(w) / glyphW; s < scale {
+				scale = s
+			}
+		}
+		if glyphH > float32(h) {
+			if s := float32(h) / glyphH; s < scale {
+				scale = s
+			}
+		}
+		scaleX, scaleY = scale, scale
+		drawW := glyphW * scale
+		drawH := glyphH * scale
+		tx = (float32(w)-drawW)/2 - minX*scale
+		if scale < 1.0 {
+			centerY := float32(fs.baseline) - float32(fs.ascent)*0.38
+			ty = centerY - ((minY+maxY)*0.5)*scale
+		} else {
+			ty = float32(fs.baseline)
+		}
+		if minY*scale+ty < 0 {
+			ty = -minY * scale
+		}
+		if maxY*scale+ty > float32(h) {
+			ty = float32(h) - maxY*scale
+		}
+		if drawH >= float32(h)-0.5 {
+			ty = -minY * scale
+		}
+	}
+
+	ras := vector.NewRasterizer(w, h)
+	emit := func(dx float32) {
+		for _, seg := range segs {
+			switch seg.Op {
+			case sfnt.SegmentOpMoveTo:
+				ras.MoveTo(tx+dx+float32(seg.Args[0].X)/64*scaleX, ty+float32(seg.Args[0].Y)/64*scaleY)
+			case sfnt.SegmentOpLineTo:
+				ras.LineTo(tx+dx+float32(seg.Args[0].X)/64*scaleX, ty+float32(seg.Args[0].Y)/64*scaleY)
+			case sfnt.SegmentOpQuadTo:
+				ras.QuadTo(
+					tx+dx+float32(seg.Args[0].X)/64*scaleX, ty+float32(seg.Args[0].Y)/64*scaleY,
+					tx+dx+float32(seg.Args[1].X)/64*scaleX, ty+float32(seg.Args[1].Y)/64*scaleY,
+				)
+			case sfnt.SegmentOpCubeTo:
+				ras.CubeTo(
+					tx+dx+float32(seg.Args[0].X)/64*scaleX, ty+float32(seg.Args[0].Y)/64*scaleY,
+					tx+dx+float32(seg.Args[1].X)/64*scaleX, ty+float32(seg.Args[1].Y)/64*scaleY,
+					tx+dx+float32(seg.Args[2].X)/64*scaleX, ty+float32(seg.Args[2].Y)/64*scaleY,
+				)
+			}
+		}
+	}
+	emit(0)
+	if bold && !stretchToCell && minX*scaleX+tx+glyphW*scaleX+1 <= float32(w) {
+		emit(1)
+	}
+	mask := image.NewAlpha(image.Rect(0, 0, w, h))
+	ras.Draw(mask, mask.Bounds(), image.Opaque, image.Point{})
+	return alphaMaskToRGBA(mask, w, h)
+}
+
+func fallbackGlyphOverflowsCell(face font.Face, r rune, w, h, baseline int) bool {
+	if face == nil {
+		return false
+	}
+	bounds, _, ok := face.GlyphBounds(r)
+	if !ok {
+		return false
+	}
+	gw := (bounds.Max.X - bounds.Min.X).Ceil()
+	gh := (bounds.Max.Y - bounds.Min.Y).Ceil()
+	top := baseline + bounds.Min.Y.Floor()
+	bottom := baseline + bounds.Max.Y.Ceil()
+	return gw > w || gh > h || top < 0 || bottom > h
+}
+
 // Rasterize renders r into a white-RGB alpha-masked RGBA buffer sized to 1 or 2 monospace cells.
 // Wide glyphs (e.g. CJK) return wide=true and w=2*cellW.
 func (fs *FontSet) Rasterize(r rune, style GlyphStyle) (rgba []byte, w, h int, wide bool) {
@@ -493,22 +808,18 @@ func (fs *FontSet) Rasterize(r rune, style GlyphStyle) (rgba []byte, w, h int, w
 	}
 
 	bold := (style & GlyphBold) != 0
-	italic := (style & GlyphItalic) != 0
-
-	var chosenFace font.Face
-	usedDedicatedBold := false
-	switch {
-	case italic && fs.italicFace != nil && fs.hasGlyph(fs.italicFont, r):
-		chosenFace = fs.italicFace
-	case bold && fs.boldFace != nil && fs.hasGlyph(fs.boldFont, r):
-		chosenFace = fs.boldFace
-		usedDedicatedBold = true
-	case fs.hasGlyph(fs.primaryFont, r):
-		chosenFace = fs.primaryFace
-	case fs.cjkFace != nil && fs.hasGlyph(fs.cjkFont, r):
-		chosenFace = fs.cjkFace
-	default:
-		chosenFace = fs.primaryFace
+	chosenFont, chosenFace, usedDedicatedBold := fs.selectFontForRune(r, style)
+	if chosenFont != nil {
+		isFallback := chosenFont != fs.primaryFont && chosenFont != fs.boldFont && chosenFont != fs.italicFont
+		if isNerdFontRune(r) {
+			if out := fs.rasterizeFittedGlyph(chosenFont, r, w, h, isPowerlineFillRune(r), false); len(out) > 0 {
+				return out, w, h, wide
+			}
+		} else if isFallback && fallbackGlyphOverflowsCell(chosenFace, r, w, h, fs.baseline) {
+			if out := fs.rasterizeFittedGlyph(chosenFont, r, w, h, false, bold && !usedDedicatedBold); len(out) > 0 {
+				return out, w, h, wide
+			}
+		}
 	}
 
 	mask := image.NewAlpha(image.Rect(0, 0, w, h))
@@ -532,34 +843,8 @@ func (fs *FontSet) Rasterize(r rune, style GlyphStyle) (rgba []byte, w, h int, w
 		drawer.DrawString(text)
 	}
 
-	anyNonZero := false
-	for _, a := range mask.Pix {
-		if a != 0 {
-			anyNonZero = true
-			break
-		}
-	}
-	if !anyNonZero {
-		return nil, w, h, wide
-	}
-
-	rgba = make([]byte, w*h*4)
-	for y := 0; y < h; y++ {
-		srcRow := y * mask.Stride
-		dstRow := y * w * 4
-		for x := 0; x < w; x++ {
-			a := mask.Pix[srcRow+x]
-			if a != 0 {
-				i := dstRow + x*4
-				rgba[i] = 255
-				rgba[i+1] = 255
-				rgba[i+2] = 255
-				rgba[i+3] = a
-			}
-		}
-	}
 	_ = draw.Over
-	return rgba, w, h, wide
+	return alphaMaskToRGBA(mask, w, h), w, h, wide
 }
 
 func (fs *FontSet) chooseShapingFont(runes []rune, style GlyphStyle) (sf *sfnt.Font, tt *ttfont.Face, tag uint8, usedDedicatedBold bool) {
@@ -735,32 +1020,5 @@ func (fs *FontSet) RasterizeCluster(cluster ShapedCluster, style GlyphStyle) (rg
 
 	mask := image.NewAlpha(image.Rect(0, 0, w, h))
 	ras.Draw(mask, mask.Bounds(), image.Opaque, image.Point{})
-
-	anyNonZero := false
-	for _, a := range mask.Pix {
-		if a != 0 {
-			anyNonZero = true
-			break
-		}
-	}
-	if !anyNonZero {
-		return nil, w, h
-	}
-
-	rgba = make([]byte, w*h*4)
-	for y := 0; y < h; y++ {
-		srcRow := y * mask.Stride
-		dstRow := y * w * 4
-		for x := 0; x < w; x++ {
-			a := mask.Pix[srcRow+x]
-			if a != 0 {
-				i := dstRow + x*4
-				rgba[i] = 255
-				rgba[i+1] = 255
-				rgba[i+2] = 255
-				rgba[i+3] = a
-			}
-		}
-	}
-	return rgba, w, h
+	return alphaMaskToRGBA(mask, w, h), w, h
 }
