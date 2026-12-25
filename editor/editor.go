@@ -549,8 +549,10 @@ type Session struct {
 	ShowLineNumbers bool
 	TruncateLines   bool
 	WordWrap        bool
-	TabWidth        int
-	MouseMode       int
+	TabWidth             int
+	CursorTrailMs        int
+	CursorTrailThreshold int
+	MouseMode            int
 
 	syncedShowLineNumbers bool
 	syncedTruncateLines   bool
@@ -637,6 +639,8 @@ func NewSession(width, height int, initial *Buffer) *Session {
 		TruncateLines:         true,
 		WordWrap:              false,
 		TabWidth:              4,
+		CursorTrailMs:         -1,
+		CursorTrailThreshold:  -1,
 		syncedShowLineNumbers: true,
 		syncedTruncateLines:   true,
 		syncedWordWrap:        false,
@@ -706,6 +710,22 @@ func (s *Session) SetTabWidth(width int) {
 	if w := s.ActiveWindow(); w != nil {
 		w.TabWidth = width
 	}
+}
+
+// SetCursorTrailMs sets the GUI cursor trail duration override in milliseconds (<0 uses GUI default, 0 disables).
+func (s *Session) SetCursorTrailMs(ms int) {
+	if ms < 0 {
+		ms = -1
+	}
+	s.CursorTrailMs = ms
+}
+
+// SetCursorTrailThreshold sets the GUI cursor trail movement threshold override in cells (<0 uses GUI default).
+func (s *Session) SetCursorTrailThreshold(cells int) {
+	if cells < 0 {
+		cells = -1
+	}
+	s.CursorTrailThreshold = cells
 }
 
 // SetMouseMode configures SGR mouse tracking mode used by Session.Run (0=off, 1=button-drag, 2=all-motion).

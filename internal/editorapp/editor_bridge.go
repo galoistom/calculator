@@ -2306,6 +2306,28 @@ func (a *EditorApp) registerPrimitives() {
 		a.session.SetTabWidth(tw)
 		return okSym, nil
 	})
+	scheme.Primitive(env, "editor-cursor-trail-ms", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		return scheme.Integer(a.session.CursorTrailMs), nil
+	})
+	scheme.Primitive(env, "editor-set-cursor-trail-ms!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
+		ms, err := expectInt("editor-set-cursor-trail-ms!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		a.session.SetCursorTrailMs(ms)
+		return okSym, nil
+	})
+	scheme.Primitive(env, "editor-cursor-trail-threshold", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		return scheme.Integer(a.session.CursorTrailThreshold), nil
+	})
+	scheme.Primitive(env, "editor-set-cursor-trail-threshold!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
+		cells, err := expectInt("editor-set-cursor-trail-threshold!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		a.session.SetCursorTrailThreshold(cells)
+		return okSym, nil
+	})
 	scheme.Primitive(env, "editor-set-clipboard!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
 		text, err := expectString("editor-set-clipboard!", args[0])
 		if err != nil {

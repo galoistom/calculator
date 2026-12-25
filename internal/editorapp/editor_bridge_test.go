@@ -2442,3 +2442,34 @@ func TestDiredSpaceFloatingPreview(t *testing.T) {
 		t.Fatalf("expected ido dired to open alpha-dir, buf=%q text=%q", sess.ActiveBuffer().Name(), sess.ActiveBuffer().Text())
 	}
 }
+
+func TestCursorTrailPrimitivesAndInitSaveHook(t *testing.T) {
+	dir := t.TempDir()
+	initPath := filepath.Join(dir, "init.scm")
+	if err := os.WriteFile(initPath, []byte("(editor-set-tab-width! 8)\n(editor-set-cursor-trail-ms! 650)\n(editor-set-cursor-trail-threshold! 2)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	app := newTestEditorApp(t, "", "")
+	defer app.Close()
+	if err := app.OpenFile(initPath); err != nil {
+		t.Fatalf("OpenFile(%s): %v", initPath, err)
+	}
+	if err := app.LoadInitFile(initPath); err != nil {
+		t.Fatalf("LoadInitFile(%s): %v", initPath, err)
+	}
+
+	sess := app.Session()
+	if sess.TabWidth != 8 {
+		t.Fatalf("expected TabWidth=8, got %d", sess.TabWidth)
+	}
+	if sess.CursorTrailMs != 650 || sess.CursorTrailThreshold != 2 {
+		t.Fatalf("expected CursorTrailMs=650 Threshold=2, got (%d, %d)", sess.CursorTrailMs, sess.CursorTrailThreshold)
+	}
+
+	// Saving init.scm should NOT trigger Typed Scheme error on editor-* primitives.
+	sendKeys(app, "C-x", "C-s")
+	if strings.Contains(sess.Message(), "Type error") {
+		t.Fatalf("saving init.scm should skip type-check, got message: %q", sess.Message())
+	}
+}

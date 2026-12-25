@@ -174,9 +174,16 @@
           (editor-status! (format-scheme-status (string-append "Type error " loc)))
           (editor-message! (string-append prefix-msg "Type error " loc ": " msg))))))
 
+(define (editor-init-file-path? path)
+  (or (string-ends-with? path "/init.scm")
+      (string=? path "init.scm")
+      (string-ends-with? path "/.calc-emacs.scm")
+      (string=? path ".calc-emacs.scm")))
+
 (set! editor-on-save-hook
       (lambda (path)
-        (if (eq? editor-current-mode 'scheme-mode)
+        (if (and (eq? editor-current-mode 'scheme-mode)
+                 (not (editor-init-file-path? path)))
             (run-scheme-type-check (string-append "Saved " path " | "))
             (editor-message! (string-append "Saved " path)))))
 

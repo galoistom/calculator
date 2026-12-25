@@ -754,13 +754,21 @@ func (st *guiState) render() error {
 		if editor.RuneWidth(curCell.Rune) == 2 {
 			curW = cellW * 2
 		}
+		trailMs := st.opts.CursorTrailMs
+		if st.session != nil && st.session.CursorTrailMs >= 0 {
+			trailMs = st.session.CursorTrailMs
+		}
+		trailThreshold := st.opts.CursorTrailThreshold
+		if st.session != nil && st.session.CursorTrailThreshold >= 0 {
+			trailThreshold = st.session.CursorTrailThreshold
+		}
 		curRect := CursorRect{X: cx * cellW, Y: cy * cellH, W: curW, H: cellH}
-		st.trail.Track(curRect, st.opts.CursorTrailMs, st.opts.CursorTrailThreshold)
-		if !st.focused || st.opts.CursorTrailMs <= 0 {
+		st.trail.Track(curRect, trailMs, trailThreshold)
+		if !st.focused || trailMs <= 0 {
 			st.trail.Snap()
 			st.trailActive = false
 		} else {
-			st.trailActive = st.trail.Advance(time.Now(), st.opts.CursorTrailMs)
+			st.trailActive = st.trail.Advance(time.Now(), trailMs)
 		}
 
 		fg := editor.DraculaTheme.FG
