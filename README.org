@@ -100,14 +100,26 @@ where option can be:
 - Add =--opt= before the input option to enable the Scheme optimizer.
 
 * Emacs-style Editor
-The repository includes a zero-CGO, Scheme-extensible Emacs-style editor with both a terminal UI (=--edit=) and an SDL3 desktop GUI (=--gui=).
+The repository includes a zero-CGO, Scheme-extensible Emacs-style editor with both standalone Emacs-style executables (=cmd/calc-emacs=) and subcommands on =calculator= (=--edit= / =--gui=).
 
 #+begin_src bash
-# Terminal UI (TUI)
+# Standalone Editor — Full edition (defaults to SDL3 GUI; pass -nw for terminal UI)
+go build -tags gui -ldflags="-s -w" -trimpath -o calc-emacs ./cmd/calc-emacs
+./calc-emacs main.go            # opens SDL3 desktop GUI
+./calc-emacs -nw main.go        # opens terminal UI (TUI)
+
+# Standalone Editor — Slim TUI-only edition (no GUI/SDL/text-shaping dependencies)
+go build -ldflags="-s -w" -trimpath -o calc-emacs-tui ./cmd/calc-emacs
+./calc-emacs-tui main.go        # opens terminal UI directly
+
+# Startup mode flags (works on calc-emacs & calc-emacs-tui)
+./calc-emacs --mode scheme notes.txt        # override initial major mode
+./calc-emacs -nw --funcall magit-status     # launch directly into Magit / dired / eshell
+./calc-emacs --batch -e '(+ 2 3)'           # headless eval (--check / --typed / -r also supported)
+
+# Multi-purpose calculator CLI (also includes --edit / --gui)
 go build -o calculator .
 ./calculator --edit main.go
-
-# Desktop GUI (zero-CGO purego SDL3 + pure Go OpenType glyph atlas)
 go build -tags gui -o calculator-gui .
 ./calculator-gui --gui main.go
 

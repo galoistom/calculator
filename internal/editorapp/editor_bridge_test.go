@@ -2779,3 +2779,23 @@ func TestCJPrefixEvalLastSexpSchemeEvalBufferGotoErrorAndMessagesCopy(t *testing
 		t.Fatalf("Point jumped after M-w in *Messages*: got %d, want %d", mbuf.Point(), targetOff+len("first-unique-log"))
 	}
 }
+
+func TestApplyStartupDirectivesModeFuncallEval(t *testing.T) {
+	app := newTestEditorApp(t, "notes.txt", "first ")
+	defer app.Close()
+	sess := app.Session()
+
+	opts := DefaultEditorOptions()
+	opts.InitialMode = "scheme"
+	opts.Funcalls = []string{"end-of-buffer"}
+	opts.EvalExprs = []string{`(editor-insert! "(+ 1 2)")`}
+	if err := app.ApplyStartupDirectives(opts); err != nil {
+		t.Fatalf("ApplyStartupDirectives failed: %v", err)
+	}
+	if sess.ModeName() != "Scheme" {
+		t.Fatalf("ModeName after --mode scheme = %q, want Scheme", sess.ModeName())
+	}
+	if got := sess.ActiveBuffer().Text(); got != "first (+ 1 2)" {
+		t.Fatalf("buffer text = %q, want %q", got, "first (+ 1 2)")
+	}
+}

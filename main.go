@@ -4,11 +4,8 @@ package main
 
 import (
 	"fmt"
-	"io"
 	"os"
-	"runtime"
 
-	"calculator/editor"
 	"calculator/internal/editorapp"
 	"calculator/internal/scheme"
 )
@@ -33,15 +30,15 @@ flags:
 		}
 		os.Args = append(os.Args[:i], os.Args[i+1:]...)
 	}
-	if !bootstrap && len(os.Args) > 1 && os.Args[1] == "--edit" {
-		if err := runEditorCLI(os.Args[2:], opt, false); err != nil {
+	if len(os.Args) > 1 && os.Args[1] == "--edit" {
+		if err := runEditorCLI(os.Args[2:], opt, bootstrap); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		return
 	}
-	if !bootstrap && len(os.Args) > 1 && os.Args[1] == "--gui" {
-		if err := runEditorGUI(os.Args[2:], opt, false); err != nil {
+	if len(os.Args) > 1 && os.Args[1] == "--gui" {
+		if err := runEditorGUI(os.Args[2:], opt, bootstrap); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -63,20 +60,6 @@ flags:
 		}
 	}
 	scheme.SetCompilerOpt(env, opt)
-	if len(os.Args) > 1 && os.Args[1] == "--edit" {
-		if err := runEditorCLI(os.Args[2:], opt, bootstrap); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		return
-	}
-	if len(os.Args) > 1 && os.Args[1] == "--gui" {
-		if err := runEditorGUI(os.Args[2:], opt, bootstrap); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		return
-	}
 	if len(os.Args) > 1 && (os.Args[1] == "--check" || os.Args[1] == "--typed") {
 		if err := scheme.TypedCLI(os.Args[1:], env, os.Stdin, os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -105,17 +88,6 @@ flags:
 	}
 }
 
-func isFileTerminal(f *os.File) bool {
-	if f == nil {
-		return false
-	}
-	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
-		return editor.NewTTY(f, nil).IsTerminal()
-	}
-	fi, err := f.Stat()
-	return err == nil && (fi.Mode()&os.ModeCharDevice) != 0
-}
-
 func runEditorCLI(args []string, opt, bootstrap bool) error {
 	opts, err := editorapp.ParseEditorCLIArgs(args)
 	if err != nil {
@@ -127,59 +99,7 @@ func runEditorCLI(args []string, opt, bootstrap bool) error {
 	if bootstrap {
 		opts.Bootstrap = true
 	}
-
-	pipedStdin := !isFileTerminal(os.Stdin) && opts.Path == ""
-
-	var tty *editor.TTY
-	var initial *editor.Buffer
-	if pipedStdin {
-		raw, readErr := io.ReadAll(os.Stdin)
-		if readErr != nil {
-			return fmt.Errorf("read stdin scrollback: %w", readErr)
-		}
-		initial = editorapp.NewPagerBuffer(raw)
-		opts.PagerMode = true
-		tty, err = editor.OpenControllingTTY()
-		if err != nil {
-			return fmt.Errorf("open controlling tty: %w", err)
-		}
-		defer tty.Close()
-	} else {
-		if opts.Path == "" {
-			initial = editor.NewBuffer("*scratch*", editorapp.DefaultScratchContent)
-		}
-		tty = editor.NewTTY(os.Stdin, os.Stdout)
-	}
-
-	w, h, err := tty.Size()
-	if err != nil || w <= 0 || h <= 0 {
-		w, h = 80, 24
-	}
-	opts.ClipboardWriter = tty
-	if opts.ClipboardMode != editor.OSC52Disabled {
-		opts.SystemClipboard = true
-	}
-
-	var app *editorapp.EditorApp
-	if opts.Bootstrap {
-		app, err = editorapp.NewEditorAppWithEnvOptions(scheme.GetEnvironment(), w, h, initial, opts)
-	} else {
-		app, err = editorapp.NewEditorAppWithOptions(w, h, initial, opts)
-		if err == nil && opts.Opt {
-			scheme.SetCompilerOpt(app.Env(), true)
-		}
-	}
-	if err != nil {
-		return err
-	}
-	defer app.Close()
-	if !pipedStdin && opts.Path != "" {
-		if err := app.OpenInitialFile(opts.Path); err != nil {
-			return err
-		}
-	}
-	app.ApplyInitialPosition(opts)
-	return app.Session().Run(tty)
+	return editorapp.RunCLI(opts)
 }
 
 func getExpression() string {

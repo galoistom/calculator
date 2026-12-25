@@ -22,3 +22,4 @@ web/node_modules/
 web/dist/
 codex-work.md
 calculator-gui*
+/calc-emacs*

@@ -36,6 +36,10 @@ var errEditorStepBudget = errors.New("interrupted: step budget exceeded")
 // EditorOptions configures CLI/pager/display/clipboard/init options for EditorApp.
 type EditorOptions struct {
 	Path                 string
+	ExtraPaths           []string
+	InitialMode          string
+	Funcalls             []string
+	EvalExprs            []string
 	InputLine            int // 1-based Kitty INPUT_LINE_NUMBER (0 = unset)
 	CursorLine           int // 1-based Kitty CURSOR_LINE (0 = unset)
 	CursorColumn         int // 1-based Kitty CURSOR_COLUMN (0 = unset)
@@ -76,9 +80,15 @@ func ParseEditorCLIArgs(args []string) (EditorOptions, error) {
 	return parseEditorCLIArgs(args)
 }
 
-func parseEditorCLIArgs(args []string) (EditorOptions, error) {
-	opts := DefaultEditorOptions()
-	opts.AutoStartLSP = true
+// ExtractFlagValue extracts either "--flag=val" or "--flag val" at args[i].
+func ExtractFlagValue(args []string, i int, name string) (string, int, error) {
+	return extractFlagValue(args, i, name)
+}
+
+// ApplyEditorCLIFlag parses one shared editor flag (including +line[:col]) at args[i].
+// Returns (true, nextIdx, err) if recognized, or (false, i, nil) otherwise.
+func ApplyEditorCLIFlag(opts *EditorOptions, args []string, i int) (bool, int, error) {
+	arg := args[i]
 	parseIntArg := func(flagName string, val string) (int, error) {
 		n, err := strconv.Atoi(val)
 		if err != nil {
@@ -86,6 +96,161 @@ func parseEditorCLIArgs(args []string) (EditorOptions, error) {
 		}
 		return n, nil
 	}
+	switch {
+	case arg == "-q" || arg == "--no-init-file":
+		opts.NoInitFile = true
+		return true, i, nil
+	case arg == "--no-lsp":
+		opts.AutoStartLSP = false
+		return true, i, nil
+	case arg == "--opt":
+		opts.Opt = true
+		return true, i, nil
+	case arg == "--bootstrap":
+		opts.Bootstrap = true
+		return true, i, nil
+	case arg == "--input-line" || strings.HasPrefix(arg, "--input-line="):
+		val, nextI, err := extractFlagValue(args, i, "--input-line")
+		if err != nil {
+			return true, i, err
+		}
+		n, err := parseIntArg("--input-line", val)
+		if err != nil {
+			return true, i, err
+		}
+		opts.InputLine = n
+		return true, nextI, nil
+	case arg == "--cursor-line" || strings.HasPrefix(arg, "--cursor-line="):
+		val, nextI, err := extractFlagValue(args, i, "--cursor-line")
+		if err != nil {
+			return true, i, err
+		}
+		n, err := parseIntArg("--cursor-line", val)
+		if err != nil {
+			return true, i, err
+		}
+		opts.CursorLine = n
+		return true, nextI, nil
+	case arg == "--cursor-column" || strings.HasPrefix(arg, "--cursor-column="):
+		val, nextI, err := extractFlagValue(args, i, "--cursor-column")
+		if err != nil {
+			return true, i, err
+		}
+		n, err := parseIntArg("--cursor-column", val)
+		if err != nil {
+			return true, i, err
+		}
+		opts.CursorColumn = n
+		return true, nextI, nil
+	case arg == "--clipboard" || strings.HasPrefix(arg, "--clipboard="):
+		val, nextI, err := extractFlagValue(args, i, "--clipboard")
+		if err != nil {
+			return true, i, err
+		}
+		n, err := parseIntArg("--clipboard", val)
+		if err != nil {
+			return true, i, err
+		}
+		if n < editor.OSC52Disabled || n > editor.OSC52ST {
+			return true, i, fmt.Errorf("--clipboard expects 0, 1, or 2, got %d", n)
+		}
+		opts.ClipboardMode = n
+		return true, nextI, nil
+	case arg == "--mouse" || strings.HasPrefix(arg, "--mouse="):
+		val, nextI, err := extractFlagValue(args, i, "--mouse")
+		if err != nil {
+			return true, i, err
+		}
+		n, err := parseIntArg("--mouse", val)
+		if err != nil {
+			return true, i, err
+		}
+		if n < editor.MouseModeOff || n > editor.MouseModeAllMotion {
+			return true, i, fmt.Errorf("--mouse expects 0, 1, or 2, got %d", n)
+		}
+		opts.MouseMode = n
+		return true, nextI, nil
+	case arg == "--font" || strings.HasPrefix(arg, "--font="):
+		val, nextI, err := extractFlagValue(args, i, "--font")
+		if err != nil {
+			return true, i, err
+		}
+		opts.FontPath = val
+		return true, nextI, nil
+	case arg == "--cjk-font" || strings.HasPrefix(arg, "--cjk-font="):
+		val, nextI, err := extractFlagValue(args, i, "--cjk-font")
+		if err != nil {
+			return true, i, err
+		}
+		opts.CJKFontPath = val
+		return true, nextI, nil
+	case arg == "--font-size" || strings.HasPrefix(arg, "--font-size="):
+		val, nextI, err := extractFlagValue(args, i, "--font-size")
+		if err != nil {
+			return true, i, err
+		}
+		n, err := parseIntArg("--font-size", val)
+		if err != nil {
+			return true, i, err
+		}
+		if n <= 0 {
+			return true, i, fmt.Errorf("--font-size expects a positive integer, got %d", n)
+		}
+		opts.FontSize = n
+		return true, nextI, nil
+	case arg == "--mac-cmd-meta":
+		opts.MacNoSwapCmdOpt = false
+		return true, i, nil
+	case arg == "--no-mac-cmd-meta":
+		opts.MacNoSwapCmdOpt = true
+		return true, i, nil
+	case arg == "--invert-scroll":
+		opts.InvertScroll = true
+		return true, i, nil
+	case arg == "--cursor-trail-ms" || strings.HasPrefix(arg, "--cursor-trail-ms="):
+		val, nextI, err := extractFlagValue(args, i, "--cursor-trail-ms")
+		if err != nil {
+			return true, i, err
+		}
+		n, err := parseIntArg("--cursor-trail-ms", val)
+		if err != nil {
+			return true, i, err
+		}
+		if n < 0 {
+			return true, i, fmt.Errorf("--cursor-trail-ms expects a non-negative integer, got %d", n)
+		}
+		opts.CursorTrailMs = n
+		return true, nextI, nil
+	case arg == "--cursor-trail-threshold" || strings.HasPrefix(arg, "--cursor-trail-threshold="):
+		val, nextI, err := extractFlagValue(args, i, "--cursor-trail-threshold")
+		if err != nil {
+			return true, i, err
+		}
+		n, err := parseIntArg("--cursor-trail-threshold", val)
+		if err != nil {
+			return true, i, err
+		}
+		if n < 0 {
+			return true, i, fmt.Errorf("--cursor-trail-threshold expects a non-negative integer, got %d", n)
+		}
+		opts.CursorTrailThreshold = n
+		return true, nextI, nil
+	case len(arg) > 1 && arg[0] == '+':
+		line, col, ok := parsePlusLineCol(arg[1:])
+		if !ok {
+			return true, i, fmt.Errorf("invalid +line[:col] argument: %q", arg)
+		}
+		opts.GotoLine = line
+		opts.GotoCol = col
+		return true, i, nil
+	default:
+		return false, i, nil
+	}
+}
+
+func parseEditorCLIArgs(args []string) (EditorOptions, error) {
+	opts := DefaultEditorOptions()
+	opts.AutoStartLSP = true
 	stopOpts := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -94,164 +259,15 @@ func parseEditorCLIArgs(args []string) (EditorOptions, error) {
 			continue
 		}
 		if !stopOpts {
-			switch {
-			case arg == "-q" || arg == "--no-init-file":
-				opts.NoInitFile = true
-				continue
-			case arg == "--no-lsp":
-				opts.AutoStartLSP = false
-				continue
-			case arg == "--opt":
-				opts.Opt = true
-				continue
-			case arg == "--bootstrap":
-				opts.Bootstrap = true
-				continue
-			case arg == "--input-line" || strings.HasPrefix(arg, "--input-line="):
-				val, nextI, err := extractFlagValue(args, i, "--input-line")
-				if err != nil {
-					return opts, err
-				}
-				n, err := parseIntArg("--input-line", val)
-				if err != nil {
-					return opts, err
-				}
-				opts.InputLine = n
+			consumed, nextI, err := ApplyEditorCLIFlag(&opts, args, i)
+			if err != nil {
+				return opts, err
+			}
+			if consumed {
 				i = nextI
 				continue
-			case arg == "--cursor-line" || strings.HasPrefix(arg, "--cursor-line="):
-				val, nextI, err := extractFlagValue(args, i, "--cursor-line")
-				if err != nil {
-					return opts, err
-				}
-				n, err := parseIntArg("--cursor-line", val)
-				if err != nil {
-					return opts, err
-				}
-				opts.CursorLine = n
-				i = nextI
-				continue
-			case arg == "--cursor-column" || strings.HasPrefix(arg, "--cursor-column="):
-				val, nextI, err := extractFlagValue(args, i, "--cursor-column")
-				if err != nil {
-					return opts, err
-				}
-				n, err := parseIntArg("--cursor-column", val)
-				if err != nil {
-					return opts, err
-				}
-				opts.CursorColumn = n
-				i = nextI
-				continue
-			case arg == "--clipboard" || strings.HasPrefix(arg, "--clipboard="):
-				val, nextI, err := extractFlagValue(args, i, "--clipboard")
-				if err != nil {
-					return opts, err
-				}
-				n, err := parseIntArg("--clipboard", val)
-				if err != nil {
-					return opts, err
-				}
-				if n < editor.OSC52Disabled || n > editor.OSC52ST {
-					return opts, fmt.Errorf("--clipboard expects 0, 1, or 2, got %d", n)
-				}
-				opts.ClipboardMode = n
-				i = nextI
-				continue
-			case arg == "--mouse" || strings.HasPrefix(arg, "--mouse="):
-				val, nextI, err := extractFlagValue(args, i, "--mouse")
-				if err != nil {
-					return opts, err
-				}
-				n, err := parseIntArg("--mouse", val)
-				if err != nil {
-					return opts, err
-				}
-				if n < editor.MouseModeOff || n > editor.MouseModeAllMotion {
-					return opts, fmt.Errorf("--mouse expects 0, 1, or 2, got %d", n)
-				}
-				opts.MouseMode = n
-				i = nextI
-				continue
-			case arg == "--font" || strings.HasPrefix(arg, "--font="):
-				val, nextI, err := extractFlagValue(args, i, "--font")
-				if err != nil {
-					return opts, err
-				}
-				opts.FontPath = val
-				i = nextI
-				continue
-			case arg == "--cjk-font" || strings.HasPrefix(arg, "--cjk-font="):
-				val, nextI, err := extractFlagValue(args, i, "--cjk-font")
-				if err != nil {
-					return opts, err
-				}
-				opts.CJKFontPath = val
-				i = nextI
-				continue
-			case arg == "--font-size" || strings.HasPrefix(arg, "--font-size="):
-				val, nextI, err := extractFlagValue(args, i, "--font-size")
-				if err != nil {
-					return opts, err
-				}
-				n, err := parseIntArg("--font-size", val)
-				if err != nil {
-					return opts, err
-				}
-				if n <= 0 {
-					return opts, fmt.Errorf("--font-size expects a positive integer, got %d", n)
-				}
-				opts.FontSize = n
-				i = nextI
-				continue
-			case arg == "--mac-cmd-meta":
-				opts.MacNoSwapCmdOpt = false
-				continue
-			case arg == "--no-mac-cmd-meta":
-				opts.MacNoSwapCmdOpt = true
-				continue
-			case arg == "--invert-scroll":
-				opts.InvertScroll = true
-				continue
-			case arg == "--cursor-trail-ms" || strings.HasPrefix(arg, "--cursor-trail-ms="):
-				val, nextI, err := extractFlagValue(args, i, "--cursor-trail-ms")
-				if err != nil {
-					return opts, err
-				}
-				n, err := parseIntArg("--cursor-trail-ms", val)
-				if err != nil {
-					return opts, err
-				}
-				if n < 0 {
-					return opts, fmt.Errorf("--cursor-trail-ms expects a non-negative integer, got %d", n)
-				}
-				opts.CursorTrailMs = n
-				i = nextI
-				continue
-			case arg == "--cursor-trail-threshold" || strings.HasPrefix(arg, "--cursor-trail-threshold="):
-				val, nextI, err := extractFlagValue(args, i, "--cursor-trail-threshold")
-				if err != nil {
-					return opts, err
-				}
-				n, err := parseIntArg("--cursor-trail-threshold", val)
-				if err != nil {
-					return opts, err
-				}
-				if n < 0 {
-					return opts, fmt.Errorf("--cursor-trail-threshold expects a non-negative integer, got %d", n)
-				}
-				opts.CursorTrailThreshold = n
-				i = nextI
-				continue
-			case len(arg) > 1 && arg[0] == '+':
-				line, col, ok := parsePlusLineCol(arg[1:])
-				if !ok {
-					return opts, fmt.Errorf("invalid +line[:col] argument: %q", arg)
-				}
-				opts.GotoLine = line
-				opts.GotoCol = col
-				continue
-			case strings.HasPrefix(arg, "-"):
+			}
+			if strings.HasPrefix(arg, "-") {
 				return opts, fmt.Errorf("unknown --edit flag: %s", arg)
 			}
 		}
@@ -1066,6 +1082,66 @@ func (a *EditorApp) ApplyInitialPosition(opts EditorOptions) {
 		win.ScrollTop = topLine
 		a.session.Frame().ScrollLine = topLine
 	}
+}
+
+func normalizeEditorModeName(mode string) string {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	switch m {
+	case "", "default":
+		return ""
+	case "fundamental", "fundamental-mode":
+		return "text-mode"
+	case "shell", "sh":
+		return "sh-mode"
+	case "golang":
+		return "go-mode"
+	case "py":
+		return "python-mode"
+	case "elisp", "emacs-lisp":
+		return "scheme-mode"
+	case "c++":
+		return "cpp-mode"
+	case "md":
+		return "markdown-mode"
+	}
+	if !strings.HasSuffix(m, "-mode") {
+		m += "-mode"
+	}
+	return m
+}
+
+// ApplyStartupDirectives runs post-load CLI startup directives (--mode, --funcall, --eval).
+func (a *EditorApp) ApplyStartupDirectives(opts EditorOptions) error {
+	if mode := normalizeEditorModeName(opts.InitialMode); mode != "" {
+		if _, err := a.callSchemeFunc("set-editor-mode!", []scheme.Expr{scheme.NewSymbol(mode)}, a.stepBudget); err != nil {
+			return fmt.Errorf("--mode %s: %w", opts.InitialMode, err)
+		}
+	}
+	for _, fn := range opts.Funcalls {
+		name := strings.TrimSpace(fn)
+		if name == "" {
+			continue
+		}
+		if _, ok := a.registryCommandProc(name); !ok {
+			return fmt.Errorf("--funcall: unknown editor command %q", name)
+		}
+		if _, err := a.callSchemeFunc("call-command", []scheme.Expr{scheme.NewSymbol(name)}, a.stepBudget); err != nil {
+			return fmt.Errorf("--funcall %s: %w", name, err)
+		}
+	}
+	for _, expr := range opts.EvalExprs {
+		if strings.TrimSpace(expr) == "" {
+			continue
+		}
+		chunk, err := scheme.CompileSource("<cli-eval>", expr, a.env)
+		if err != nil {
+			return fmt.Errorf("--eval: %w", err)
+		}
+		if _, err := runVMWithBudget(scheme.NewVM(chunk, a.env), a.stepBudget); err != nil {
+			return fmt.Errorf("--eval: %w", err)
+		}
+	}
+	return nil
 }
 
 // OpenInitialFile opens path in the editor session (creating a fresh buffer with that path
