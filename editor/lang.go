@@ -146,8 +146,13 @@ func DetectMode(name, path, firstLine string) string {
 		return "dired-mode"
 	case name == "*Buffer List*":
 		return "bufed-mode"
-	case name == "*Diff*" || strings.HasPrefix(name, "*Diff"):
+	case name == "*Diff*" || strings.HasPrefix(name, "*Diff") ||
+		name == "*Git Diff*" || name == "*Git Show*":
 		return "diff-mode"
+	case name == "*git-status*" || strings.HasPrefix(name, "*magit:"):
+		return "git-status-mode"
+	case name == "*Git Log*":
+		return "git-log-mode"
 	case name == "*LSP References*" || name == "*LSP Diagnostics*" || name == "*LSP Hover*" || name == "*LSP Log*":
 		return "lsp-info-mode"
 	case name == "*scratch*":
@@ -602,6 +607,12 @@ func (h *SyntaxHighlighter) lexLine(text string, state uint16, emit bool) ([]Spa
 		state = lexStateNormal
 	case "bufed-mode":
 		h.lexBufed(text, &sb)
+		state = lexStateNormal
+	case "git-status-mode":
+		h.lexGitStatus(text, &sb)
+		state = lexStateNormal
+	case "git-log-mode":
+		h.lexGitLog(text, &sb)
 		state = lexStateNormal
 	default:
 		return nil, lexStateNormal
@@ -2954,6 +2965,80 @@ func (h *SyntaxHighlighter) lexDiff(text string, sb *spanBuilder) {
 		sb.add(0, n, cAdd, AttrNone)
 	case text[0] == '-':
 		sb.add(0, n, cDel, AttrNone)
+	}
+}
+
+// --- 16b. Magit / Git Status & Log Modes ---
+
+func (h *SyntaxHighlighter) lexGitStatus(text string, sb *spanBuilder) {
+	n := len(text)
+	if n == 0 {
+		return
+	}
+	cKey := h.styles.Color("keyword")
+	cSection := h.styles.Color("type")
+	cBranch := h.styles.Color("diff-add")
+	cMod := h.styles.Color("string")
+	cDel := h.styles.Color("diff-del")
+	cAdd := h.styles.Color("diff-add")
+	cHash := h.styles.Color("number")
+	cComment := h.styles.Color("comment")
+
+	switch {
+	case strings.HasPrefix(text, "Head:") || strings.HasPrefix(text, "Upstream:") || strings.HasPrefix(text, "Repo:"):
+		colon := strings.IndexByte(text, ':')
+		sb.add(0, colon+1, cComment, AttrBold)
+		rest := langSkipSpaces(text, colon+1)
+		if rest < n {
+			sb.add(rest, n, cBranch, AttrBold)
+		}
+	case strings.HasPrefix(text, "Untracked files") ||
+		strings.HasPrefix(text, "Unstaged changes") ||
+		strings.HasPrefix(text, "Staged changes") ||
+		strings.HasPrefix(text, "Recent commits"):
+		sb.add(0, n, cKey, AttrBold)
+	case strings.HasPrefix(text, "  @@"):
+		sb.add(0, n, h.styles.Color("diff-hunk"), AttrBold)
+	case strings.HasPrefix(text, "  +"):
+		sb.add(0, n, cAdd, AttrNone)
+	case strings.HasPrefix(text, "  -"):
+		sb.add(0, n, cDel, AttrNone)
+	case strings.HasPrefix(text, "  diff --git") || strings.HasPrefix(text, "  index "):
+		sb.add(0, n, cComment, AttrBold)
+	case strings.HasPrefix(text, "  ") && n > 2:
+		rest := strings.TrimPrefix(text, "  ")
+		for _, tag := range []struct {
+			prefix string
+			color  Color
+		}{
+			{"modified", cMod},
+			{"new file", cAdd},
+			{"untracked", cMod},
+			{"deleted", cDel},
+			{"renamed", cSection},
+			{"copied", cSection},
+			{"unmerged", cDel},
+		} {
+			if strings.HasPrefix(rest, tag.prefix) {
+				sb.add(2, 2+len(tag.prefix), tag.color, AttrBold)
+				return
+			}
+		}
+		// Recent commit line: "  <hash> <summary>"
+		if sp := strings.IndexByte(rest, ' '); sp > 0 && sp <= 12 {
+			sb.add(2, 2+sp, cHash, AttrBold)
+		}
+	}
+}
+
+func (h *SyntaxHighlighter) lexGitLog(text string, sb *spanBuilder) {
+	n := len(text)
+	if n == 0 {
+		return
+	}
+	cHash := h.styles.Color("number")
+	if sp := strings.IndexByte(text, ' '); sp > 0 && sp <= 16 {
+		sb.add(0, sp, cHash, AttrBold)
 	}
 }
 

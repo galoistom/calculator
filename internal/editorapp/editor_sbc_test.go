@@ -43,6 +43,7 @@ func TestGenerateEditorSBC(t *testing.T) {
 	app.registerCommentPrimitives()
 	app.registerEditStructPrimitives()
 	app.registerRegistryPrimitives()
+	app.registerGitPrimitives()
 
 	totalBytes := 0
 	for _, scmPath := range scheme.EditorSources {
@@ -99,6 +100,7 @@ func TestEmbeddedEditorSBCLoadsAndMatches(t *testing.T) {
 	app.registerCommentPrimitives()
 	app.registerEditStructPrimitives()
 	app.registerRegistryPrimitives()
+	app.registerGitPrimitives()
 
 	for _, scmPath := range scheme.EditorSources {
 		chunk, usedSBC, err := loadEditorChunk(app.env, scmPath)

@@ -419,6 +419,7 @@ func newEditorApp(baseEnv *scheme.Environment, evalOut *bytes.Buffer, width, hei
 	app.registerImagePrimitives()
 	app.registerVideoPrimitives()
 	app.registerDiredPreviewPrimitives()
+	app.registerGitPrimitives()
 
 	for _, path := range scheme.EditorSources {
 		chunk, _, err := loadEditorChunk(app.env, path)
