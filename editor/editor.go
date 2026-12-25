@@ -531,6 +531,7 @@ type Session struct {
 	decoder    *KeyDecoder
 	minibuffer MinibufferState
 	message    string
+	messageLog []string
 	statusText string
 	modeName   string
 	running    bool
@@ -1415,7 +1416,98 @@ func (s *Session) SaveActiveBuffer() error {
 func (s *Session) Message() string { return s.message }
 
 // SetMessage sets the echo-area message.
-func (s *Session) SetMessage(msg string) { s.message = msg }
+// SetMessage displays msg in the echo area and appends non-empty messages to *Messages*.
+func (s *Session) SetMessage(msg string) {
+	s.message = msg
+	s.appendMessageLog(msg)
+}
+
+func (s *Session) appendMessageLog(msg string) {
+	clean := strings.TrimRight(msg, "\r\n")
+	if clean == "" {
+		return
+	}
+	// Skip transient incomplete key-prefix prompts such as "C-x-" or "C-c-".
+	if strings.HasSuffix(clean, "-") && len(clean) <= 16 {
+		return
+	}
+	const maxMessageLogLines = 1000
+	for _, line := range strings.Split(clean, "\n") {
+		if line == "" {
+			continue
+		}
+		s.messageLog = append(s.messageLog, line)
+	}
+	if len(s.messageLog) > maxMessageLogLines {
+		s.messageLog = append([]string(nil), s.messageLog[len(s.messageLog)-maxMessageLogLines:]...)
+	}
+	if b := s.FindBuffer("*Messages*"); b != nil {
+		s.syncMessagesBuffer(b, false)
+	}
+}
+
+func (s *Session) messagesText() string {
+	if len(s.messageLog) == 0 {
+		return ""
+	}
+	return strings.Join(s.messageLog, "\n") + "\n"
+}
+
+func (s *Session) syncMessagesBuffer(b *Buffer, moveToEnd bool) {
+	if b == nil {
+		return
+	}
+	atEnd := moveToEnd || b.Point() >= b.Len()
+	text := s.messagesText()
+	wasRO := b.ReadOnly()
+	b.SetReadOnly(false)
+	b.Delete(0, b.Len())
+	if text != "" {
+		b.Insert(0, text)
+	}
+	if atEnd {
+		b.SetPoint(b.Len())
+	} else if b.Point() > b.Len() {
+		b.SetPoint(b.Len())
+	}
+	b.MarkSaved()
+	b.SetReadOnly(wasRO)
+	if w := s.ActiveWindow(); w != nil && w.Buffer == b {
+		w.Point = b.Point()
+		w.EnsureCursorVisible(s.ShowModeLine, s.PagerMode)
+		s.frame.ScrollLine = w.ScrollTop
+		s.frame.ScrollCol = w.ScrollLeft
+	}
+}
+
+// Messages returns a copy of the logged echo-area messages.
+func (s *Session) Messages() []string {
+	out := make([]string, len(s.messageLog))
+	copy(out, s.messageLog)
+	return out
+}
+
+// OpenMessagesBuffer refreshes and switches to the read-only *Messages* buffer.
+func (s *Session) OpenMessagesBuffer() *Buffer {
+	if b := s.FindBuffer("*Messages*"); b != nil {
+		b.SetReadOnly(true)
+		s.syncMessagesBuffer(b, true)
+		s.SwitchBuffer("*Messages*")
+		return b
+	}
+	b := NewBuffer("*Messages*", s.messagesText())
+	b.SetReadOnly(true)
+	b.MarkSaved()
+	b.SetPoint(b.Len())
+	s.AddBuffer(b)
+	if w := s.ActiveWindow(); w != nil && w.Buffer == b {
+		w.Point = b.Point()
+		w.EnsureCursorVisible(s.ShowModeLine, s.PagerMode)
+		s.frame.ScrollLine = w.ScrollTop
+		s.frame.ScrollCol = w.ScrollLeft
+	}
+	return b
+}
 
 // StatusText returns the optional custom status-line text.
 func (s *Session) StatusText() string { return s.statusText }

@@ -155,6 +155,8 @@ func DetectMode(name, path, firstLine string) string {
 		return "git-log-mode"
 	case name == "*LSP References*" || name == "*LSP Diagnostics*" || name == "*LSP Hover*" || name == "*LSP Log*":
 		return "lsp-info-mode"
+	case name == "*Messages*":
+		return "messages-mode"
 	case name == "*scratch*":
 		return "scheme-mode"
 	}

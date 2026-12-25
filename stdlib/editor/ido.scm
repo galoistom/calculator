@@ -477,7 +477,10 @@
   (lambda () (call-command 'ido-find-file)))
 
 (define (switch-buffer-mru-list)
-  (let* ((bufs (editor-list-buffers))
+  (let* ((raw-bufs (editor-list-buffers))
+         (bufs (if (member "*Messages*" raw-bufs)
+                   raw-bufs
+                   (append raw-bufs (list "*Messages*"))))
          (cur (editor-buffer-name))
          (mru-others (ed-filter (lambda (b) (and (not (string=? b cur)) (member b bufs)))
                                 editor-buffer-mru))
@@ -487,21 +490,29 @@
 
 (define (switch-buffer-result! target)
   (let* ((bufs (editor-list-buffers))
-         (chosen (cond ((member target bufs) target)
+         (chosen (cond ((string=? target "*Messages*") "*Messages*")
+                       ((member target bufs) target)
                        ((not editor-ido-enabled)
-                        (let ((matches (fuzzy-match-list bufs target)))
+                        (let ((matches (fuzzy-match-list (if (member "*Messages*" bufs)
+                                                             bufs
+                                                             (append bufs (list "*Messages*")))
+                                                         target)))
                           (if (pair? matches) (car matches) #f)))
                        (else #f))))
-    (if (and chosen (editor-switch-buffer! chosen))
-        (begin
-          (editor-init-mode!)
-          (editor-message! (string-append "Switched to " chosen)))
-        (if (> (string-length target) 0)
-            (begin
-              (editor-new-buffer! target "")
-              (editor-init-mode!)
-              (editor-message! (string-append "Created buffer " target)))
-            (editor-message! "Cancelled")))))
+    (cond
+     ((and chosen (string=? chosen "*Messages*"))
+      (call-command 'view-echo-area-messages))
+     ((and chosen (editor-switch-buffer! chosen))
+      (begin
+        (editor-init-mode!)
+        (editor-message! (string-append "Switched to " chosen))))
+     ((> (string-length target) 0)
+      (begin
+        (editor-new-buffer! target "")
+        (editor-init-mode!)
+        (editor-message! (string-append "Created buffer " target))))
+     (else
+      (editor-message! "Cancelled")))))
 
 (define-command 'ido-switch-buffer "Switch buffer interactively with MRU ordering (C-x b)."
   (lambda ()

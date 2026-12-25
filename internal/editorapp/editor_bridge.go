@@ -25,14 +25,10 @@ import (
 // so runaway expressions cannot freeze the TUI.
 const DefaultEditorStepBudget = 200000
 
-// DefaultScratchContent is loaded into *scratch* when launching `--edit` without a file argument.
+// DefaultScratchContent is loaded into *scratch* when launching `--edit` or `--gui` without a file argument.
 const DefaultScratchContent = `;; *scratch* — Scheme-hosted editor (scheme-mode)
 ;; C-x C-e: eval-last-sexp | C-c C-t: scheme-check-types | M-x: commands | M-:: eval | C-x C-c: quit
 
-(define (square [x : Integer]) : Integer
-  (* x x))
-
-(square 7)
 `
 
 var errEditorStepBudget = errors.New("interrupted: step budget exceeded")
@@ -1720,6 +1716,18 @@ func (a *EditorApp) registerPrimitives() {
 		items := make([]scheme.Expr, len(bufs))
 		for i, b := range bufs {
 			items[i] = scheme.NewString(b.Name())
+		}
+		return scheme.MakeList(items...), nil
+	})
+	scheme.Primitive(env, "editor-open-messages!", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		a.session.OpenMessagesBuffer()
+		return okSym, nil
+	})
+	scheme.Primitive(env, "editor-messages", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		msgs := a.session.Messages()
+		items := make([]scheme.Expr, len(msgs))
+		for i, m := range msgs {
+			items[i] = scheme.NewString(m)
 		}
 		return scheme.MakeList(items...), nil
 	})

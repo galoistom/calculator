@@ -32,7 +32,8 @@
    (cons "dired-mode" "Dired")
    (cons "eshell-mode" "Eshell")
    (cons "bufed-mode" "Bufed")
-   (cons "lsp-info-mode" "LSP-Info")))
+   (cons "lsp-info-mode" "LSP-Info")
+   (cons "messages-mode" "Messages")))
 
 (define (mode-display-name mode-str)
   (or (alist-get editor-mode-display-names mode-str) mode-str))
@@ -276,14 +277,53 @@
       (editor-init-mode!)
       (editor-message! "Opened *Help*"))))
 
+(define messages-prev-buffer #f)
+
+(define-command 'view-echo-area-messages "Open the *Messages* buffer showing recent echo-area messages and errors (C-h e)."
+  (lambda ()
+    (let ((cur (editor-buffer-name)))
+      (if (not (string=? cur "*Messages*"))
+          (set! messages-prev-buffer cur)
+          #f))
+    (editor-open-messages!)
+    (editor-init-mode!)))
+
+(define-command 'messages "Alias for view-echo-area-messages (C-h e)."
+  (lambda () (call-command 'view-echo-area-messages)))
+
+(define-command 'messages-refresh "Refresh *Messages* buffer (g)."
+  (lambda ()
+    (editor-open-messages!)
+    (editor-init-mode!)))
+
+(define-command 'messages-quit "Close *Messages* and return to previous buffer (q)."
+  (lambda ()
+    (let ((prev messages-prev-buffer))
+      (if (and prev (not (string=? prev "*Messages*")) (member prev (editor-list-buffers)))
+          (begin
+            (editor-switch-buffer! prev)
+            (editor-init-mode!))
+          (if (member "*Messages*" (editor-list-buffers))
+              (begin
+                (editor-kill-buffer! "*Messages*")
+                (editor-init-mode!))
+              #f)))))
+
 ;; Scheme & Help keybindings
 (global-set-key! "M-:" 'eval-expression)
 (global-set-key! "F1" 'help-for-help)
 (ch-set-key! "k" 'describe-key)
 (ch-set-key! "c" 'describe-key)
 (ch-set-key! "b" 'describe-bindings)
+(ch-set-key! "e" 'view-echo-area-messages)
 (ch-set-key! "C-h" 'help-for-help)
 (ch-set-key! "h" 'help-for-help)
+
+;; messages-mode bindings
+(mode-set-key! 'messages-mode "q" 'messages-quit)
+(mode-set-key! 'messages-mode "g" 'messages-refresh)
+(mode-set-key! 'messages-mode "n" 'next-line)
+(mode-set-key! 'messages-mode "p" 'previous-line)
 
 ;; scheme-mode bindings
 (mode-cx-set-key! 'scheme-mode "C-e" 'eval-last-sexp)

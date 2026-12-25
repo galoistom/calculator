@@ -327,12 +327,12 @@ func TestEditorEvalLastSexp(t *testing.T) {
 }
 
 func TestEditorLiveTypedSchemeDiagnosticsAndGotoError(t *testing.T) {
-	// Valid Typed Scheme (including default *scratch* starter text).
-	app := newTestEditorApp(t, "*scratch*", DefaultScratchContent)
+	// Valid Typed Scheme sample.
+	app := newTestEditorApp(t, "*scratch*", "(define (square [x : Integer]) : Integer\n  (* x x))\n\n(square 7)\n")
 	sess := app.Session()
 	sendKeys(app, "C-c", "C-t")
 	if !strings.Contains(sess.Message(), "Integer") || !strings.Contains(sess.StatusText(), "Integer") {
-		t.Fatalf("expected Integer diagnostic for DefaultScratchContent, msg=%q status=%q", sess.Message(), sess.StatusText())
+		t.Fatalf("expected Integer diagnostic for typed square sample, msg=%q status=%q", sess.Message(), sess.StatusText())
 	}
 
 	// Invalid Typed Scheme on line 3: (ann 42 String).
@@ -2489,5 +2489,49 @@ func TestEvalLastSexpLargeFileNoStepBudgetError(t *testing.T) {
 	sendKeys(app, "C-x", "C-e")
 	if sess.Message() != "=> 42" {
 		t.Fatalf("expected C-x C-e in large scheme file to yield \"=> 42\", got %q", sess.Message())
+	}
+}
+
+func TestBlankScratchAndMessagesBuffer(t *testing.T) {
+	if !strings.HasPrefix(DefaultScratchContent, ";; *scratch*") || strings.Contains(DefaultScratchContent, "(define") {
+		t.Fatalf("expected DefaultScratchContent to contain only header comments, got %q", DefaultScratchContent)
+	}
+	app := newTestEditorApp(t, "*scratch*", DefaultScratchContent)
+	defer app.Close()
+	sess := app.Session()
+
+	sess.SetMessage("first diagnostic line")
+	sess.SetMessage("C-x-") // incomplete prefix should not pollute *Messages*
+	sess.SetMessage("Error: something went wrong")
+
+	// C-h e opens *Messages* read-only in messages-mode with logged messages.
+	sendKeys(app, "C-h", "e")
+	buf := sess.ActiveBuffer()
+	if buf.Name() != "*Messages*" {
+		t.Fatalf("expected C-h e to open *Messages*, got %q", buf.Name())
+	}
+	if !buf.ReadOnly() || sess.ModeName() != "Messages" {
+		t.Fatalf("expected read-only Messages mode, ro=%v mode=%q", buf.ReadOnly(), sess.ModeName())
+	}
+	text := buf.Text()
+	if !strings.Contains(text, "first diagnostic line") || !strings.Contains(text, "Error: something went wrong") {
+		t.Fatalf("expected logged messages in *Messages*, got %q", text)
+	}
+	if strings.Contains(text, "C-x-") {
+		t.Fatalf("did not expect prefix echo C-x- in *Messages*, got %q", text)
+	}
+
+	// q in messages-mode returns to *scratch*.
+	sendKeys(app, "q")
+	if sess.ActiveBuffer().Name() != "*scratch*" {
+		t.Fatalf("expected q in *Messages* to return to *scratch*, got %q", sess.ActiveBuffer().Name())
+	}
+
+	// C-x b includes *Messages* and opens it when selected.
+	sendKeys(app, "C-x", "b")
+	sendText(app, "*Messages*")
+	sendKeys(app, "RET")
+	if sess.ActiveBuffer().Name() != "*Messages*" {
+		t.Fatalf("expected C-x b *Messages* to open *Messages*, got %q", sess.ActiveBuffer().Name())
 	}
 }
