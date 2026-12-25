@@ -564,7 +564,7 @@ func (a *EditorApp) lspRequestReferences() {
 func (a *EditorApp) lspRequestCompletion() {
 	buf, mode, path, pos, err := a.activeLSPTarget()
 	if err != nil {
-		a.session.SetMessage("LSP complete: " + err.Error())
+		a.completeAtPoint(false)
 		return
 	}
 	if buf.ReadOnly() {

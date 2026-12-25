@@ -343,14 +343,16 @@ type EditorApp struct {
 	eshellSessions map[*editor.Buffer]*editor.EshellSession
 	eshellNextID   int
 
-	autoStartLSP bool
-	lsp          *editor.LSPManager
-	lspSyncedRev map[*editor.Buffer]uint64
-	lspXrefStack []lspXrefEntry
-	lspComp      *lspCompletionState
-	lspMu        sync.Mutex
-	lspReqGen    map[string]uint64
-	lspWG        sync.WaitGroup
+	autoStartLSP    bool
+	lsp             *editor.LSPManager
+	lspSyncedRev    map[*editor.Buffer]uint64
+	lspXrefStack    []lspXrefEntry
+	lspComp         *lspCompletionState
+	lspMu           sync.Mutex
+	lspReqGen       map[string]uint64
+	lspWG           sync.WaitGroup
+	autoCompEnabled bool
+	autoComp        *autoCompleteState
 }
 
 // NewEditorApp creates a headless or interactive EditorApp with default options and its
@@ -399,6 +401,7 @@ func newEditorApp(baseEnv *scheme.Environment, evalOut *bytes.Buffer, width, hei
 		fileStamps:      make(map[*editor.Buffer]editor.FileStamp),
 		compileErrIdx:   -1,
 		eshellSessions:  make(map[*editor.Buffer]*editor.EshellSession),
+		autoCompEnabled: true,
 	}
 	app.session.SetMouseMode(opts.MouseMode)
 	if opts.PagerMode {
@@ -420,6 +423,7 @@ func newEditorApp(baseEnv *scheme.Environment, evalOut *bytes.Buffer, width, hei
 	app.registerVideoPrimitives()
 	app.registerDiredPreviewPrimitives()
 	app.registerGitPrimitives()
+	app.registerCompletionPrimitives()
 
 	for _, path := range scheme.EditorSources {
 		chunk, _, err := loadEditorChunk(app.env, path)
@@ -1102,13 +1106,33 @@ func (a *EditorApp) OpenInitialFile(path string) error {
 }
 
 func (a *EditorApp) dispatchKey(key string) bool {
-	res, err := a.callSchemeFunc("editor-dispatch-key", []scheme.Expr{scheme.NewString(key)}, a.stepBudget)
-	if err != nil {
-		a.session.SetMessage("Error: " + err.Error())
+	if a.autoCompHandleKey(key) {
 		a.lspCheckBufferChange(a.session.ActiveBuffer())
 		a.refreshParenHighlights()
 		return true
 	}
+	preBuf := a.session.ActiveBuffer()
+	var preRev uint64
+	prePt := 0
+	if preBuf != nil {
+		preRev = preBuf.Revision()
+		prePt = preBuf.Point()
+	}
+	preMb := a.session.Minibuffer()
+	preMbActive := preMb != nil && preMb.Active
+	preMbInput := ""
+	if preMbActive {
+		preMbInput = preMb.Input
+	}
+	res, err := a.callSchemeFunc("editor-dispatch-key", []scheme.Expr{scheme.NewString(key)}, a.stepBudget)
+	if err != nil {
+		a.session.SetMessage("Error: " + err.Error())
+		a.autoCompClose()
+		a.lspCheckBufferChange(a.session.ActiveBuffer())
+		a.refreshParenHighlights()
+		return true
+	}
+	a.autoCompAfterKey(key, preRev, prePt, preBuf, preMbActive, preMbInput)
 	a.lspCheckBufferChange(a.session.ActiveBuffer())
 	a.refreshParenHighlights()
 	return scheme.IsTrue(res)

@@ -62,6 +62,21 @@ func (env *Environment) Lookup(name string) (Expr, error) {
 	return scope.bindings[name], nil
 }
 
+// BoundNames returns all unique symbol names bound in env and its ancestor scopes.
+func (env *Environment) BoundNames() []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for scope := env; scope != nil; scope = scope.parent {
+		for k := range scope.bindings {
+			if _, ok := seen[k]; !ok {
+				seen[k] = struct{}{}
+				out = append(out, k)
+			}
+		}
+	}
+	return out
+}
+
 // Set updates an existing binding in the nearest enclosing scope.
 func (env *Environment) Set(name string, value Expr) error {
 	scope, err := env.resolve(name)

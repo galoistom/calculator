@@ -825,6 +825,17 @@
     (set! editor-auto-indent-enabled (not editor-auto-indent-enabled))
     (editor-message! (if editor-auto-indent-enabled "Auto-indent mode enabled" "Auto-indent mode disabled"))))
 
+(define-command 'complete-at-point "Show completion popup at point using LSP, buffer words, and Scheme symbols (M-/ / M-TAB)."
+  (lambda () (editor-complete-at-point!)))
+
+(define-command 'dabbrev-expand "Complete symbol or word at point from open buffers and symbols (M-/)."
+  (lambda () (editor-complete-at-point!)))
+
+(define-command 'auto-complete-mode "Toggle automatic completion popup while typing."
+  (lambda ()
+    (let ((on (editor-set-auto-complete! (not (editor-auto-complete?)))))
+      (editor-message! (if on "Auto-complete mode enabled" "Auto-complete mode disabled")))))
+
 (define-command 'duplicate-line "Duplicate the current line directly below (C-.)."
   (lambda ()
     (if (editor-read-only?)
@@ -1509,6 +1520,7 @@
 (global-set-key! "C-/" 'undo)
 (global-set-key! "C-_" 'undo)
 (global-set-key! "C-." 'duplicate-line)
+(global-set-key! "M-/" 'dabbrev-expand)
 (global-set-key! "C-g" 'keyboard-quit)
 (global-set-key! "C-u" 'universal-argument)
 
