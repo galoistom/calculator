@@ -2,6 +2,7 @@ package editor
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -688,5 +689,100 @@ func TestEmacsTrailingEmptyLineAndNoTilde(t *testing.T) {
 	sessEmpty.Render()
 	if got := sessEmpty.Screen().CellAt(2, 0).Rune; got != '1' {
 		t.Fatalf("empty buffer row 0 gutter = %q, want '1'", got)
+	}
+}
+
+func TestWrappedLongLineSubRowScrollingAndVisibility(t *testing.T) {
+	longLine := strings.Repeat("abcd ", 60) + "TAILEND"
+	buf := NewBuffer("long.txt", "short\n"+longLine+"\nafter\n")
+	sess := NewSession(24, 8, buf)
+	sess.SetTruncateLines(false)
+	sess.SetWordWrap(true)
+
+	// Move point right before TAILEND near the bottom of wrapped line 1 (> vh=7 rows).
+	tailOff := strings.Index(buf.Text(), "TAILEND")
+	buf.SetPoint(tailOff)
+	sess.Render()
+
+	win := sess.ActiveWindow()
+	if win.ScrollTop != 1 || win.ScrollSubRow <= 0 {
+		t.Fatalf("expected ScrollTop=1 ScrollSubRow>0 for tall wrapped line, got top=%d sub=%d", win.ScrollTop, win.ScrollSubRow)
+	}
+	cx, cy, vis := sess.Screen().Cursor()
+	if !vis || cy < 0 || cy >= 7 {
+		t.Fatalf("expected cursor visible within viewport, got (%d,%d) vis=%v", cx, cy, vis)
+	}
+
+	// Render output on cursor row must contain TAILEND.
+	var rowStr strings.Builder
+	for x := 0; x < 24; x++ {
+		ch := sess.Screen().CellAt(x, cy).Rune
+		if ch == 0 {
+			ch = ' '
+		}
+		rowStr.WriteRune(ch)
+	}
+	if !strings.Contains(rowStr.String(), "TAILEND") {
+		t.Fatalf("cursor row %d = %q, want TAILEND", cy, rowStr.String())
+	}
+
+	// Mouse click on cursor cell maps back to tailOff (not line 0 / un-scrolled segment 0).
+	if off, ok := win.PosToOffset(cx, cy, true, false); !ok || off != tailOff {
+		t.Fatalf("PosToOffset(%d,%d) = (%d,%v), want (%d,true)", cx, cy, off, ok, tailOff)
+	}
+}
+
+func TestMessagesBufferPreservesPointMarkAndScrollDuringCopy(t *testing.T) {
+	sess := NewSession(40, 8, NewBuffer("work.scm", "(+ 1 2)\n"))
+	for i := 0; i < 12; i++ {
+		sess.SetMessage(fmt.Sprintf("msg %02d alpha", i))
+	}
+	longMsg := "ERROR-START " + strings.Repeat("detail-word ", 80) + "ERROR-END"
+	sess.SetMessage(longMsg)
+
+	mbuf := sess.OpenMessagesBuffer()
+	sess.Render()
+	cx, cy, vis := sess.Screen().Cursor()
+	if !vis || cy < 0 || cy >= 7 {
+		t.Fatalf("expected *Messages* cursor visible on open, got (%d,%d) vis=%v", cx, cy, vis)
+	}
+	// Screen must NOT be empty blank EOF when last message wraps longer than viewport.
+	var screenText strings.Builder
+	for r := 0; r < 7; r++ {
+		for x := 0; x < 40; x++ {
+			ch := sess.Screen().CellAt(x, r).Rune
+			if ch != 0 {
+				screenText.WriteRune(ch)
+			}
+		}
+		screenText.WriteByte('\n')
+	}
+	if !strings.Contains(screenText.String(), "ERROR-START") {
+		t.Fatalf("expected *Messages* screen to show ERROR-START instead of blank EOF, got %q", screenText.String())
+	}
+
+	// Scroll to msg 02, set mark, trigger multiple SetMessage calls ("Mark set", "Copied to clipboard").
+	msg2Off := strings.Index(mbuf.Text(), "msg 02 alpha")
+	mbuf.SetPoint(msg2Off)
+	sess.ActiveWindow().Point = msg2Off
+	sess.ActiveWindow().EnsureCursorVisible(true, false)
+	savedTop := sess.ActiveWindow().ScrollTop
+
+	mbuf.SetMark(msg2Off)
+	sess.SetMessage("Mark set")
+	mbuf.SetPoint(msg2Off + len("msg 02 alpha"))
+	sess.SetMessage("Copied to clipboard")
+
+	if !mbuf.MarkActive() {
+		t.Fatal("expected mark to remain active in *Messages* after SetMessage")
+	}
+	if got := mbuf.RegionText(); got != "msg 02 alpha" {
+		t.Fatalf("RegionText after SetMessage = %q, want %q", got, "msg 02 alpha")
+	}
+	if mbuf.Point() != msg2Off+len("msg 02 alpha") {
+		t.Fatalf("Point after SetMessage = %d, want %d", mbuf.Point(), msg2Off+len("msg 02 alpha"))
+	}
+	if sess.ActiveWindow().ScrollTop != savedTop {
+		t.Fatalf("ScrollTop moved from %d to %d after SetMessage", savedTop, sess.ActiveWindow().ScrollTop)
 	}
 }

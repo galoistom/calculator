@@ -2689,3 +2689,93 @@ func TestFontSizePrimitivesClampingAndCallback(t *testing.T) {
 		}
 	}
 }
+
+func TestCJPrefixEvalLastSexpSchemeEvalBufferGotoErrorAndMessagesCopy(t *testing.T) {
+	app := newTestEditorApp(t, "work.scm", "(define x 40)\n(+ x 2)\n")
+	defer app.Close()
+	sess := app.Session()
+
+	// Alias C-j -> C-x across global and mode keymaps.
+	dir := t.TempDir()
+	initPath := filepath.Join(dir, "init.scm")
+	src := "(let ((cx-map (alist-get editor-global-keymap \"C-x\")))\n" +
+		"  (if cx-map (set! editor-global-keymap (alist-set! editor-global-keymap \"C-j\" cx-map)) #f))\n" +
+		"(let loop ((rest editor-mode-keymaps))\n" +
+		"  (if (null? rest) #t\n" +
+		"      (let* ((entry (car rest)) (km (cdr entry)) (mcx (alist-get km \"C-x\")))\n" +
+		"        (if mcx (set-cdr! entry (alist-set! km \"C-j\" mcx)) #f)\n" +
+		"        (loop (cdr rest)))))\n"
+	if err := os.WriteFile(initPath, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.LoadInitFile(initPath); err != nil {
+		t.Fatalf("LoadInitFile: %v", err)
+	}
+
+	// 1. C-j C-e evaluates sexp before point in scheme-mode.
+	buf := sess.ActiveBuffer()
+	buf.SetPoint(buf.LineColToOffset(0, len("(define x 40)")))
+	sendKeys(app, "C-j", "C-e")
+	buf.SetPoint(buf.LineColToOffset(1, len("(+ x 2)")))
+	sendKeys(app, "C-j", "C-e")
+	if sess.Message() != "=> 42" {
+		t.Fatalf("C-j C-e message = %q, want '=> 42'", sess.Message())
+	}
+
+	// 2. C-c C-e runs eval-buffer in scheme-mode.
+	buf.SetReadOnly(false)
+	buf.Delete(0, buf.Len())
+	buf.Insert(0, "(define y 10)\n(* y 5)\n")
+	sendKeys(app, "C-c", "C-e")
+	if sess.Message() != "=> 50" {
+		t.Fatalf("C-c C-e message = %q, want '=> 50'", sess.Message())
+	}
+
+	// 3. C-c g and M-g e jump to Typed Scheme error (scheme-goto-error).
+	buf.Delete(0, buf.Len())
+	buf.Insert(0, "(define a 1)\n(ann 42 String)\n")
+	buf.SetPoint(0)
+	sendKeys(app, "C-c", "C-t")
+	if !strings.Contains(sess.Message(), "L2:") {
+		t.Fatalf("expected C-c C-t error on L2, got %q", sess.Message())
+	}
+	sendKeys(app, "C-c", "g")
+	if line := buf.OffsetToLine(buf.Point()); line != 1 {
+		t.Fatalf("after C-c g line = %d, want 1", line)
+	}
+	buf.SetPoint(0)
+	sendKeys(app, "M-g", "e")
+	if line := buf.OffsetToLine(buf.Point()); line != 1 {
+		t.Fatalf("after M-g e line = %d, want 1", line)
+	}
+
+	// 4. *Messages* buffer copy flow: C-h e, M-<, C-SPC, C-e, M-w copies line 0 without cursor jump.
+	sess.SetMessage("first-unique-log")
+	for i := 0; i < 20; i++ {
+		sess.SetMessage("filler-line")
+	}
+	sendKeys(app, "C-h", "e")
+	mbuf := sess.ActiveBuffer()
+	if mbuf.Name() != "*Messages*" {
+		t.Fatalf("expected *Messages*, got %q", mbuf.Name())
+	}
+	sendKeys(app, "M-<")
+	// Search forward to "first-unique-log" if earlier messages exist, or put cursor on that line.
+	targetOff := strings.Index(mbuf.Text(), "first-unique-log")
+	if targetOff < 0 {
+		t.Fatal("missing first-unique-log in *Messages*")
+	}
+	mbuf.SetPoint(targetOff)
+	sendKeys(app, "C-SPC") // triggers SetMessage("Mark set")
+	if !mbuf.MarkActive() || mbuf.Point() != targetOff {
+		t.Fatalf("expected mark & point preserved at %d after C-SPC, point=%d markActive=%v", targetOff, mbuf.Point(), mbuf.MarkActive())
+	}
+	sendKeys(app, "C-e")
+	sendKeys(app, "M-w") // copies selection and triggers SetMessage("Copied ...")
+	if len(app.killRing) == 0 || app.killRing[len(app.killRing)-1] != "first-unique-log" {
+		t.Fatalf("killRing top after M-w in *Messages* = %v, want %q", app.killRing, "first-unique-log")
+	}
+	if mbuf.Point() != targetOff+len("first-unique-log") {
+		t.Fatalf("Point jumped after M-w in *Messages*: got %d, want %d", mbuf.Point(), targetOff+len("first-unique-log"))
+	}
+}

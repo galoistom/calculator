@@ -25,6 +25,7 @@ type Window struct {
 	Buffer          *Buffer
 	Point           int
 	ScrollTop       int
+	ScrollSubRow    int
 	ScrollLeft      int
 	ShowLineNumbers bool
 	TruncateLines   bool
@@ -274,8 +275,17 @@ func (w *Window) VisibleLineRange(showModeLine, pagerMode bool) (topLine, endLin
 	used := 0
 	ln := topLine
 	for ln < lc && used < vh {
-		segs := computeWrapSegments(w.Buffer, ln, tw, w.TabWidth, w.WordWrap, vh-used)
-		used += len(segs) + inlineImageRows(w.Buffer, ln)
+		maxR := vh - used
+		startSub := 0
+		if ln == topLine && w.ScrollSubRow > 0 {
+			startSub = w.ScrollSubRow
+			maxR += startSub
+		}
+		segs := computeWrapSegments(w.Buffer, ln, tw, w.TabWidth, w.WordWrap, maxR)
+		if startSub >= len(segs) {
+			startSub = max(0, len(segs)-1)
+		}
+		used += (len(segs) - startSub) + inlineImageRows(w.Buffer, ln)
 		ln++
 	}
 	return topLine, ln
@@ -299,8 +309,17 @@ func (w *Window) IsOffsetVisible(line, offset int, showModeLine, pagerMode bool)
 	vh := w.ViewportHeight(showModeLine && !pagerMode)
 	used := 0
 	for ln := topLine; ln < line; ln++ {
-		segs := computeWrapSegments(w.Buffer, ln, tw, w.TabWidth, w.WordWrap, vh-used)
-		used += len(segs) + inlineImageRows(w.Buffer, ln)
+		maxR := vh - used
+		startSub := 0
+		if ln == topLine && w.ScrollSubRow > 0 {
+			startSub = w.ScrollSubRow
+			maxR += startSub
+		}
+		segs := computeWrapSegments(w.Buffer, ln, tw, w.TabWidth, w.WordWrap, maxR)
+		if startSub >= len(segs) {
+			startSub = max(0, len(segs)-1)
+		}
+		used += (len(segs) - startSub) + inlineImageRows(w.Buffer, ln)
 		if used >= vh {
 			return false
 		}
@@ -310,13 +329,22 @@ func (w *Window) IsOffsetVisible(line, offset int, showModeLine, pagerMode bool)
 	if relByte < 0 {
 		relByte = 0
 	}
-	segs := computeWrapSegments(w.Buffer, line, tw, w.TabWidth, w.WordWrap, vh-used)
+	maxR := vh - used
+	startSub := 0
+	if line == topLine && w.ScrollSubRow > 0 {
+		startSub = w.ScrollSubRow
+		maxR += startSub
+	}
+	segs := computeWrapSegments(w.Buffer, line, tw, w.TabWidth, w.WordWrap, maxR)
 	if len(segs) == 0 {
 		return false
 	}
+	if startSub >= len(segs) {
+		startSub = len(segs) - 1
+	}
 	last := segs[len(segs)-1]
 	lineLen := lineEnd - lineStart
-	return relByte < last.endByte || (last.endByte == lineLen && relByte <= lineLen)
+	return relByte >= segs[startSub].startByte && (relByte < last.endByte || (last.endByte == lineLen && relByte <= lineLen))
 }
 
 type wrapSegment struct {
@@ -810,6 +838,7 @@ func (w *Window) EnsureCursorVisible(showModeLine, pagerMode bool) {
 	}
 
 	if w.TruncateLines {
+		w.ScrollSubRow = 0
 		if line < w.ScrollTop {
 			w.ScrollTop = line
 		} else if buf.InlineImagesEnabled && len(buf.InlineImages) > 0 {
@@ -847,40 +876,100 @@ func (w *Window) EnsureCursorVisible(showModeLine, pagerMode bool) {
 
 	// Soft-wrapped mode: horizontal scroll is always 0.
 	w.ScrollLeft = 0
-	if line < w.ScrollTop {
-		w.ScrollTop = line
-		return
+	if w.ScrollSubRow < 0 {
+		w.ScrollSubRow = 0
 	}
 	textW := w.TextWidth(pagerMode)
 	tabW := w.tabWidth()
+	lineStart, _ := buf.LineBounds(line)
+	relPoint := w.Point - lineStart
+	curMaxRows := vh*2 + 4
+	if textW > 0 {
+		if needed := (relPoint*max(tabW, 2))/textW*2 + vh + 4; needed > curMaxRows {
+			if needed > 10000 {
+				needed = 10000
+			}
+			curMaxRows = needed
+		}
+	}
+	curSegs := computeWrapSegments(buf, line, textW, tabW, w.WordWrap, curMaxRows)
+	subRow := len(curSegs) - 1
+	if subRow < 0 {
+		subRow = 0
+	}
+	for i, seg := range curSegs {
+		if relPoint < seg.endByte || i == len(curSegs)-1 {
+			subRow = i
+			break
+		}
+	}
+
+	if line < w.ScrollTop {
+		w.ScrollTop = line
+		w.ScrollSubRow = subRow
+		return
+	}
+	if line == w.ScrollTop {
+		if w.ScrollSubRow >= len(curSegs) {
+			w.ScrollSubRow = max(0, len(curSegs)-1)
+		}
+		if subRow < w.ScrollSubRow {
+			w.ScrollSubRow = subRow
+		} else if subRow >= w.ScrollSubRow+vh {
+			w.ScrollSubRow = subRow - vh + 1
+		}
+		return
+	}
+
 	// Ensure we don't scan unboundedly if line is far below ScrollTop.
 	if line-w.ScrollTop >= vh {
 		w.ScrollTop = line - vh + 1
+		w.ScrollSubRow = 0
 	}
-	for {
+	for w.ScrollTop < line {
 		rowsUsed := 0
+		var topSegs []wrapSegment
 		for l := w.ScrollTop; l < line; l++ {
-			segs := computeWrapSegments(buf, l, textW, tabW, w.WordWrap, vh+1)
-			rowsUsed += len(segs) + inlineImageRows(buf, l)
+			maxR := vh + 1
+			if l == w.ScrollTop && w.ScrollSubRow > 0 {
+				maxR = vh + w.ScrollSubRow + 1
+			}
+			segs := computeWrapSegments(buf, l, textW, tabW, w.WordWrap, maxR)
+			startSub := 0
+			if l == w.ScrollTop {
+				topSegs = segs
+				if w.ScrollSubRow > 0 {
+					startSub = min(w.ScrollSubRow, max(0, len(segs)-1))
+				}
+			}
+			rowsUsed += (len(segs) - startSub) + inlineImageRows(buf, l)
 			if rowsUsed >= vh {
 				break
 			}
 		}
-		// Find which wrapped sub-row within `line` contains w.Point.
-		lineStart, _ := buf.LineBounds(line)
-		relPoint := w.Point - lineStart
-		curSegs := computeWrapSegments(buf, line, textW, tabW, w.WordWrap, vh*2+4)
-		subRow := len(curSegs) - 1
-		for i, seg := range curSegs {
-			if relPoint < seg.endByte || i == len(curSegs)-1 {
-				subRow = i
+		if rowsUsed+subRow < vh {
+			break
+		}
+		if w.ScrollTop == line-1 && len(topSegs) > 0 {
+			curStart := min(w.ScrollSubRow, len(topSegs)-1)
+			excess := rowsUsed + subRow - (vh - 1)
+			if excess > 0 && curStart+excess < len(topSegs) {
+				w.ScrollSubRow = curStart + excess
 				break
 			}
 		}
-		if rowsUsed+subRow < vh || w.ScrollTop >= line {
-			break
-		}
 		w.ScrollTop++
+		w.ScrollSubRow = 0
+	}
+	if w.ScrollTop == line {
+		if w.ScrollSubRow >= len(curSegs) {
+			w.ScrollSubRow = max(0, len(curSegs)-1)
+		}
+		if subRow < w.ScrollSubRow {
+			w.ScrollSubRow = subRow
+		} else if subRow >= w.ScrollSubRow+vh {
+			w.ScrollSubRow = subRow - vh + 1
+		}
 	}
 }
 
@@ -930,17 +1019,27 @@ func (w *Window) PosToOffset(col, row int, showModeLine, pagerMode bool) (int, b
 		return buf.Len(), true
 	}
 
-	// Soft-wrapped mode: walk wrapped visual rows from ScrollTop.
+	// Soft-wrapped mode: walk wrapped visual rows from ScrollTop/ScrollSubRow.
 	textW := w.TextWidth(pagerMode)
 	tabW := w.tabWidth()
 	curRow := 0
 	for lineIdx := w.ScrollTop; lineIdx < totalLines && curRow <= relRow; lineIdx++ {
-		segs := computeWrapSegments(buf, lineIdx, textW, tabW, w.WordWrap, vh+1)
-		if curRow+len(segs) > relRow {
-			seg := segs[relRow-curRow]
+		maxR := vh + 1
+		startSub := 0
+		if lineIdx == w.ScrollTop && w.ScrollSubRow > 0 {
+			startSub = w.ScrollSubRow
+			maxR += startSub
+		}
+		segs := computeWrapSegments(buf, lineIdx, textW, tabW, w.WordWrap, maxR)
+		if startSub >= len(segs) {
+			startSub = max(0, len(segs)-1)
+		}
+		visSegs := segs[startSub:]
+		if curRow+len(visSegs) > relRow {
+			seg := visSegs[relRow-curRow]
 			return visualColToLineOffset(buf, lineIdx, seg.startByte, seg.endByte, relCol, tabW), true
 		}
-		curRow += len(segs)
+		curRow += len(visSegs)
 		imgRows := inlineImageRows(buf, lineIdx)
 		if relRow < curRow+imgRows {
 			lineStart, _ := buf.LineBounds(lineIdx)
@@ -1209,9 +1308,19 @@ func renderWindowPane(
 				continue
 			}
 			lineStart, lineEnd := buf.LineBounds(lineIdx)
-			segs := computeWrapSegments(buf, lineIdx, textW, tabW, w.WordWrap, vh-row)
+			maxR := vh - row
+			startSub := 0
+			if lineIdx == w.ScrollTop && w.ScrollSubRow > 0 {
+				startSub = w.ScrollSubRow
+				maxR += startSub
+			}
+			segs := computeWrapSegments(buf, lineIdx, textW, tabW, w.WordWrap, maxR)
+			if startSub >= len(segs) {
+				startSub = max(0, len(segs)-1)
+			}
 			relPoint := w.Point - lineStart
-			for sIdx, seg := range segs {
+			for sIdx := startSub; sIdx < len(segs); sIdx++ {
+				seg := segs[sIdx]
 				if row >= vh {
 					break
 				}
@@ -1787,6 +1896,7 @@ func (s *Session) splitActiveWindow(dir splitDir) *Window {
 		Buffer:          cur.Buffer,
 		Point:           cur.Point,
 		ScrollTop:       cur.ScrollTop,
+		ScrollSubRow:    cur.ScrollSubRow,
 		ScrollLeft:      cur.ScrollLeft,
 		ShowLineNumbers: cur.ShowLineNumbers,
 		TruncateLines:   cur.TruncateLines,

@@ -110,7 +110,7 @@
 (define-command 'scheme-check-types "Type-check the current Scheme buffer without running side effects (C-c C-t)."
   (lambda () (run-scheme-type-check "")))
 
-(define-command 'scheme-goto-error "Jump to the line and column of the last Typed Scheme error (C-c C-e)."
+(define-command 'scheme-goto-error "Jump to the line and column of the last Typed Scheme error (C-c g / M-g e)."
   (lambda ()
     (if editor-last-type-error
         (let* ((line (car editor-last-type-error))
@@ -131,7 +131,7 @@
                 (editor-message! (string-append "=> " (cadr res)))
                 (editor-message! (string-append "Eval error: " (cadr res)))))))))
 
-(define-command 'eval-buffer "Evaluate the entire current buffer on the bytecode VM."
+(define-command 'eval-buffer "Evaluate the entire current buffer on the bytecode VM (C-c C-e)."
   (lambda ()
     (let ((src (editor-buffer-text)))
       (if (= (string-length (string-trim src)) 0)
@@ -325,7 +325,10 @@
 (mode-set-key! 'messages-mode "n" 'next-line)
 (mode-set-key! 'messages-mode "p" 'previous-line)
 
-;; scheme-mode bindings
-(mode-cx-set-key! 'scheme-mode "C-e" 'eval-last-sexp)
+;; Scheme & scheme-mode bindings
+;; Bind C-x C-e globally so C-j -> C-x prefix aliases inherit eval-last-sexp cleanly.
+(cx-set-key! "C-e" 'eval-last-sexp)
 (mode-cc-set-key! 'scheme-mode "C-t" 'scheme-check-types)
-(mode-cc-set-key! 'scheme-mode "C-e" 'scheme-goto-error)
+(mode-cc-set-key! 'scheme-mode "C-e" 'eval-buffer)
+(mode-cc-set-key! 'scheme-mode "g" 'scheme-goto-error)
+(mode-set-key! 'scheme-mode "M-g e" 'scheme-goto-error)

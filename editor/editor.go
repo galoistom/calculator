@@ -1231,6 +1231,7 @@ func (s *Session) AddBuffer(buf *Buffer) {
 		w.Buffer = buf
 		w.Point = buf.Point()
 		w.ScrollTop = 0
+		w.ScrollSubRow = 0
 		w.ScrollLeft = 0
 		w.EnsureCursorVisible(s.ShowModeLine, s.PagerMode)
 		s.frame.ScrollLine = w.ScrollTop
@@ -1276,6 +1277,7 @@ func (s *Session) SwitchBufferByIndex(idx int) bool {
 	if w := s.ActiveWindow(); w != nil {
 		w.Buffer = buf
 		w.Point = buf.Point()
+		w.ScrollSubRow = 0
 		w.EnsureCursorVisible(s.ShowModeLine, s.PagerMode)
 		s.frame.ScrollLine = w.ScrollTop
 		s.frame.ScrollCol = w.ScrollLeft
@@ -1447,6 +1449,7 @@ func (s *Session) KillBuffer(name string) bool {
 			w.Buffer = replacement
 			w.Point = replacement.Point()
 			w.ScrollTop = 0
+			w.ScrollSubRow = 0
 			w.ScrollLeft = 0
 		}
 	}
@@ -1681,30 +1684,175 @@ func (s *Session) messagesText() string {
 	return strings.Join(s.messageLog, "\n") + "\n"
 }
 
+func messagesEndPoint(b *Buffer) int {
+	if b == nil || b.Len() == 0 {
+		return 0
+	}
+	lc := b.LineCount()
+	if lc >= 2 && b.Line(lc-1) == "" {
+		start, _ := b.LineBounds(lc - 2)
+		return start
+	}
+	start, _ := b.LineBounds(lc - 1)
+	return start
+}
+
 func (s *Session) syncMessagesBuffer(b *Buffer, moveToEnd bool) {
 	if b == nil {
 		return
 	}
-	atEnd := moveToEnd || b.Point() >= b.Len()
-	text := s.messagesText()
-	wasRO := b.ReadOnly()
-	b.SetReadOnly(false)
-	b.Delete(0, b.Len())
-	if text != "" {
-		b.Insert(0, text)
+	oldText := b.Text()
+	oldLen := len(oldText)
+	oldPt := b.Point()
+	oldMark, oldMarkActive := b.Mark()
+	activeWin := s.ActiveWindow()
+
+	type winSnapshot struct {
+		win     *Window
+		point   int
+		top     int
+		subRow  int
+		left    int
+		isFloat bool
 	}
-	if atEnd {
-		b.SetPoint(b.Len())
-	} else if b.Point() > b.Len() {
-		b.SetPoint(b.Len())
+	var snaps []winSnapshot
+	for _, w := range s.Windows() {
+		if w != nil && w.Buffer == b {
+			pt := w.Point
+			if w == activeWin {
+				pt = oldPt
+			}
+			snaps = append(snaps, winSnapshot{win: w, point: pt, top: w.ScrollTop, subRow: w.ScrollSubRow, left: w.ScrollLeft})
+		}
 	}
-	b.MarkSaved()
-	b.SetReadOnly(wasRO)
-	if w := s.ActiveWindow(); w != nil && w.Buffer == b {
-		w.Point = b.Point()
-		w.EnsureCursorVisible(s.ShowModeLine, s.PagerMode)
-		s.frame.ScrollLine = w.ScrollTop
-		s.frame.ScrollCol = w.ScrollLeft
+	if s.floatWin != nil && s.floatWin.Buffer == b {
+		pt := s.floatWin.Point
+		if s.floatWin == activeWin {
+			pt = oldPt
+		}
+		snaps = append(snaps, winSnapshot{win: s.floatWin, point: pt, top: s.floatWin.ScrollTop, subRow: s.floatWin.ScrollSubRow, left: s.floatWin.ScrollLeft, isFloat: true})
+	}
+
+	newText := s.messagesText()
+	trimBytes := 0
+	prefixMatch := strings.HasPrefix(newText, oldText)
+	if newText != oldText {
+		wasRO := b.ReadOnly()
+		b.SetReadOnly(false)
+		if prefixMatch {
+			b.Insert(oldLen, newText[oldLen:])
+		} else {
+			for off := 0; off < oldLen; {
+				nl := strings.IndexByte(oldText[off:], '\n')
+				if nl < 0 {
+					break
+				}
+				nextOff := off + nl + 1
+				if strings.HasPrefix(newText, oldText[nextOff:]) {
+					trimBytes = nextOff
+					break
+				}
+				off = nextOff
+			}
+			if trimBytes > 0 {
+				b.Delete(0, trimBytes)
+				rem := b.Len()
+				if rem < len(newText) {
+					b.Insert(rem, newText[rem:])
+				}
+			} else {
+				b.Delete(0, oldLen)
+				if newText != "" {
+					b.Insert(0, newText)
+				}
+			}
+		}
+		b.MarkSaved()
+		b.SetReadOnly(wasRO)
+	}
+
+	shiftPos := func(pos int) int {
+		if trimBytes > 0 {
+			pos -= trimBytes
+		}
+		if pos < 0 {
+			return 0
+		}
+		if pos > b.Len() {
+			return b.Len()
+		}
+		return pos
+	}
+
+	endPt := messagesEndPoint(b)
+	activeShowingB := activeWin != nil && activeWin.Buffer == b
+	maxLine := max(0, b.LineCount()-1)
+
+	if moveToEnd {
+		b.ClearMark()
+		b.SetPoint(endPt)
+	} else if activeShowingB {
+		// Never yank cursor, selection mark, or scroll while user is actively viewing/copying *Messages*.
+		b.SetPoint(shiftPos(oldPt))
+		if oldMarkActive {
+			b.SetMark(shiftPos(oldMark))
+		} else {
+			b.ClearMark()
+		}
+	} else {
+		if !oldMarkActive && oldPt >= oldLen {
+			b.SetPoint(endPt)
+		} else {
+			b.SetPoint(shiftPos(oldPt))
+		}
+		if oldMarkActive {
+			b.SetMark(shiftPos(oldMark))
+		} else {
+			b.ClearMark()
+		}
+	}
+
+	for _, snap := range snaps {
+		w := snap.win
+		isAct := w == activeWin
+		if moveToEnd && isAct {
+			w.Point = endPt
+			w.ScrollSubRow = 0
+			w.EnsureCursorVisible(s.ShowModeLine && !snap.isFloat, s.PagerMode && !snap.isFloat)
+			s.frame.ScrollLine = w.ScrollTop
+			s.frame.ScrollCol = w.ScrollLeft
+			continue
+		}
+		if !moveToEnd && isAct {
+			w.Point = b.Point()
+			top := snap.top
+			if top < 0 {
+				top = 0
+			}
+			if top > maxLine {
+				top = maxLine
+			}
+			w.ScrollTop = top
+			w.ScrollSubRow = snap.subRow
+			w.ScrollLeft = snap.left
+			s.frame.ScrollLine = w.ScrollTop
+			s.frame.ScrollCol = w.ScrollLeft
+			continue
+		}
+		if !isAct && !oldMarkActive && snap.point >= oldLen {
+			w.Point = endPt
+			w.ScrollSubRow = 0
+			w.EnsureCursorVisible(s.ShowModeLine && !snap.isFloat, s.PagerMode && !snap.isFloat)
+			continue
+		}
+		w.Point = shiftPos(snap.point)
+		top := snap.top
+		if top > maxLine {
+			top = maxLine
+		}
+		w.ScrollTop = top
+		w.ScrollSubRow = snap.subRow
+		w.ScrollLeft = snap.left
 	}
 }
 
@@ -1726,10 +1874,11 @@ func (s *Session) OpenMessagesBuffer() *Buffer {
 	b := NewBuffer("*Messages*", s.messagesText())
 	b.SetReadOnly(true)
 	b.MarkSaved()
-	b.SetPoint(b.Len())
+	b.SetPoint(messagesEndPoint(b))
 	s.AddBuffer(b)
 	if w := s.ActiveWindow(); w != nil && w.Buffer == b {
 		w.Point = b.Point()
+		w.ScrollSubRow = 0
 		w.EnsureCursorVisible(s.ShowModeLine, s.PagerMode)
 		s.frame.ScrollLine = w.ScrollTop
 		s.frame.ScrollCol = w.ScrollLeft
@@ -2103,6 +2252,7 @@ func (s *Session) handleMouse(me MouseEvent) bool {
 			newTop = maxLine
 		}
 		w.ScrollTop = newTop
+		w.ScrollSubRow = 0
 
 		// Keep cursor inside the scrolled viewport so EnsureCursorVisible doesn't snap back.
 		hasML := s.windowHasModeLine(w)

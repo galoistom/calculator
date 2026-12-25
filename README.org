@@ -180,11 +180,21 @@ Reload at runtime with =M-x load-init-file=. User init files are automatically c
   (lambda () (editor-load-init-file!)))
 (global-set-key! "C-c r" 'reload-config)
 
-;; Reuse the entire C-x prefix tree under C-j (place after custom cx-set-key! calls)
+;; Reuse the entire C-x prefix tree under C-j (global + major modes, place after custom cx-set-key! calls)
 (let ((cx-map (alist-get editor-global-keymap "C-x")))
   (if cx-map
-      (set! editor-global-keymap (alist-set editor-global-keymap "C-j" cx-map))
+      (set! editor-global-keymap (alist-set! editor-global-keymap "C-j" cx-map))
       #f))
+(let loop ((rest editor-mode-keymaps))
+  (if (null? rest)
+      #t
+      (let* ((entry (car rest))
+             (km (cdr entry))
+             (mcx (alist-get km "C-x")))
+        (if mcx
+            (set-cdr! entry (alist-set! km "C-j" mcx))
+            #f)
+        (loop (cdr rest)))))
 #+end_src
 
 * Bytecode VM, Precompiled =.sbc= & Performance
