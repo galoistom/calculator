@@ -111,25 +111,42 @@
         (eshell-popup-close!)
         (editor-message! "Not in *eshell*"))))
 
-(define-command 'eshell "Open or switch to the interactive *eshell* buffer (C-c e / M-x eshell)."
+(define (eshell-new-buffer-name)
+  (let ((bufs (editor-list-buffers)))
+    (let loop ((n 2))
+      (let ((cand (string-append "*eshell*<" (number->string n) ">")))
+        (if (member cand bufs)
+            (loop (+ n 1))
+            cand)))))
+
+(define (eshell-start-buffer! buf-name start-dir)
+  (editor-new-buffer! buf-name "")
+  (eshell-init! start-dir)
+  (eshell-emit-prompt!)
+  (editor-init-mode!)
+  (editor-message! (string-append "Started " buf-name " (C-t search history, M-p/M-n cycle, C-c C-c interrupt)")))
+
+(define-command 'eshell "Open or switch to *eshell* (C-u C-c e or C-c e inside eshell opens a new *eshell*<N>)."
   (lambda ()
     (if (editor-float-buffer-visible?)
         (editor-float-buffer-close!)
         #f)
-    (if (member "*eshell*" (editor-list-buffers))
-        (begin
-          (editor-switch-buffer! "*eshell*")
-          (editor-init-mode!)
-          (editor-message! "Switched to *eshell*"))
-        (let ((start-dir (let ((p (editor-buffer-path)))
-                           (if (> (string-length p) 0)
-                               (editor-path-dir p)
-                               (editor-cwd)))))
-          (editor-new-buffer! "*eshell*" "")
-          (eshell-init! start-dir)
-          (eshell-emit-prompt!)
-          (editor-init-mode!)
-          (editor-message! "Started *eshell* (M-p/M-n history, C-p/C-n move, C-c C-c interrupt)")))))
+    (let* ((cur (editor-buffer-name))
+           (in-eshell? (or (string=? cur "*eshell*")
+                           (string-starts-with? cur "*eshell*<")))
+           (start-dir (let ((p (editor-buffer-path)))
+                        (if (> (string-length p) 0)
+                            (editor-path-dir p)
+                            (editor-cwd)))))
+      (cond
+       ((or (prefix-arg-present?) in-eshell?)
+        (eshell-start-buffer! (eshell-new-buffer-name) start-dir))
+       ((member "*eshell*" (editor-list-buffers))
+        (editor-switch-buffer! "*eshell*")
+        (editor-init-mode!)
+        (editor-message! "Switched to *eshell*"))
+       (else
+        (eshell-start-buffer! "*eshell*" start-dir))))))
 
 (define-command 'eshell-send-input "Execute command at eshell prompt, or copy earlier line to bottom prompt (RET)."
   (lambda ()
@@ -222,36 +239,37 @@
           (eshell-replace-input! nxt)
           (editor-message! "End of history")))))
 
-(define-command 'eshell-backspace "Delete backward char while respecting eshell prompt boundary (DEL)."
+(define-command 'eshell-backspace "Delete backward char while respecting eshell prompt boundary and auto-pairs (DEL)."
   (lambda ()
     (let ((pt (editor-point))
           (poff (eshell-prompt-offset)))
       (if (> pt poff)
-          (editor-delete-backward!)
+          (if (and editor-auto-pair-enabled
+                   (= (current-prefix-arg) 1)
+                   (editor-auto-pair-backspace!))
+              #t
+              (editor-delete-backward!))
           (editor-message! "At prompt boundary")))))
 
-(define-command 'eshell-complete-input "Complete command or path token at eshell prompt (TAB)."
+(define-command 'eshell-history-search "Search and recall eshell command history with fuzzy popup (C-t)."
   (lambda ()
-    (let* ((input (eshell-current-input))
-           (res (eshell-complete input))
-           (prefix (car res))
-           (cands (cadr res))
-           (n (length cands))
-           (in-len (string-length input))
-           (p-len (string-length prefix))
-           (base (if (>= in-len p-len) (substring input 0 (- in-len p-len)) "")))
-      (cond
-       ((= n 0)
-        (editor-message! "No completions"))
-       ((= n 1)
-        (eshell-replace-input! (string-append base (car cands))))
-       (else
-        (let ((lcp (ido-common-prefix cands)))
-          (if (> (string-length lcp) p-len)
-              (eshell-replace-input! (string-append base lcp))
-              #f)
-          (editor-message!
-           (string-append "Completions: " (join-key-sequence (ed-take cands 8))))))))))
+    (let ((hist (eshell-history)))
+      (if (null? hist)
+          (editor-message! "Eshell history is empty")
+          (ido-start!
+           "Eshell history: "
+           (lambda () (eshell-history))
+           (lambda (chosen)
+             (if (and (string? chosen) (> (string-length chosen) 0))
+                 (eshell-replace-input! chosen)
+                 #f))
+           (list (cons 'category 'eshell-history)
+                 (cons 'initial (eshell-current-input))
+                 (cons 'popup-open? #t)))))))
+
+(define-command 'eshell-complete-input "Complete command, env var, Scheme expr, or path at eshell prompt (TAB)."
+  (lambda ()
+    (editor-complete-at-point!)))
 
 (define-command 'eshell-interrupt "Interrupt the active async eshell subprocess (C-c C-c)."
   (lambda ()
@@ -267,6 +285,7 @@
 ;; eshell-mode bindings (deliberately preserving C-p/C-n/C-f/C-b/C-s/C-r/C-o/M-w!)
 (mode-set-key! 'eshell-mode "RET" 'eshell-send-input)
 (mode-set-key! 'eshell-mode "C-a" 'eshell-bol)
+(mode-set-key! 'eshell-mode "C-t" 'eshell-history-search)
 (mode-set-key! 'eshell-mode "M-p" 'eshell-previous-input)
 (mode-set-key! 'eshell-mode "M-n" 'eshell-next-input)
 (mode-set-key! 'eshell-mode "TAB" 'eshell-complete-input)

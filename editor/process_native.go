@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -411,4 +412,131 @@ func classifyWaitResult(ctxErr, waitErr error) (exitCode int, err error) {
 		return exitCode, ctxErr
 	}
 	return exitCode, waitErr
+}
+
+type eshellCmdCacheEntry struct {
+	exists bool
+	at     time.Time
+}
+
+var (
+	eshellCmdCacheMu sync.Mutex
+	eshellCmdCache   = make(map[string]eshellCmdCacheEntry)
+)
+
+func eshellCommandExists(cmd string) bool {
+	if cmd == "" || strings.ContainsAny(cmd, " \t\r\n") {
+		return false
+	}
+	now := time.Now()
+	eshellCmdCacheMu.Lock()
+	if ent, ok := eshellCmdCache[cmd]; ok && now.Sub(ent.at) < 5*time.Second {
+		eshellCmdCacheMu.Unlock()
+		return ent.exists
+	}
+	eshellCmdCacheMu.Unlock()
+
+	_, err := exec.LookPath(cmd)
+	exists := err == nil
+
+	eshellCmdCacheMu.Lock()
+	if len(eshellCmdCache) > 512 {
+		clear(eshellCmdCache)
+	}
+	eshellCmdCache[cmd] = eshellCmdCacheEntry{exists: exists, at: now}
+	eshellCmdCacheMu.Unlock()
+	return exists
+}
+
+var (
+	eshellPathCacheMu  sync.Mutex
+	eshellPathCacheVal struct {
+		pathEnv string
+		at      time.Time
+		cmds    []string
+	}
+)
+
+// eshellPathCommands returns cached deduplicated executable names from $PATH.
+func eshellPathCommands() []string {
+	pathEnv := os.Getenv("PATH")
+	now := time.Now()
+	eshellPathCacheMu.Lock()
+	if eshellPathCacheVal.pathEnv == pathEnv && !eshellPathCacheVal.at.IsZero() && now.Sub(eshellPathCacheVal.at) < 10*time.Second {
+		out := append([]string(nil), eshellPathCacheVal.cmds...)
+		eshellPathCacheMu.Unlock()
+		return out
+	}
+	eshellPathCacheMu.Unlock()
+
+	seen := make(map[string]struct{}, 512)
+	var cmds []string
+	for _, dir := range filepath.SplitList(pathEnv) {
+		if dir == "" {
+			continue
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if name == "" {
+				continue
+			}
+			if _, ok := seen[name]; ok {
+				continue
+			}
+			if entry.IsDir() {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil {
+				continue
+			}
+			// Resolve symlink target before checking directory/executable bits.
+			if info.Mode()&os.ModeSymlink != 0 {
+				statInfo, err := os.Stat(filepath.Join(dir, name))
+				if err != nil || statInfo.IsDir() {
+					continue
+				}
+				info = statInfo
+			}
+			if info.IsDir() {
+				continue
+			}
+			if runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
+				continue
+			}
+			seen[name] = struct{}{}
+			cmds = append(cmds, name)
+		}
+	}
+
+	eshellPathCacheMu.Lock()
+	eshellPathCacheVal.pathEnv = pathEnv
+	eshellPathCacheVal.at = time.Now()
+	eshellPathCacheVal.cmds = cmds
+	out := append([]string(nil), cmds...)
+	eshellPathCacheMu.Unlock()
+	return out
+}
+
+// eshellEnvNames returns deduplicated environment variable names from os.Environ().
+func eshellEnvNames() []string {
+	environ := os.Environ()
+	seen := make(map[string]struct{}, len(environ))
+	names := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok || k == "" {
+			continue
+		}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		names = append(names, k)
+	}
+	return names
 }

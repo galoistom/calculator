@@ -75,6 +75,7 @@ func (a *EditorApp) Close() {
 	a.eshellMu.Unlock()
 	for _, es := range eshells {
 		if es != nil {
+			es.SaveHistory()
 			es.Interrupt()
 		}
 	}

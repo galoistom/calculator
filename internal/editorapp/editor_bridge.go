@@ -783,6 +783,11 @@ func (a *EditorApp) getOrCreateEshell(buf *editor.Buffer, dir string) *editor.Es
 		}
 	}
 	es := editor.NewEshellSession(dir)
+	if !a.noInitFile {
+		if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+			es.SetHistoryFile(filepath.Join(cacheDir, "calculator", "eshell_history"))
+		}
+	}
 	a.eshellSessions[buf] = es
 	return es
 }
@@ -3429,6 +3434,18 @@ func (a *EditorApp) registerPrimitives() {
 			es.ResetHistoryCursor()
 		}
 		return okSym, nil
+	})
+	scheme.Primitive(env, "eshell-history", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		es := a.getOrCreateEshell(a.session.ActiveBuffer(), "")
+		if es == nil {
+			return scheme.Nil{}, nil
+		}
+		hist := es.HistoryNewestFirst()
+		items := make([]scheme.Expr, len(hist))
+		for i, h := range hist {
+			items[i] = scheme.NewString(h)
+		}
+		return scheme.MakeList(items...), nil
 	})
 	scheme.Primitive(env, "eshell-run-builtin", 1, func(args []scheme.Expr) (scheme.Expr, error) {
 		cmd, err := expectString("eshell-run-builtin", args[0])

@@ -772,15 +772,18 @@ var eshellBuiltins = []string{"cd", "clear", "exit", "pwd"}
 // EshellSession manages state for an Emacs-style eshell buffer: working directory,
 // active prompt byte offset, command history, built-in commands, token completion,
 // and the currently running foreground AsyncProcess.
+const EshellMaxHistorySize = 1024
+
 type EshellSession struct {
 	mu           sync.Mutex
 	cwd          string
 	prevCwd      string
 	promptOffset int
 
-	history    []string
-	histIdx    int
-	savedInput string
+	history     []string
+	histIdx     int
+	savedInput  string
+	historyFile string
 
 	activeProc *AsyncProcess
 }
@@ -910,19 +913,103 @@ func (s *EshellSession) History() []string {
 	return out
 }
 
-// AddHistory records a non-empty command in history (deduplicating consecutive
-// identical entries) and resets the history navigation cursor.
+// HistoryNewestFirst returns a copy of the recorded command history ordered most-recent first.
+func (s *EshellSession) HistoryNewestFirst() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(s.history)
+	if n == 0 {
+		return nil
+	}
+	out := make([]string, n)
+	for i := 0; i < n; i++ {
+		out[i] = s.history[n-1-i]
+	}
+	return out
+}
+
+func appendEshellHistoryLocked(hist []string, trimmed string) []string {
+	if trimmed == "" {
+		return hist
+	}
+	filtered := hist[:0]
+	for _, h := range hist {
+		if h != trimmed {
+			filtered = append(filtered, h)
+		}
+	}
+	filtered = append(filtered, trimmed)
+	if len(filtered) > EshellMaxHistorySize {
+		excess := len(filtered) - EshellMaxHistorySize
+		trimmedCopy := make([]string, EshellMaxHistorySize)
+		copy(trimmedCopy, filtered[excess:])
+		filtered = trimmedCopy
+	}
+	return filtered
+}
+
+// SetHistoryFile binds path for persistent eshell history and loads existing entries.
+func (s *EshellSession) SetHistoryFile(path string) {
+	if path == "" {
+		return
+	}
+	s.mu.Lock()
+	s.historyFile = path
+	data, err := os.ReadFile(path)
+	if err == nil && len(data) > 0 {
+		var loaded []string
+		for _, line := range strings.Split(string(data), "\n") {
+			if trimmed := strings.TrimSpace(line); trimmed != "" {
+				loaded = appendEshellHistoryLocked(loaded, trimmed)
+			}
+		}
+		for _, cur := range s.history {
+			loaded = appendEshellHistoryLocked(loaded, cur)
+		}
+		s.history = loaded
+		s.histIdx = len(s.history)
+	}
+	s.mu.Unlock()
+}
+
+// SaveHistory persists recorded history lines to the configured history file if any.
+func (s *EshellSession) SaveHistory() {
+	s.mu.Lock()
+	path := s.historyFile
+	var payload string
+	if path != "" && len(s.history) > 0 {
+		payload = strings.Join(s.history, "\n") + "\n"
+	}
+	s.mu.Unlock()
+	if path == "" || payload == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
+		_ = os.WriteFile(path, []byte(payload), 0o600)
+	}
+}
+
+// AddHistory records a non-empty command in history (ignoring duplicates globally,
+// capped at EshellMaxHistorySize) and resets the history navigation cursor.
 func (s *EshellSession) AddHistory(cmd string) {
 	trimmed := strings.TrimSpace(cmd)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if trimmed != "" {
-		if len(s.history) == 0 || s.history[len(s.history)-1] != trimmed {
-			s.history = append(s.history, trimmed)
-		}
+		s.history = appendEshellHistoryLocked(s.history, trimmed)
 	}
 	s.histIdx = len(s.history)
 	s.savedInput = ""
+	path := s.historyFile
+	var payload string
+	if path != "" && trimmed != "" && len(s.history) > 0 {
+		payload = strings.Join(s.history, "\n") + "\n"
+	}
+	s.mu.Unlock()
+	if path != "" && payload != "" {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
+			_ = os.WriteFile(path, []byte(payload), 0o600)
+		}
+	}
 }
 
 // HistoryPrev moves backward in history, saving currentInput when starting traversal.
@@ -1118,40 +1205,50 @@ func parseSimpleCommand(cmd string) (args []string, simple bool) {
 	return args, len(args) > 0
 }
 
-// CompleteToken computes TAB completion candidates for the token at the end of input,
-// completing built-in commands (when on the first token) and file/directory paths
-// relative to Cwd(). Returns the active token prefix and sorted matching candidates.
-func (s *EshellSession) CompleteToken(input string) (prefix string, candidates []string) {
-	// Extract the trailing whitespace-delimited token and determine if it is the first token.
-	lastSpace := strings.LastIndexAny(input, " \t")
-	isFirstToken := false
-	if lastSpace < 0 {
-		prefix = input
-		isFirstToken = true
-	} else {
-		prefix = input[lastSpace+1:]
-		isFirstToken = strings.TrimSpace(input[:lastSpace]) == ""
-	}
+// EshellPathCommands returns cached executable command names available on $PATH.
+func EshellPathCommands() []string {
+	cmds := eshellPathCommands()
+	sort.Strings(cmds)
+	return cmds
+}
 
-	cwd := s.Cwd()
-	seen := make(map[string]struct{})
-	addCandidate := func(c string) {
-		if _, dup := seen[c]; !dup {
-			seen[c] = struct{}{}
-			candidates = append(candidates, c)
-		}
-	}
+// EshellEnvNames returns sorted environment variable names available to shell commands.
+func EshellEnvNames() []string {
+	names := eshellEnvNames()
+	sort.Strings(names)
+	return names
+}
 
-	// Include matching built-ins for the first token when it has no path separator.
-	if isFirstToken && !strings.ContainsAny(prefix, `/\`) {
-		for _, b := range eshellBuiltins {
-			if strings.HasPrefix(b, prefix) {
-				addCandidate(b)
+// CompleteEnvVars returns sorted completion items for $NAME or ${NAME} prefixes.
+func CompleteEnvVars(prefix string) []LSPCompletionItem {
+	if !strings.HasPrefix(prefix, "$") {
+		return nil
+	}
+	brace := strings.HasPrefix(prefix, "${")
+	varPrefix := strings.TrimPrefix(prefix, "$")
+	if brace {
+		varPrefix = strings.TrimPrefix(varPrefix, "{")
+	}
+	var items []LSPCompletionItem
+	for _, name := range EshellEnvNames() {
+		if strings.HasPrefix(name, varPrefix) {
+			label := "$" + name
+			if brace {
+				label = "${" + name + "}"
 			}
+			items = append(items, LSPCompletionItem{
+				Label:  label,
+				Detail: "env",
+				Kind:   21,
+			})
 		}
 	}
+	return items
+}
 
-	// Split prefix into directory prefix and basename prefix.
+// CompleteDirPaths completes file and directory paths matching prefix relative to baseDir.
+// Directories include a trailing '/' and have Detail "dir".
+func CompleteDirPaths(baseDir, prefix string) []LSPCompletionItem {
 	dirPrefix := ""
 	basePrefix := prefix
 	if idx := strings.LastIndexAny(prefix, `/\`); idx >= 0 {
@@ -1161,30 +1258,126 @@ func (s *EshellSession) CompleteToken(input string) (prefix string, candidates [
 
 	var searchDir string
 	if dirPrefix == "" {
-		searchDir = cwd
+		searchDir = baseDir
 	} else if strings.HasPrefix(dirPrefix, "~") {
 		searchDir = ExpandUserPath(dirPrefix)
 	} else if filepath.IsAbs(dirPrefix) || isWindowsDrivePath(dirPrefix) {
 		searchDir = dirPrefix
 	} else {
-		searchDir = filepath.Join(cwd, dirPrefix)
+		searchDir = filepath.Join(baseDir, dirPrefix)
 	}
 
 	entries, err := ListDir(searchDir)
-	if err == nil {
-		showHidden := strings.HasPrefix(basePrefix, ".")
-		for _, e := range entries {
-			if !showHidden && strings.HasPrefix(e.Name, ".") {
-				continue
+	if err != nil {
+		return nil
+	}
+	showHidden := strings.HasPrefix(basePrefix, ".")
+	var items []LSPCompletionItem
+	for _, e := range entries {
+		if !showHidden && strings.HasPrefix(e.Name, ".") {
+			continue
+		}
+		if strings.HasPrefix(e.Name, basePrefix) {
+			detail := "file"
+			kind := 17
+			if e.IsDir {
+				detail = "dir"
+				kind = 19
 			}
-			if strings.HasPrefix(e.Name, basePrefix) {
-				addCandidate(dirPrefix + e.Name)
+			items = append(items, LSPCompletionItem{
+				Label:  dirPrefix + e.Name,
+				Detail: detail,
+				Kind:   kind,
+			})
+		}
+	}
+	return items
+}
+
+func splitEshellToken(input string) (prefix string, isFirstToken bool) {
+	// Stop at shell command separators (space, tab, semicolon, pipe, ampersand) so
+	// chained commands like "echo hi && ls" or "cat a | gr" enter command position.
+	lastBreak := strings.LastIndexAny(input, " \t;|&")
+	if lastBreak < 0 {
+		return input, true
+	}
+	prefix = input[lastBreak+1:]
+	before := strings.TrimSpace(input[:lastBreak+1])
+	if before == "" || strings.HasSuffix(before, "|") || strings.HasSuffix(before, ";") || strings.HasSuffix(before, "&") {
+		return prefix, true
+	}
+	return prefix, false
+}
+
+func (s *EshellSession) completeToken(input string, includePath bool) (prefix string, items []LSPCompletionItem) {
+	var isFirstToken bool
+	if includePath {
+		prefix, isFirstToken = splitEshellToken(input)
+	} else {
+		lastSpace := strings.LastIndexAny(input, " \t")
+		if lastSpace < 0 {
+			prefix = input
+			isFirstToken = true
+		} else {
+			prefix = input[lastSpace+1:]
+			isFirstToken = strings.TrimSpace(input[:lastSpace]) == ""
+		}
+	}
+
+	seen := make(map[string]struct{})
+	addItem := func(item LSPCompletionItem) {
+		if _, dup := seen[item.Label]; dup {
+			return
+		}
+		seen[item.Label] = struct{}{}
+		items = append(items, item)
+	}
+
+	// Environment variable completion ($FOO or ${FOO}) when rich completion is active.
+	if includePath && strings.HasPrefix(prefix, "$") {
+		items = CompleteEnvVars(prefix)
+		return prefix, items
+	}
+
+	if isFirstToken && !strings.ContainsAny(prefix, `/\`) {
+		for _, b := range eshellBuiltins {
+			if strings.HasPrefix(b, prefix) {
+				addItem(LSPCompletionItem{Label: b, Detail: "builtin", Kind: 3})
+			}
+		}
+		if includePath {
+			for _, cmd := range eshellPathCommands() {
+				if strings.HasPrefix(cmd, prefix) {
+					addItem(LSPCompletionItem{Label: cmd, Detail: "$PATH", Kind: 3})
+				}
 			}
 		}
 	}
 
-	sort.Strings(candidates)
+	for _, item := range CompleteDirPaths(s.Cwd(), prefix) {
+		addItem(item)
+	}
+
+	sort.Slice(items, func(i, j int) bool { return items[i].Label < items[j].Label })
+	return prefix, items
+}
+
+// CompleteToken computes TAB completion candidates for the token at the end of input,
+// completing built-in commands (when on the first token) and file/directory paths
+// relative to Cwd(). Returns the active token prefix and sorted matching candidates.
+func (s *EshellSession) CompleteToken(input string) (prefix string, candidates []string) {
+	prefix, items := s.completeToken(input, false)
+	candidates = make([]string, len(items))
+	for i, it := range items {
+		candidates[i] = it.Label
+	}
 	return prefix, candidates
+}
+
+// CompleteTokenRich computes rich completion candidates for popup/TAB completion,
+// including eshell built-ins, cached $PATH executables, $ENV variables, and paths.
+func (s *EshellSession) CompleteTokenRich(input string) (prefix string, items []LSPCompletionItem) {
+	return s.completeToken(input, true)
 }
 
 // ActiveProcess returns the currently tracked foreground AsyncProcess, if any.

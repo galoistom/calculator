@@ -3181,6 +3181,15 @@ func langAllDigits(s string) bool {
 
 // --- 18. Eshell Mode ---
 
+func eshellIsShellBuiltin(cmd string) bool {
+	switch cmd {
+	case "cd", "pwd", "clear", "exit", "echo", "printf", "true", "false", "export", "unset", "alias", "source", ".", "test", "[", "which", "command":
+		return true
+	default:
+		return false
+	}
+}
+
 func (h *SyntaxHighlighter) lexEshell(text string, sb *spanBuilder) {
 	n := len(text)
 	if n == 0 {
@@ -3190,21 +3199,62 @@ func (h *SyntaxHighlighter) lexEshell(text string, sb *spanBuilder) {
 	cHead1 := h.styles.Color("heading1")
 	cString := h.styles.Color("string")
 	cComment := h.styles.Color("comment")
+	cFunc := h.styles.Color("function")
+	cOk := h.styles.Color("ok")
+	cErr := h.styles.Color("error")
+	cWarn := h.styles.Color("warning")
+	cPreproc := h.styles.Color("preprocess")
+	cVar := h.styles.Color("variable")
+	cOp := h.styles.Color("operator")
+	cDir := h.styles.Color("dir")
+	cNum := h.styles.Color("number")
 
 	idx := strings.Index(text, "$ ")
-	if idx < 0 {
+	isPromptLine := idx == 0 || (idx > 0 && idx < 160 && !strings.HasPrefix(text, " ") && !strings.HasPrefix(text, "\t") &&
+		(text[0] == '~' || text[0] == '/' || (len(text) > 2 && text[1] == ':')) &&
+		!strings.ContainsAny(text[:idx], "\"'|&;()"))
+
+	if !isPromptLine {
+		// Output line diagnostics highlighting (errors / warnings).
+		trimmed := strings.TrimSpace(text)
+		switch {
+		case strings.HasPrefix(trimmed, "Error:") || strings.HasPrefix(trimmed, "error:") || strings.HasPrefix(trimmed, "fatal:") || strings.HasPrefix(trimmed, "FAIL"):
+			sb.add(0, n, cErr, AttrNone)
+		case strings.HasPrefix(trimmed, "Warning:") || strings.HasPrefix(trimmed, "warning:"):
+			sb.add(0, n, cWarn, AttrNone)
+		}
 		return
 	}
-	// Highlight prompt prefix ending in "$ " in green/purple bold.
+
+	// Highlight prompt prefix ending in "$ " in prompt/heading1 bold.
 	if idx > 0 {
 		sb.add(0, idx, cPrompt, AttrBold)
 	}
 	sb.add(idx, idx+2, cHead1, AttrBold)
 
-	// Lightly highlight strings and comments in the entered command after the prompt.
-	i := idx + 2
+	i := langSkipSpaces(text, idx+2)
+	if i >= n {
+		return
+	}
+
+	// Inline Scheme expression after prompt uses full Scheme syntax highlighting.
+	if text[i] == '(' || text[i] == '\'' {
+		subSB := spanBuilder{emit: sb.emit, limit: n - i}
+		h.lexScheme(text[i:], lexStateNormal, &subSB)
+		for _, sp := range subSB.spans {
+			sb.add(i+sp.Start, i+sp.End, sp.FG, sp.Attr)
+		}
+		return
+	}
+
+	// Shell command highlighting (eshell-syntax-highlighting style).
+	expectCmd := true
 	for i < n {
 		b := text[i]
+		if b == ' ' || b == '\t' {
+			i++
+			continue
+		}
 		if b == '#' && (i == idx+2 || text[i-1] == ' ' || text[i-1] == '\t') {
 			sb.add(i, n, cComment, AttrItalic)
 			return
@@ -3213,9 +3263,83 @@ func (h *SyntaxHighlighter) lexEshell(text string, sb *spanBuilder) {
 			start := i
 			i = langScanQuotedSingleLine(text, i, b)
 			sb.add(start, i, cString, AttrNone)
+			expectCmd = false
 			continue
 		}
-		i++
+		// Pipes, logical operators, redirections, command separators.
+		if b == '|' || b == '&' || b == ';' || b == '>' || b == '<' {
+			start := i
+			if i+1 < n && ((b == '|' && text[i+1] == '|') || (b == '&' && text[i+1] == '&') || (b == '>' && text[i+1] == '>') || (b == '<' && text[i+1] == '<')) {
+				i += 2
+			} else {
+				i++
+			}
+			sb.add(start, i, cOp, AttrBold)
+			if b == '|' || b == ';' || (i-start == 2 && (text[start:i] == "&&" || text[start:i] == "||")) {
+				expectCmd = true
+			}
+			continue
+		}
+		if b == '$' {
+			start := i
+			i++
+			if i < n && text[i] == '{' {
+				if end := strings.IndexByte(text[i+1:], '}'); end >= 0 {
+					i = i + 1 + end + 1
+				} else {
+					i = n
+				}
+			} else {
+				for i < n && (langIsIdentCont(text[i]) || text[i] == '?' || text[i] == '$') {
+					i++
+				}
+			}
+			sb.add(start, i, cVar, AttrNone)
+			expectCmd = false
+			continue
+		}
+
+		// Read whitespace/operator-delimited token.
+		tokStart := i
+		for i < n && text[i] != ' ' && text[i] != '\t' && text[i] != '|' && text[i] != '&' && text[i] != ';' && text[i] != '>' && text[i] != '<' && text[i] != '"' && text[i] != '\'' && text[i] != '#' {
+			i++
+		}
+		tok := text[tokStart:i]
+		if expectCmd {
+			if eqIdx := strings.IndexByte(tok, '='); eqIdx > 0 && langIsIdentStart(tok[0]) {
+				sb.add(tokStart, tokStart+eqIdx, cVar, AttrNone)
+				sb.add(tokStart+eqIdx, tokStart+eqIdx+1, cOp, AttrNone)
+				if tokStart+eqIdx+1 < i {
+					sb.add(tokStart+eqIdx+1, i, cString, AttrNone)
+				}
+				continue // Next token is still the command name.
+			}
+			switch {
+			case isBuiltinName(tok) || eshellIsShellBuiltin(tok):
+				sb.add(tokStart, i, cFunc, AttrBold)
+			case strings.Contains(tok, "/") || strings.HasPrefix(tok, "~") || strings.ContainsAny(tok, "$*?{}"):
+				sb.add(tokStart, i, cOk, AttrBold)
+			case eshellCommandExists(tok):
+				sb.add(tokStart, i, cOk, AttrBold)
+			default:
+				sb.add(tokStart, i, cErr, AttrBold)
+			}
+			expectCmd = false
+			continue
+		}
+
+		// Argument highlighting: flags, paths, numbers, variables inside args.
+		switch {
+		case strings.HasPrefix(tok, "-") && len(tok) > 1:
+			sb.add(tokStart, i, cPreproc, AttrNone)
+		case strings.Contains(tok, "/") || strings.HasPrefix(tok, "~") || tok == "." || tok == "..":
+			sb.add(tokStart, i, cDir, AttrNone)
+		case langIsDigit(tok[0]) && langScanNumber(tok, 0) == len(tok):
+			sb.add(tokStart, i, cNum, AttrNone)
+		case strings.Contains(tok, "="):
+			eqIdx := strings.IndexByte(tok, '=')
+			sb.add(tokStart+eqIdx, tokStart+eqIdx+1, cOp, AttrNone)
+		}
 	}
 }
 

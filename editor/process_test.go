@@ -1001,3 +1001,105 @@ func TestProcessDetachesFromControllingTTY(t *testing.T) {
 		t.Fatalf("expected /dev/tty open to fail in detached session, got exit 0")
 	}
 }
+
+func TestEshellHistoryIgnoredupsCapAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	histPath := filepath.Join(dir, "eshell_history")
+
+	sess := NewEshellSession(dir)
+	sess.SetHistoryFile(histPath)
+
+	// Non-consecutive duplicates should move to the most recent slot (ignoredups).
+	sess.AddHistory("pwd")
+	sess.AddHistory("ls")
+	sess.AddHistory("pwd")
+	newest := sess.HistoryNewestFirst()
+	if len(newest) != 2 || newest[0] != "pwd" || newest[1] != "ls" {
+		t.Fatalf("HistoryNewestFirst with ignoredups = %v, want [pwd ls]", newest)
+	}
+
+	// Verify 1024-entry history cap matching EshellMaxHistorySize.
+	for i := 0; i < EshellMaxHistorySize+25; i++ {
+		sess.AddHistory(fmt.Sprintf("cmd-%04d", i))
+	}
+	if got := len(sess.History()); got != EshellMaxHistorySize {
+		t.Fatalf("History len = %d, want %d", got, EshellMaxHistorySize)
+	}
+	newest = sess.HistoryNewestFirst()
+	wantLatest := fmt.Sprintf("cmd-%04d", EshellMaxHistorySize+24)
+	if newest[0] != wantLatest {
+		t.Fatalf("newest entry = %q, want %q", newest[0], wantLatest)
+	}
+
+	// Reload into a fresh EshellSession from histPath and verify persistence.
+	sess2 := NewEshellSession(dir)
+	sess2.SetHistoryFile(histPath)
+	reloaded := sess2.HistoryNewestFirst()
+	if len(reloaded) != EshellMaxHistorySize || reloaded[0] != wantLatest {
+		t.Fatalf("reloaded history mismatch: len=%d first=%q", len(reloaded), reloaded[0])
+	}
+}
+
+func TestEshellCompleteTokenRich(t *testing.T) {
+	if runtime.GOOS == "js" || runtime.GOOS == "windows" {
+		t.Skip("requires POSIX PATH scanning and execute bits")
+	}
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exePath := filepath.Join(binDir, "calc-eshell-fakebin")
+	if err := os.WriteFile(exePath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+	t.Setenv("CALC_TEST_ESHELL_ENV", "1")
+
+	sess := NewEshellSession(dir)
+
+	// Command position finds cached $PATH executables with detail "$PATH".
+	pfx, items := sess.CompleteTokenRich("calc-eshell-")
+	if pfx != "calc-eshell-" {
+		t.Fatalf("CompleteTokenRich command prefix = %q", pfx)
+	}
+	foundBin := false
+	for _, it := range items {
+		if it.Label == "calc-eshell-fakebin" && it.Detail == "$PATH" {
+			foundBin = true
+		}
+	}
+	if !foundBin {
+		t.Fatalf("expected calc-eshell-fakebin in rich completions, got %#v", items)
+	}
+
+	// Piped/chained second command enters command position too.
+	pfx, items = sess.CompleteTokenRich("echo hi && calc-eshell-")
+	if pfx != "calc-eshell-" || len(items) == 0 || items[0].Label != "calc-eshell-fakebin" {
+		t.Fatalf("expected chained command completion for calc-eshell-fakebin, got pfx=%q items=%#v", pfx, items)
+	}
+
+	// Environment variable completion.
+	pfx, items = sess.CompleteTokenRich("echo $CALC_TEST_ESH")
+	if pfx != "$CALC_TEST_ESH" {
+		t.Fatalf("env completion prefix = %q", pfx)
+	}
+	foundEnv := false
+	for _, it := range items {
+		if it.Label == "$CALC_TEST_ESHELL_ENV" && it.Detail == "env" {
+			foundEnv = true
+		}
+	}
+	if !foundEnv {
+		t.Fatalf("expected $CALC_TEST_ESHELL_ENV in env completions, got %#v", items)
+	}
+
+	// Path completion still distinguishes dirs vs files cleanly.
+	pfx, items = sess.CompleteTokenRich("ls not")
+	if pfx != "not" || len(items) != 1 || items[0].Label != "notes.txt" || items[0].Detail != "file" {
+		t.Fatalf("expected notes.txt file item, got pfx=%q items=%#v", pfx, items)
+	}
+}

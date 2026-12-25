@@ -62,7 +62,7 @@ func isSchemeLikeMode(mode string) bool {
 
 func isAutoCompleteExcludedMode(mode string) bool {
 	switch mode {
-	case "dired-mode", "magit-mode", "bufed-mode", "eshell-mode",
+	case "dired-mode", "magit-mode", "bufed-mode",
 		"help-mode", "messages-mode", "occur-mode", "compilation-mode", "diff-mode":
 		return true
 	default:
@@ -250,13 +250,17 @@ func (a *EditorApp) gatherLocalCompletions(buf *editor.Buffer, pt int, prefix, m
 
 func (a *EditorApp) completeAtPoint(auto bool) {
 	buf := a.session.ActiveBuffer()
-	if buf == nil || buf.ReadOnly() || a.session.Minibuffer().Active || a.session.FloatBufferVisible() {
+	if !a.canCompleteActiveBuffer(buf) || a.session.Minibuffer().Active {
 		a.autoCompClose()
 		return
 	}
 	mode := a.detectBufferMode(buf)
 	if auto && isAutoCompleteExcludedMode(mode) {
 		a.autoCompClose()
+		return
+	}
+	if mode == "eshell-mode" {
+		a.completeEshellAtPoint(buf, auto)
 		return
 	}
 	pt := buf.Point()
@@ -531,12 +535,11 @@ func (a *EditorApp) isSimpleMinibufferActive() bool {
 }
 
 func (a *EditorApp) simpleMinibufferMode() string {
-	if a.env != nil {
-		if v, err := a.env.Lookup("editor-simple-mb-category"); err == nil {
-			if sym, ok := v.(scheme.Symbol); ok && sym == scheme.NewSymbol("eval") {
-				return "scheme-mode"
-			}
-		}
+	switch a.simpleMinibufferCategory() {
+	case "eval":
+		return "scheme-mode"
+	case "compile", "grep", "shell":
+		return "eshell-mode"
 	}
 	if buf := a.session.ActiveBuffer(); buf != nil {
 		return a.detectBufferMode(buf)
@@ -550,18 +553,33 @@ func (a *EditorApp) completeInMinibuffer(auto bool) {
 		return
 	}
 	mb := a.session.Minibuffer()
+	cat := a.simpleMinibufferCategory()
 	mode := a.simpleMinibufferMode()
-	prefixStart, prefix := completionPrefixAtText(mb.Input, mb.Cursor, isSchemeLikeMode(mode))
-	if auto && utf8.RuneCountInString(prefix) < 2 {
-		a.autoCompClose()
-		return
-	}
 	buf := a.session.ActiveBuffer()
 	pt := 0
 	if buf != nil {
 		pt = buf.Point()
 	}
-	items := a.gatherLocalCompletions(buf, pt, prefix, mode, !auto)
+	var prefixStart int
+	var prefix string
+	var items []editor.LSPCompletionItem
+	if cat == "compile" || cat == "grep" || cat == "shell" {
+		prefixStart, prefix, items = a.completeCommandMinibuffer(cat, mb.Input, mb.Cursor, auto)
+		if len(items) == 0 {
+			if !auto {
+				a.session.SetMessage("No completions")
+			}
+			a.autoCompClose()
+			return
+		}
+	} else {
+		prefixStart, prefix = completionPrefixAtText(mb.Input, mb.Cursor, isSchemeLikeMode(mode))
+		if auto && utf8.RuneCountInString(prefix) < 2 {
+			a.autoCompClose()
+			return
+		}
+		items = a.gatherLocalCompletions(buf, pt, prefix, mode, !auto)
+	}
 	if len(items) == 0 {
 		a.autoCompClose()
 		return
@@ -667,14 +685,22 @@ func (a *EditorApp) autoCompAfterKey(key string, preRev uint64, prePt int, preBu
 		a.autoCompClose()
 		return
 	}
+	if isManualCompletionKey(key) {
+		return
+	}
 	if a.session.Minibuffer().Active {
 		if preMbActive && a.isSimpleMinibufferActive() {
 			mb := a.session.Minibuffer()
-			if mb.Input != preMbInput && isAutoCompleteTriggerKey(key) {
+			cat := a.simpleMinibufferCategory()
+			trig := isAutoCompleteTriggerKey(key)
+			if cat == "compile" || cat == "grep" || cat == "shell" {
+				trig = isShellAutoCompleteTriggerKey(key)
+			}
+			if mb.Input != preMbInput && trig {
 				a.completeInMinibuffer(true)
 				return
 			}
-			if !isAutoCompleteTriggerKey(key) {
+			if !trig {
 				a.autoCompClose()
 			}
 			return
@@ -683,8 +709,18 @@ func (a *EditorApp) autoCompAfterKey(key string, preRev uint64, prePt int, preBu
 		return
 	}
 	buf := a.session.ActiveBuffer()
-	if buf == nil || buf != preBuf || buf.ReadOnly() || a.session.FloatBufferVisible() {
+	if buf == nil || buf != preBuf || !a.canCompleteActiveBuffer(buf) {
 		a.autoCompClose()
+		return
+	}
+	if a.detectBufferMode(buf) == "eshell-mode" {
+		if (buf.Revision() != preRev || buf.Point() != prePt) && isShellAutoCompleteTriggerKey(key) {
+			a.completeAtPoint(true)
+			return
+		}
+		if !isShellAutoCompleteTriggerKey(key) {
+			a.autoCompClose()
+		}
 		return
 	}
 	if buf.Revision() == preRev {

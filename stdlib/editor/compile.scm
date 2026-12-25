@@ -218,8 +218,11 @@
 
 ;; compilation-mode keybindings
 (mode-set-key! 'compilation-mode "g" 'recompile)
+(mode-set-key! 'compilation-mode "c" 'compile)
 (mode-set-key! 'compilation-mode "C-c C-k" 'kill-compilation)
 (mode-set-key! 'compilation-mode "RET" 'goto-error)
+(mode-set-key! 'compilation-mode "TAB" 'next-error)
+(mode-set-key! 'compilation-mode "M-TAB" 'previous-error)
 (mode-set-key! 'compilation-mode "n" 'next-error)
 (mode-set-key! 'compilation-mode "p" 'previous-error)
 (mode-set-key! 'compilation-mode "q" 'compilation-quit)

@@ -762,7 +762,7 @@ func TestSyntaxHighlightAllOtherModes(t *testing.T) {
 
 	// Eshell mode
 	eshellH := NewSyntaxHighlighter("eshell-mode", st)
-	eshellLine := `~/calculator $ go test ./...`
+	eshellLine := `~/calculator $ go test ./... | sh --verbose $HOME "ok"`
 	eshellSpans := eshellH.HighlightLine(nil, 0, eshellLine)
 	assertValidSpans(t, "eshell-mode", eshellLine, eshellSpans)
 	if sp, ok := findSpanForSubstr(eshellLine, eshellSpans, "~/calculator "); !ok || sp.FG != st.Color("prompt") || sp.Attr&AttrBold == 0 {
@@ -770,6 +770,36 @@ func TestSyntaxHighlightAllOtherModes(t *testing.T) {
 	}
 	if sp, ok := findSpanForSubstr(eshellLine, eshellSpans, "$ "); !ok || sp.FG != st.Color("heading1") || sp.Attr&AttrBold == 0 {
 		t.Errorf("eshell $ = %+v, ok=%v", sp, ok)
+	}
+	if sp, ok := findSpanForSubstr(eshellLine, eshellSpans, "|"); !ok || sp.FG != st.Color("operator") {
+		t.Errorf("eshell pipe = %+v, ok=%v", sp, ok)
+	}
+	if sp, ok := findSpanForSubstr(eshellLine, eshellSpans, "sh"); !ok || sp.FG != st.Color("ok") {
+		t.Errorf("eshell valid cmd sh = %+v, ok=%v", sp, ok)
+	}
+	if sp, ok := findSpanForSubstr(eshellLine, eshellSpans, "--verbose"); !ok || sp.FG != st.Color("preprocess") {
+		t.Errorf("eshell flag = %+v, ok=%v", sp, ok)
+	}
+	if sp, ok := findSpanForSubstr(eshellLine, eshellSpans, "$HOME"); !ok || sp.FG != st.Color("variable") {
+		t.Errorf("eshell var = %+v, ok=%v", sp, ok)
+	}
+	if sp, ok := findSpanForSubstr(eshellLine, eshellSpans, `"ok"`); !ok || sp.FG != st.Color("string") {
+		t.Errorf("eshell string = %+v, ok=%v", sp, ok)
+	}
+	eshellBad := `~/calculator $ definitely_unknown_eshell_cmd arg`
+	eshellBadSpans := eshellH.HighlightLine(nil, 0, eshellBad)
+	assertValidSpans(t, "eshell-mode bad cmd", eshellBad, eshellBadSpans)
+	if sp, ok := findSpanForSubstr(eshellBad, eshellBadSpans, "definitely_unknown_eshell_cmd"); !ok || sp.FG != st.Color("error") {
+		t.Errorf("eshell unknown cmd = %+v, ok=%v", sp, ok)
+	}
+	eshellScheme := `~/calculator $ (define x 42)`
+	eshellSchemeSpans := eshellH.HighlightLine(nil, 0, eshellScheme)
+	assertValidSpans(t, "eshell-mode inline scheme", eshellScheme, eshellSchemeSpans)
+	if sp, ok := findSpanForSubstr(eshellScheme, eshellSchemeSpans, "define"); !ok || sp.FG != st.Color("keyword") {
+		t.Errorf("eshell inline scheme keyword = %+v, ok=%v", sp, ok)
+	}
+	if sp, ok := findSpanForSubstr(eshellScheme, eshellSchemeSpans, "42"); !ok || sp.FG != st.Color("number") {
+		t.Errorf("eshell inline scheme number = %+v, ok=%v", sp, ok)
 	}
 
 	// Bufed mode

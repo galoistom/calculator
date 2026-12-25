@@ -56,3 +56,9 @@ func (p *AsyncProcess) Events() <-chan ProcessEvent { return nil }
 func RunShellCommand(dir, command string, timeout time.Duration) (output string, exitCode int, err error) {
 	return "", -1, ErrProcessUnsupported
 }
+
+func eshellCommandExists(string) bool { return false }
+
+func eshellPathCommands() []string { return nil }
+
+func eshellEnvNames() []string { return nil }

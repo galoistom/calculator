@@ -392,6 +392,10 @@
         #t
         #f)))
 
+(define (auto-pair-mode? mode)
+  (or (code-mode? mode)
+      (eq? mode 'eshell-mode)))
+
 ;; Universal argument state
 (define editor-arg-reading #f)
 (define editor-arg-raw #f)
@@ -896,7 +900,7 @@
         (let ((n (current-prefix-arg)))
           (if (and editor-auto-pair-enabled
                    (= n 1)
-                   (code-mode? editor-current-mode)
+                   (auto-pair-mode? editor-current-mode)
                    (editor-auto-pair-backspace!))
               #t
               (repeat-n n editor-delete-backward!))))))
@@ -1965,7 +1969,7 @@
               (set! editor-shift-selecting #f)
               (if (and editor-auto-pair-enabled
                        (= n 1)
-                       (code-mode? editor-current-mode)
+                       (auto-pair-mode? editor-current-mode)
                        (editor-auto-pair-insert! key))
                   #t
                   (repeat-n n (lambda () (editor-insert-char! key))))

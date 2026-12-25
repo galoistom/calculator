@@ -2799,3 +2799,55 @@ func TestApplyStartupDirectivesModeFuncallEval(t *testing.T) {
 		t.Fatalf("buffer text = %q, want %q", got, "first (+ 1 2)")
 	}
 }
+
+func TestEshellAutoPairParenHighlightHistoryPopupAndMultiSession(t *testing.T) {
+	app := newTestEditorApp(t, "*scratch*", "")
+	defer app.Close()
+	sess := app.Session()
+
+	sendKeys(app, "C-c", "e")
+	buf := sess.ActiveBuffer()
+	if buf.Name() != "*eshell*" || sess.ModeName() != "Eshell" {
+		t.Fatalf("expected *eshell* in Eshell mode, got %q / %q", buf.Name(), sess.ModeName())
+	}
+
+	// 1. Auto-pair in eshell-mode: typing '(' inserts '()', DEL deletes both, and bracket highlight engages.
+	sendText(app, "(")
+	if !strings.HasSuffix(buf.Text(), "()") {
+		t.Fatalf("expected auto-pair '()' in *eshell*, got %q", buf.Text())
+	}
+	if len(sess.ParenSpans()) == 0 {
+		t.Fatalf("expected active paren highlight spans inside *eshell*")
+	}
+	sendKeys(app, "DEL")
+	if !strings.HasSuffix(buf.Text(), " $ ") {
+		t.Fatalf("expected paired DEL to remove '()' leaving prompt, got %q", buf.Text())
+	}
+
+	// Execute Scheme + shell commands so history has multiple entries.
+	sendText(app, "(+ 10 32)\r")
+	sendText(app, "pwd\r")
+	sendText(app, "(+ 1 2)\r")
+
+	// 2. C-t opens fuzzy history search popup ordered newest-first and inserts selected command at prompt.
+	sendKeys(app, "C-t")
+	mb := sess.Minibuffer()
+	if !mb.Active || !mb.PopupOpen || len(mb.Candidates) < 3 {
+		t.Fatalf("expected C-t to open eshell history popup, active=%v popup=%v cands=%v", mb.Active, mb.PopupOpen, mb.Candidates)
+	}
+	if mb.Candidates[0] != "(+ 1 2)" {
+		t.Fatalf("expected newest history entry first, got %v", mb.Candidates)
+	}
+	sendText(app, "pwd")
+	sendKeys(app, "RET")
+	bottomLine, _ := buf.OffsetToLineCol(buf.Point())
+	if !strings.HasSuffix(buf.Line(bottomLine), " $ pwd") {
+		t.Fatalf("after C-t RET expected 'pwd' at prompt, got %q", buf.Line(bottomLine))
+	}
+
+	// 3. C-c e while already in *eshell* spawns a numbered *eshell*<2> session (eshell.el behavior).
+	sendKeys(app, "C-c", "e")
+	if sess.ActiveBuffer().Name() != "*eshell*<2>" || sess.ModeName() != "Eshell" {
+		t.Fatalf("expected C-c e in *eshell* to open *eshell*<2>, got %q / %q", sess.ActiveBuffer().Name(), sess.ModeName())
+	}
+}
