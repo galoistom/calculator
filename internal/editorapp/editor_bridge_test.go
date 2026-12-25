@@ -2610,3 +2610,32 @@ func TestVisualLineNavigationAndVisualLineMode(t *testing.T) {
 		t.Fatalf("expected C-a in visual-line-mode to stay on visual row start > 0, got 0")
 	}
 }
+
+func TestPopupShellDefaultBindingAndCJPrefixAlias(t *testing.T) {
+	app := newTestEditorApp(t, "notes.txt", "alpha\nbeta\n")
+	defer app.Close()
+
+	// Verify C-c o resolves strictly to eshell-toggle (without conflicting core.scm binding).
+	sendKeys(app, "M-:")
+	sendText(app, `(eq? (lookup-key-sequence '("C-c" "o")) 'eshell-toggle)`+"\r")
+	if app.Session().Message() != "=> #t" {
+		t.Fatalf("expected C-c o to resolve to eshell-toggle, got %q", app.Session().Message())
+	}
+
+	// Alias C-j -> C-x prefix subtree via init.scm pattern and verify C-j 2 splits windows.
+	dir := t.TempDir()
+	initPath := filepath.Join(dir, "init.scm")
+	src := "(cx-set-key! \"C-q\" 'quit-editor)\n" +
+		"(let ((cx-map (alist-get editor-global-keymap \"C-x\")))\n" +
+		"  (if cx-map (set! editor-global-keymap (alist-set! editor-global-keymap \"C-j\" cx-map)) #f))\n"
+	if err := os.WriteFile(initPath, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.LoadInitFile(initPath); err != nil {
+		t.Fatalf("LoadInitFile: %v", err)
+	}
+	sendKeys(app, "C-j", "2")
+	if len(app.Session().Windows()) != 2 {
+		t.Fatalf("expected C-j 2 alias to split window, got %d windows", len(app.Session().Windows()))
+	}
+}

@@ -1601,7 +1601,6 @@
 (cc-set-key! "l" 'linum-mode)
 (cc-set-key! "t" 'toggle-truncate-lines)
 (cc-set-key! "W" 'word-wrap)
-(cc-set-key! "o" 'overwrite-mode)
 (cc-set-key! "i" 'indent-region)
 
 ;; C-c w window management prefix tree

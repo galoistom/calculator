@@ -121,7 +121,7 @@ go build -tags gui -o calculator-gui .
 ** Highlights
 - *Core editing*: Piece Table buffer with undo/redo, multi-window binary split tree, SGR mouse, Emacs-style gutter line numbers (omits line numbers on trailing empty line, no =~= past EOF), soft wrap/truncate, multi-language syntax highlighting, auto-pair, auto-indent, keyboard macros, and universal argument (=C-u=).
 - *Clipboard & paste*: Bidirectional system clipboard sync (SDL3 in GUI; =pbcopy=/=pbpaste=, =wl-copy=/=wl-paste=, =xclip=/=xsel= + OSC 52 in TUI), mouse-selection & =kill-ring= sync, and terminal Bracketed Paste (=\x1b[?2004h=).
-- *Minibuffer & navigation*: Cursor navigation/editing inside minibuffer, =ido= fuzzy pickers (=C-x C-f=, =C-x d= directory picker, =C-x b=, =C-x k=, =M-x=), =isearch=, =flash-jump=, =occur=, =query-replace=, =dired= (with =SPC= centered floating preview for syntax-highlighted text, dirs, images, videos, and binary metadata), =bufed=, centered floating =*eshell*= (=C-c s= / =M-`=), =compile=, =grep=, =diff=, and =org-mode= basics.
+- *Minibuffer & navigation*: Cursor navigation/editing inside minibuffer, =ido= fuzzy pickers (=C-x C-f=, =C-x d= directory picker, =C-x b=, =C-x k=, =M-x=), =isearch=, =flash-jump=, =occur=, =consult-line= (=C-c s=), =query-replace=, =dired= (with =SPC= centered floating preview for syntax-highlighted text, dirs, images, videos, and binary metadata), =bufed=, centered floating =*eshell*= (=C-c o= / =M-`=), =compile=, =grep=, =diff=, and =org-mode= basics.
 - *Git / Magit-style VC* (=editor/git*.go=, =internal/editorapp/editor_git.go=, =stdlib/editor/git.scm=): =C-x g= opens =*magit: <repo>*= (=git-status-mode=) with branch/upstream status, Untracked/Unstaged/Staged/Recent commits sections, inline =TAB= diffs, =*Git Diff*= / =*Git Show*= (=diff-mode=), =*Git Log*=, =ido= branch switching/creation, and Magit keybindings (=s=/=S=/=u=/=U=/=k=/=d=/=l=/=c=/=C=/=b=/=F=/=P=).
 - *Project search* (=stdlib/editor/project.scm=, =editor/project.go=): =.gitignore=-aware project file listing and pure-Go project grep reusing =editor.FindProjectRoot=.
 - *Comment toggle* (=stdlib/editor/comment.scm=, =editor/comment.go=): Language-aware line/block commenting across 21 modes preserving common indentation with single-step undo.
@@ -135,7 +135,8 @@ go build -tags gui -o calculator-gui .
 | Key                  | Command                     | Description                                         |
 |----------------------+-----------------------------+-----------------------------------------------------|
 | =C-x g=              | =magit-status=              | Open Magit-style Git status (=s/u/k/d/l/c/b/F/P/TAB=) |
-| =C-c s= / =M-`=      | =eshell-toggle=             | Toggle centered floating =*eshell*= (=C-c C-q= hide) |
+| =C-c o= / =M-`=      | =eshell-toggle=             | Toggle centered floating =*eshell*= (=C-c C-q= hide) |
+| =C-c s=              | =consult-line=              | Fuzzy search lines in current buffer                |
 | =C-x d=              | =dired=                     | Open =dired= with =ido= picker (=SPC= float preview) |
 | =C-x p f= / =C-x p g= | =project-find-file= / =grep= | =.gitignore=-aware fuzzy file search / project grep |
 | =C-x p d=            | =project-dired=             | Open =dired= at the detected project root           |
