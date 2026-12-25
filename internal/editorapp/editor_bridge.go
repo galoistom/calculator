@@ -2904,6 +2904,14 @@ func (a *EditorApp) registerPrimitives() {
 	scheme.Primitive(env, "editor-type-check-buffer", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
 		return a.typeCheckActiveBuffer(), nil
 	})
+	scheme.Primitive(env, "editor-extract-last-sexp", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		if b := a.session.ActiveBuffer(); b != nil {
+			if sexp, ok := extractLastSexp(b); ok {
+				return scheme.NewString(sexp), nil
+			}
+		}
+		return scheme.Boolean(false), nil
+	})
 	scheme.Primitive(env, "ed-assoc", 2, func(args []scheme.Expr) (scheme.Expr, error) {
 		key := args[0]
 		cur := args[1]
@@ -4636,4 +4644,174 @@ func (a *EditorApp) registerVideoPrimitives() {
 			scheme.Cons(scheme.NewSymbol("error"), scheme.NewString(st.Error)),
 		), nil
 	})
+}
+
+func isSexpDelim(r rune) bool {
+	return unicode.IsSpace(r) || r == '(' || r == ')' || r == '[' || r == ']' ||
+		r == '"' || r == ';' || r == '\'' || r == '`' || r == ','
+}
+
+func extractLastSexp(b *editor.Buffer) (string, bool) {
+	if b == nil {
+		return "", false
+	}
+	pt := b.Point()
+	if pt <= 0 {
+		return "", false
+	}
+	window := min(pt, 65536)
+	startByte := pt - window
+	src := b.ReadAt(startByte, window)
+	n := len(src)
+
+	var opens []int
+	qstart := -1
+	lastS, lastE := -1, -1
+
+	for i := 0; i < n; {
+		r, sz := utf8.DecodeRuneInString(src[i:])
+		if sz == 0 {
+			break
+		}
+		if unicode.IsSpace(r) {
+			i += sz
+			continue
+		}
+		switch r {
+		case ';':
+			j := i + 1
+			for j < n && src[j] != '\n' {
+				j++
+			}
+			i = j + 1
+		case '\'', '`', ',':
+			if qstart < 0 {
+				qstart = i
+			}
+			if r == ',' && i+1 < n && src[i+1] == '@' {
+				i += 2
+			} else {
+				i++
+			}
+		case '(', '[':
+			s := i
+			if qstart >= 0 {
+				s = qstart
+			}
+			opens = append(opens, s)
+			qstart = -1
+			i++
+		case ')', ']':
+			if len(opens) == 0 {
+				opens = nil
+			} else {
+				lastS = opens[len(opens)-1]
+				lastE = i + 1
+				opens = opens[:len(opens)-1]
+			}
+			qstart = -1
+			i++
+		case '"':
+			s := i
+			if qstart >= 0 {
+				s = qstart
+			}
+			qstart = -1
+			j := i + 1
+			closed := false
+			for j < n {
+				c := src[j]
+				if c == '\\' {
+					if j+1 < n {
+						_, escSz := utf8.DecodeRuneInString(src[j+1:])
+						j += 1 + max(1, escSz)
+					} else {
+						j++
+					}
+					continue
+				}
+				if c == '"' {
+					lastS = s
+					lastE = j + 1
+					i = j + 1
+					closed = true
+					break
+				}
+				_, rSz := utf8.DecodeRuneInString(src[j:])
+				j += max(1, rSz)
+			}
+			if !closed {
+				lastS = s
+				lastE = n
+				i = n
+			}
+		case '#':
+			s := i
+			if qstart >= 0 {
+				s = qstart
+			}
+			if i+1 < n && src[i+1] == '\\' {
+				j := n
+				if i+2 < n {
+					_, chSz := utf8.DecodeRuneInString(src[i+2:])
+					j = i + 2 + max(1, chSz)
+				}
+				for j < n {
+					nr, nsz := utf8.DecodeRuneInString(src[j:])
+					if isSexpDelim(nr) {
+						break
+					}
+					j += max(1, nsz)
+				}
+				lastS = s
+				lastE = j
+				qstart = -1
+				i = j
+			} else if i+1 < n && src[i+1] == '\'' {
+				if qstart < 0 {
+					qstart = i
+				}
+				i += 2
+			} else if i+1 < n && src[i+1] == '(' {
+				opens = append(opens, s)
+				qstart = -1
+				i += 2
+			} else {
+				j := i + 1
+				for j < n {
+					nr, nsz := utf8.DecodeRuneInString(src[j:])
+					if isSexpDelim(nr) {
+						break
+					}
+					j += max(1, nsz)
+				}
+				lastS = s
+				lastE = j
+				qstart = -1
+				i = j
+			}
+		default:
+			s := i
+			if qstart >= 0 {
+				s = qstart
+			}
+			qstart = -1
+			j := i + sz
+			for j < n {
+				nr, nsz := utf8.DecodeRuneInString(src[j:])
+				if isSexpDelim(nr) {
+					break
+				}
+				j += max(1, nsz)
+			}
+			lastS = s
+			lastE = j
+			i = j
+		}
+	}
+
+	if lastS >= 0 && lastE > lastS && lastE <= n {
+		return src[lastS:lastE], true
+	}
+	return "", false
 }

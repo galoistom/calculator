@@ -2473,3 +2473,21 @@ func TestCursorTrailPrimitivesAndInitSaveHook(t *testing.T) {
 		t.Fatalf("saving init.scm should skip type-check, got message: %q", sess.Message())
 	}
 }
+
+func TestEvalLastSexpLargeFileNoStepBudgetError(t *testing.T) {
+	var sb strings.Builder
+	for i := 0; i < 200; i++ {
+		sb.WriteString(";; filler comment line for testing sexp extraction past 6000 bytes\n")
+	}
+	sb.WriteString("(+ 40 2)")
+	app := newTestEditorApp(t, "large.scm", sb.String())
+	defer app.Close()
+	sess := app.Session()
+	buf := sess.ActiveBuffer()
+	buf.SetPoint(buf.Len())
+
+	sendKeys(app, "C-x", "C-e")
+	if sess.Message() != "=> 42" {
+		t.Fatalf("expected C-x C-e in large scheme file to yield \"=> 42\", got %q", sess.Message())
+	}
+}
