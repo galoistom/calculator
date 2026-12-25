@@ -4,10 +4,13 @@ package gui
 
 import "fmt"
 
-// AtlasKey uniquely identifies a cached glyph entry in the GPU glyph atlas.
+// AtlasKey uniquely identifies a cached glyph or ligature cluster entry in the GPU glyph atlas.
 type AtlasKey struct {
-	Rune  rune
-	Style GlyphStyle
+	Rune    rune
+	GlyphID uint32
+	FontTag uint8
+	Cluster string
+	Style   GlyphStyle
 }
 
 // GlyphSlot records a glyph's rectangle inside the RGBA texture atlas.
@@ -107,6 +110,56 @@ func (a *GlyphAtlas) Lookup(r rune, style GlyphStyle) (GlyphSlot, error) {
 	}
 
 	slot := GlyphSlot{X: x, Y: y, W: w, H: h, Wide: wide}
+	a.slots[key] = slot
+	return slot, nil
+}
+
+// LookupCluster returns the cached GlyphSlot for a shaped glyph or ligature cluster,
+// rasterizing and uploading on a cache miss.
+func (a *GlyphAtlas) LookupCluster(cluster ShapedCluster, style GlyphStyle) (GlyphSlot, error) {
+	var key AtlasKey
+	if cluster.RuneCount == 1 && len(cluster.Glyphs) == 1 && cluster.FontTag != 0 {
+		key = AtlasKey{
+			GlyphID: uint32(cluster.Glyphs[0].GlyphID),
+			FontTag: cluster.FontTag,
+			Style:   style,
+		}
+	} else {
+		key = AtlasKey{Cluster: cluster.Text, Style: style}
+	}
+	if slot, ok := a.slots[key]; ok {
+		return slot, nil
+	}
+	if a.fonts == nil {
+		return GlyphSlot{Empty: true}, fmt.Errorf("glyph atlas has no font set")
+	}
+
+	rgba, w, h := a.fonts.RasterizeCluster(cluster, style)
+	if len(rgba) == 0 || w <= 0 || h <= 0 {
+		slot := GlyphSlot{W: w, H: h, Empty: true}
+		a.slots[key] = slot
+		return slot, nil
+	}
+	if w+a.pad*2 > a.sheetW || h+a.pad*2 > a.sheetH {
+		return GlyphSlot{}, fmt.Errorf("cluster %q (%dx%d) exceeds atlas size %dx%d", cluster.Text, w, h, a.sheetW, a.sheetH)
+	}
+
+	x, y, ok := a.alloc(w, h)
+	if !ok {
+		a.Reset()
+		x, y, ok = a.alloc(w, h)
+		if !ok {
+			return GlyphSlot{}, fmt.Errorf("failed to allocate cluster %q (%dx%d) in atlas", cluster.Text, w, h)
+		}
+	}
+
+	if a.upload != nil {
+		if err := a.upload(x, y, w, h, rgba, w*4); err != nil {
+			return GlyphSlot{}, err
+		}
+	}
+
+	slot := GlyphSlot{X: x, Y: y, W: w, H: h, Wide: cluster.CellSpan > 1}
 	a.slots[key] = slot
 	return slot, nil
 }

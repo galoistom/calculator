@@ -4,6 +4,7 @@ package gui
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -367,4 +368,51 @@ func TestLoadSDL3DirectPurego(t *testing.T) {
 		t.Skipf("SDL3 runtime library unavailable: %v", err)
 	}
 	t.Logf("loadSDL3() bound 37 symbols in %v", time.Since(start))
+}
+
+func TestLigatureShapingAndAtlasCluster(t *testing.T) {
+	primary, bold, italic, cjk := DiscoverFonts("", "")
+	if primary == "" {
+		t.Skip("no system monospace font available in test environment")
+	}
+	fs, err := NewFontSet(primary, bold, italic, cjk, 16)
+	if err != nil {
+		t.Fatalf("NewFontSet failed: %v", err)
+	}
+	defer fs.Close()
+
+	runes := []rune("a->b!=c")
+	clusters := fs.ShapeRun(runes, GlyphRegular)
+	if len(clusters) == 0 {
+		t.Fatalf("ShapeRun returned no clusters for %q", string(runes))
+	}
+
+	uploads := 0
+	atlas := NewGlyphAtlas(512, 512, fs, func(x, y, w, h int, rgba []byte, pitch int) error {
+		uploads++
+		return nil
+	})
+	cellW, cellH := fs.CellSize()
+
+	for _, cl := range clusters {
+		slot, err := atlas.LookupCluster(cl, GlyphRegular)
+		if err != nil {
+			t.Fatalf("LookupCluster(%q) failed: %v", cl.Text, err)
+		}
+		if !slot.Empty && (slot.W < cellW*cl.CellSpan || slot.H != cellH) {
+			t.Fatalf("LookupCluster(%q) slot=%+v, want width>=%d height=%d", cl.Text, slot, cellW*cl.CellSpan, cellH)
+		}
+	}
+
+	// Verify ligature substitution actually produces distinct glyph IDs when a ligature font (e.g. CascadiaCode) is active.
+	if strings.Contains(strings.ToLower(primary), "cascadiacode") {
+		plain := fs.ShapeRun([]rune("- > = !"), GlyphRegular)
+		lig := fs.ShapeRun([]rune("->"), GlyphRegular)
+		if len(plain) < 4 || len(lig) == 0 {
+			t.Fatalf("unexpected shaping output plain=%d lig=%d", len(plain), len(lig))
+		}
+		if len(lig) == 2 && lig[0].Glyphs[0].GlyphID == plain[0].Glyphs[0].GlyphID && lig[1].Glyphs[0].GlyphID == plain[2].Glyphs[0].GlyphID {
+			t.Fatalf("expected CascadiaCode '->' to substitute ligature glyphs, got plain=%+v lig=%+v", plain, lig)
+		}
+	}
 }

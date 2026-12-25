@@ -3,6 +3,7 @@
 package gui
 
 import (
+	"bytes"
 	"fmt"
 	"image"
 	"image/color"
@@ -16,10 +17,16 @@ import (
 
 	"calculator/editor"
 
+	"github.com/go-text/typesetting/di"
+	ttfont "github.com/go-text/typesetting/font"
+	ttot "github.com/go-text/typesetting/font/opentype"
+	"github.com/go-text/typesetting/language"
+	"github.com/go-text/typesetting/shaping"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/font/sfnt"
 	"golang.org/x/image/math/fixed"
+	"golang.org/x/image/vector"
 )
 
 // GlyphStyle selects font weight and slant variants in the glyph atlas.
@@ -32,24 +39,41 @@ const (
 )
 
 // FontSet manages a primary monospace font, optional bold and italic faces, and CJK fallback font
-// using pure Go OpenType/TrueType parsing and rasterization.
+// using pure Go OpenType/TrueType parsing, HarfBuzz-compatible shaping, and rasterization.
 type FontSet struct {
 	primaryFont *sfnt.Font
 	boldFont    *sfnt.Font
 	italicFont  *sfnt.Font
 	cjkFont     *sfnt.Font
 
+	primaryTT *ttfont.Face
+	boldTT    *ttfont.Face
+	italicTT  *ttfont.Face
+
 	primaryFace font.Face
 	boldFace    font.Face
 	italicFace  font.Face
 	cjkFace     font.Face
 
+	shaper   shaping.HarfbuzzShaper
 	size     float64
 	cellW    int
 	cellH    int
 	ascent   int
 	baseline int
 	glyphBuf sfnt.Buffer
+}
+
+// ShapedCluster represents a single shaped output cluster (1 rune or a multi-rune ligature).
+type ShapedCluster struct {
+	Text              string
+	RuneOffset        int
+	RuneCount         int
+	CellSpan          int
+	Glyphs            []shaping.Glyph
+	Font              *sfnt.Font
+	FontTag           uint8 // 1=primary, 2=bold, 3=italic
+	UsedDedicatedBold bool
 }
 
 func isScalableFont(path string) bool {
@@ -93,15 +117,17 @@ func DiscoverFonts(primaryOverride, cjkOverride string) (primary, bold, italic, 
 			var candidates []string
 			if home != "" {
 				candidates = append(candidates,
+					filepath.Join(home, "Library/Fonts/CascadiaCode.ttf"),
+					filepath.Join(home, "Library/Fonts/CascadiaCodeNF.ttf"),
 					filepath.Join(home, "Library/Fonts/CascadiaMono.ttf"),
 					filepath.Join(home, "Library/Fonts/CascadiaMonoNF.ttf"),
-					filepath.Join(home, "Library/Fonts/CascadiaCode.ttf"),
 				)
 			}
 			candidates = append(candidates,
+				"/Library/Fonts/CascadiaCode.ttf",
+				"/Library/Fonts/CascadiaCodeNF.ttf",
 				"/Library/Fonts/CascadiaMono.ttf",
 				"/Library/Fonts/CascadiaMonoNF.ttf",
-				"/Library/Fonts/CascadiaCode.ttf",
 				"/System/Library/Fonts/SFNSMono.ttf",
 				"/System/Library/Fonts/Menlo.ttc",
 				"/System/Library/Fonts/Monaco.ttf",
@@ -242,21 +268,23 @@ func firstExisting(paths ...string) string {
 	return ""
 }
 
-func loadSFNT(path string, preferBold bool) (*sfnt.Font, error) {
+func loadSFNT(path string, preferBold bool) (*sfnt.Font, *ttfont.Face, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	lower := strings.ToLower(path)
 	if strings.HasSuffix(lower, ".ttc") || strings.HasSuffix(lower, ".otc") {
 		col, err := opentype.ParseCollection(data)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if col.NumFonts() == 0 {
-			return nil, fmt.Errorf("empty font collection: %s", path)
+			return nil, nil, fmt.Errorf("empty font collection: %s", path)
 		}
+		faceIdx := 0
 		if preferBold {
+			found := false
 			var buf sfnt.Buffer
 			for i := 0; i < col.NumFonts(); i++ {
 				f, ferr := col.Font(i)
@@ -265,14 +293,39 @@ func loadSFNT(path string, preferBold bool) (*sfnt.Font, error) {
 				}
 				sub, nerr := f.Name(&buf, sfnt.NameIDSubfamily)
 				if nerr == nil && strings.Contains(strings.ToLower(sub), "bold") {
-					return f, nil
+					faceIdx = i
+					found = true
+					break
 				}
 			}
-			return nil, fmt.Errorf("no bold face in collection: %s", path)
+			if !found {
+				return nil, nil, fmt.Errorf("no bold face in collection: %s", path)
+			}
 		}
-		return col.Font(0)
+		f, err := col.Font(faceIdx)
+		if err != nil {
+			return nil, nil, err
+		}
+		var ttf *ttfont.Face
+		if ttCol, terr := ttfont.ParseTTC(bytes.NewReader(data)); terr == nil && faceIdx < len(ttCol) {
+			ttf = ttCol[faceIdx]
+			if ttf != nil {
+				ttf.GSUB.FeatureVariations = nil
+			}
+		}
+		return f, ttf, nil
 	}
-	return opentype.Parse(data)
+	f, err := opentype.Parse(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	ttf, _ := ttfont.ParseTTF(bytes.NewReader(data))
+	if ttf != nil {
+		// Work around go-text/typesetting getFeatureLookupsWithVar returning nil
+		// for features not listed in FeatureVariations when variationsIndex != -1.
+		ttf.GSUB.FeatureVariations = nil
+	}
+	return f, ttf, nil
 }
 
 // NewFontSet loads primary, optional bold, optional italic, and optional CJK fallback fonts
@@ -281,25 +334,28 @@ func NewFontSet(primaryPath, boldPath, italicPath, cjkPath string, pxSize float6
 	if primaryPath == "" {
 		return nil, fmt.Errorf("no monospace font found (pass --font /path/to/font.ttf)")
 	}
-	primary, err := loadSFNT(primaryPath, false)
+	primary, primaryTT, err := loadSFNT(primaryPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("load primary font %s: %w", primaryPath, err)
 	}
 	fs := &FontSet{
 		primaryFont: primary,
+		primaryTT:   primaryTT,
 	}
 	if boldPath != "" {
-		if bf, berr := loadSFNT(boldPath, true); berr == nil {
+		if bf, btt, berr := loadSFNT(boldPath, true); berr == nil {
 			fs.boldFont = bf
+			fs.boldTT = btt
 		}
 	}
 	if italicPath != "" {
-		if itf, ierr := loadSFNT(italicPath, false); ierr == nil {
+		if itf, itt, ierr := loadSFNT(italicPath, false); ierr == nil {
 			fs.italicFont = itf
+			fs.italicTT = itt
 		}
 	}
 	if cjkPath != "" {
-		if cf, cerr := loadSFNT(cjkPath, false); cerr == nil {
+		if cf, _, cerr := loadSFNT(cjkPath, false); cerr == nil {
 			fs.cjkFont = cf
 		}
 	}
@@ -504,4 +560,207 @@ func (fs *FontSet) Rasterize(r rune, style GlyphStyle) (rgba []byte, w, h int, w
 	}
 	_ = draw.Over
 	return rgba, w, h, wide
+}
+
+func (fs *FontSet) chooseShapingFont(runes []rune, style GlyphStyle) (sf *sfnt.Font, tt *ttfont.Face, tag uint8, usedDedicatedBold bool) {
+	bold := (style & GlyphBold) != 0
+	italic := (style & GlyphItalic) != 0
+
+	allCovered := func(f *sfnt.Font) bool {
+		if f == nil {
+			return false
+		}
+		for _, r := range runes {
+			if !fs.hasGlyph(f, r) {
+				return false
+			}
+		}
+		return true
+	}
+
+	switch {
+	case italic && fs.italicTT != nil && allCovered(fs.italicFont):
+		return fs.italicFont, fs.italicTT, 3, false
+	case bold && fs.boldTT != nil && allCovered(fs.boldFont):
+		return fs.boldFont, fs.boldTT, 2, true
+	case fs.primaryTT != nil && allCovered(fs.primaryFont):
+		return fs.primaryFont, fs.primaryTT, 1, false
+	default:
+		return nil, nil, 0, false
+	}
+}
+
+var defaultLigatureFeatures = []shaping.FontFeature{
+	{Tag: ttot.NewTag('c', 'a', 'l', 't'), Value: 1},
+	{Tag: ttot.NewTag('l', 'i', 'g', 'a'), Value: 1},
+}
+
+// ShapeRun shapes a contiguous same-style run of single-cell runes with OpenType ligatures (calt/liga).
+// If shaping is unavailable for any rune in the run, returns nil so callers fall back to per-rune lookup.
+func (fs *FontSet) ShapeRun(runes []rune, style GlyphStyle) []ShapedCluster {
+	if len(runes) < 2 {
+		return nil
+	}
+	sf, tt, tag, usedDedicatedBold := fs.chooseShapingFont(runes, style)
+	if sf == nil || tt == nil {
+		return nil
+	}
+
+	out := fs.shaper.Shape(shaping.Input{
+		Text:      runes,
+		RunStart:  0,
+		RunEnd:    len(runes),
+		Direction: di.DirectionLTR,
+		Face:      tt,
+		Size:      fixed.Int26_6(math.Round(fs.size * 64)),
+		Script:    language.Latin,
+	})
+	if len(out.Glyphs) == 0 {
+		return nil
+	}
+
+	var clusters []ShapedCluster
+	for i := 0; i < len(out.Glyphs); {
+		g := out.Glyphs[i]
+		idx := g.TextIndex()
+		rc := g.RunesCount()
+		if rc < 1 {
+			rc = 1
+		}
+		j := i + 1
+		for j < len(out.Glyphs) && out.Glyphs[j].TextIndex() == idx {
+			j++
+		}
+		endIdx := idx + rc
+		if endIdx > len(runes) {
+			endIdx = len(runes)
+		}
+		span := 0
+		for k := idx; k < endIdx; k++ {
+			rw := editor.RuneWidth(runes[k])
+			if rw < 1 {
+				rw = 1
+			}
+			span += rw
+		}
+		if span < 1 {
+			span = 1
+		}
+		clusters = append(clusters, ShapedCluster{
+			Text:              string(runes[idx:endIdx]),
+			RuneOffset:        idx,
+			RuneCount:         endIdx - idx,
+			CellSpan:          span,
+			Glyphs:            out.Glyphs[i:j],
+			Font:              sf,
+			FontTag:           tag,
+			UsedDedicatedBold: usedDedicatedBold,
+		})
+		i = j
+	}
+	return clusters
+}
+
+func rasterizeGlyphToMask(ras *vector.Rasterizer, f *sfnt.Font, buf *sfnt.Buffer, gid uint32, ppem fixed.Int26_6, ox, oy float32) {
+	segs, err := f.LoadGlyph(buf, sfnt.GlyphIndex(gid), ppem, nil)
+	if err != nil {
+		return
+	}
+	for _, seg := range segs {
+		switch seg.Op {
+		case sfnt.SegmentOpMoveTo:
+			ras.MoveTo(ox+float32(seg.Args[0].X)/64, oy+float32(seg.Args[0].Y)/64)
+		case sfnt.SegmentOpLineTo:
+			ras.LineTo(ox+float32(seg.Args[0].X)/64, oy+float32(seg.Args[0].Y)/64)
+		case sfnt.SegmentOpQuadTo:
+			ras.QuadTo(
+				ox+float32(seg.Args[0].X)/64, oy+float32(seg.Args[0].Y)/64,
+				ox+float32(seg.Args[1].X)/64, oy+float32(seg.Args[1].Y)/64,
+			)
+		case sfnt.SegmentOpCubeTo:
+			ras.CubeTo(
+				ox+float32(seg.Args[0].X)/64, oy+float32(seg.Args[0].Y)/64,
+				ox+float32(seg.Args[1].X)/64, oy+float32(seg.Args[1].Y)/64,
+				ox+float32(seg.Args[2].X)/64, oy+float32(seg.Args[2].Y)/64,
+			)
+		}
+	}
+}
+
+// RasterizeCluster renders a shaped glyph or multi-rune ligature cluster
+// into a white-RGB alpha-masked RGBA buffer.
+func (fs *FontSet) RasterizeCluster(cluster ShapedCluster, style GlyphStyle) (rgba []byte, w, h int) {
+	w = fs.cellW * cluster.CellSpan
+	h = fs.cellH
+	if w <= 0 || h <= 0 || cluster.Font == nil || len(cluster.Glyphs) == 0 {
+		return nil, w, h
+	}
+
+	var totalAdv float32
+	maxRight := float32(w)
+	for _, g := range cluster.Glyphs {
+		right := totalAdv + float32(g.XOffset+g.XBearing+g.Width)/64
+		if right > maxRight {
+			maxRight = right
+		}
+		totalAdv += float32(g.Advance) / 64
+	}
+	if int(math.Ceil(float64(maxRight))) > w {
+		w = int(math.Ceil(float64(maxRight)))
+	}
+
+	ppem := fixed.Int26_6(math.Round(fs.size * 64))
+	ras := vector.NewRasterizer(w, h)
+	bold := (style & GlyphBold) != 0
+
+	startX := float32(0)
+	if len(cluster.Glyphs) == 1 && totalAdv > 0 && totalAdv < float32(w) && maxRight <= float32(fs.cellW*cluster.CellSpan) {
+		startX = (float32(w) - totalAdv) / 2
+	}
+
+	drawPass := func(dx float32) {
+		dotX := startX + dx
+		for _, g := range cluster.Glyphs {
+			gx := dotX + float32(g.XOffset)/64
+			gy := float32(fs.baseline) - float32(g.YOffset)/64
+			rasterizeGlyphToMask(ras, cluster.Font, &fs.glyphBuf, uint32(g.GlyphID), ppem, gx, gy)
+			dotX += float32(g.Advance) / 64
+		}
+	}
+
+	drawPass(0)
+	if bold && !cluster.UsedDedicatedBold {
+		drawPass(1)
+	}
+
+	mask := image.NewAlpha(image.Rect(0, 0, w, h))
+	ras.Draw(mask, mask.Bounds(), image.Opaque, image.Point{})
+
+	anyNonZero := false
+	for _, a := range mask.Pix {
+		if a != 0 {
+			anyNonZero = true
+			break
+		}
+	}
+	if !anyNonZero {
+		return nil, w, h
+	}
+
+	rgba = make([]byte, w*h*4)
+	for y := 0; y < h; y++ {
+		srcRow := y * mask.Stride
+		dstRow := y * w * 4
+		for x := 0; x < w; x++ {
+			a := mask.Pix[srcRow+x]
+			if a != 0 {
+				i := dstRow + x*4
+				rgba[i] = 255
+				rgba[i+1] = 255
+				rgba[i+2] = 255
+				rgba[i+3] = a
+			}
+		}
+	}
+	return rgba, w, h
 }

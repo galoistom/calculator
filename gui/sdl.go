@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"runtime"
-	"strings"
 	"time"
 	"unsafe"
 
@@ -43,6 +42,7 @@ type guiState struct {
 
 	lastIMEArea sdlRect
 	hasIMEArea  bool
+	runBuf      []rune
 
 	images     imageCache
 	video      *mpvPlayer
@@ -138,6 +138,9 @@ func Run(session *editor.Session, opts Options) error {
 				sdlSetClipboardText(text)
 			}
 		})
+	}
+	if opts.OnClipboardReadReady != nil {
+		opts.OnClipboardReadReady(sdlGetClipboardText)
 	}
 	session.OnZoom = func(delta int, reset bool) {
 		st.adjustFontSize(float64(delta), reset)
@@ -502,7 +505,11 @@ func (st *guiState) handleSpecialAction(action SpecialAction) bool {
 	case ActionCopy:
 		if buf := st.session.ActiveBuffer(); buf != nil {
 			if text := buf.RegionText(); text != "" {
-				sdlSetClipboardText(text)
+				if st.opts.OnClipboardCopy != nil {
+					st.opts.OnClipboardCopy(text)
+				} else {
+					sdlSetClipboardText(text)
+				}
 				st.session.SetMessage("Copied to clipboard")
 				return true
 			}
@@ -513,24 +520,7 @@ func (st *guiState) handleSpecialAction(action SpecialAction) bool {
 		if err != nil || text == "" {
 			return false
 		}
-		text = strings.ReplaceAll(text, "\r\n", "\n")
-		text = strings.ReplaceAll(text, "\r", "\n")
-		if st.session.Minibuffer().Active {
-			for _, r := range text {
-				if r == '\n' {
-					continue
-				}
-				st.session.HandleKey(editor.KeyEvent{Key: string(r), Rune: r})
-			}
-			return true
-		}
-		if buf := st.session.ActiveBuffer(); buf != nil && !buf.ReadOnly() {
-			buf.BreakUndoBoundary()
-			buf.Insert(buf.Point(), text)
-			buf.BreakUndoBoundary()
-			return true
-		}
-		return false
+		return st.session.HandleKey(editor.KeyEvent{Key: "PASTE", Paste: text})
 	case ActionZoomIn:
 		st.adjustFontSize(1, false)
 		return true
@@ -604,12 +594,13 @@ func (st *guiState) render() error {
 		}
 	}
 
-	// Pass 2: Glyphs, split dividers, and underlines.
+	// Pass 2: Glyphs, ligature clusters, split dividers, and underlines.
 	for row := 0; row < h; row++ {
 		y := float32(row * cellH)
-		for col := 0; col < w; col++ {
+		for col := 0; col < w; {
 			c := scr.CellAt(col, row)
 			if c.Rune == 0 {
+				col++
 				continue
 			}
 			fgR, fgG, fgB := resolveColor(c.FG, editor.DraculaTheme.FG)
@@ -625,11 +616,23 @@ func (st *guiState) render() error {
 				sdlSetRenderDrawColor(st.renderer, fgR, fgG, fgB, alpha)
 				rect := sdlFRect{X: float32(col*cellW + cellW/2), Y: y, W: 1, H: float32(cellH)}
 				sdlRenderFillRect(st.renderer, &rect)
+				col++
 				continue
 			}
 
-			if c.Rune != ' ' {
-				slot, err := st.atlas.Lookup(c.Rune, cellGlyphStyle(c.Attr))
+			if c.Rune == ' ' {
+				if (c.Attr & editor.AttrUnderline) != 0 {
+					sdlSetRenderDrawColor(st.renderer, fgR, fgG, fgB, alpha)
+					rect := sdlFRect{X: float32(col * cellW), Y: y + float32(cellH-2), W: float32(cellW), H: 1}
+					sdlRenderFillRect(st.renderer, &rect)
+				}
+				col++
+				continue
+			}
+
+			style := cellGlyphStyle(c.Attr)
+			if editor.RuneWidth(c.Rune) != 1 {
+				slot, err := st.atlas.Lookup(c.Rune, style)
 				if err == nil && !slot.Empty {
 					sdlSetTextureColorMod(st.atlasTex, fgR, fgG, fgB)
 					sdlSetTextureAlphaMod(st.atlasTex, alpha)
@@ -637,16 +640,63 @@ func (st *guiState) render() error {
 					dst := sdlFRect{X: float32(col * cellW), Y: y, W: float32(slot.W), H: float32(slot.H)}
 					sdlRenderTexture(st.renderer, st.atlasTex, &src, &dst)
 				}
+				if (c.Attr & editor.AttrUnderline) != 0 {
+					sdlSetRenderDrawColor(st.renderer, fgR, fgG, fgB, alpha)
+					rect := sdlFRect{X: float32(col * cellW), Y: y + float32(cellH-2), W: float32(cellW * 2), H: 1}
+					sdlRenderFillRect(st.renderer, &rect)
+				}
+				col++
+				continue
 			}
 
-			if (c.Attr & editor.AttrUnderline) != 0 {
-				spanW := cellW
-				if editor.RuneWidth(c.Rune) == 2 {
-					spanW = cellW * 2
+			// Collect contiguous single-cell runes sharing identical FG, BG, and Attr for OpenType shaping.
+			runStart := col
+			st.runBuf = append(st.runBuf[:0], c.Rune)
+			col++
+			for col < w {
+				nc := scr.CellAt(col, row)
+				if nc.Rune == 0 || nc.Rune == ' ' || nc.Rune == '│' ||
+					nc.FG != c.FG || nc.BG != c.BG || nc.Attr != c.Attr ||
+					editor.RuneWidth(nc.Rune) != 1 {
+					break
 				}
-				sdlSetRenderDrawColor(st.renderer, fgR, fgG, fgB, alpha)
-				rect := sdlFRect{X: float32(col * cellW), Y: y + float32(cellH-2), W: float32(spanW), H: 1}
-				sdlRenderFillRect(st.renderer, &rect)
+				st.runBuf = append(st.runBuf, nc.Rune)
+				col++
+			}
+
+			drawSlot := func(cellCol, spanCells int, slot GlyphSlot, err error) {
+				if err == nil && !slot.Empty {
+					sdlSetTextureColorMod(st.atlasTex, fgR, fgG, fgB)
+					sdlSetTextureAlphaMod(st.atlasTex, alpha)
+					src := sdlFRect{X: float32(slot.X), Y: float32(slot.Y), W: float32(slot.W), H: float32(slot.H)}
+					dst := sdlFRect{X: float32(cellCol * cellW), Y: y, W: float32(slot.W), H: float32(slot.H)}
+					sdlRenderTexture(st.renderer, st.atlasTex, &src, &dst)
+				}
+				if (c.Attr & editor.AttrUnderline) != 0 {
+					sdlSetRenderDrawColor(st.renderer, fgR, fgG, fgB, alpha)
+					rect := sdlFRect{X: float32(cellCol * cellW), Y: y + float32(cellH-2), W: float32(spanCells * cellW), H: 1}
+					sdlRenderFillRect(st.renderer, &rect)
+				}
+			}
+
+			if len(st.runBuf) == 1 {
+				slot, err := st.atlas.Lookup(st.runBuf[0], style)
+				drawSlot(runStart, 1, slot, err)
+				continue
+			}
+
+			clusters := st.fonts.ShapeRun(st.runBuf, style)
+			if len(clusters) == 0 {
+				for i, r := range st.runBuf {
+					slot, err := st.atlas.Lookup(r, style)
+					drawSlot(runStart+i, 1, slot, err)
+				}
+				continue
+			}
+
+			for _, cl := range clusters {
+				slot, err := st.atlas.LookupCluster(cl, style)
+				drawSlot(runStart+cl.RuneOffset, cl.CellSpan, slot, err)
 			}
 		}
 	}

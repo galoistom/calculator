@@ -33,7 +33,7 @@ type CursorTrail struct {
 }
 
 const (
-	decayFastRatio  float32 = 0.22
+	decayFastRatio  float32 = 0.38
 	convergeEpsilon float32 = 0.5
 	maxStepDt               = 0.05
 	ln1024          float32 = 6.9314718 // 10 * ln(2), matching exp2(-10 * dt / decay)

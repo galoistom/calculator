@@ -12,10 +12,12 @@ type Options struct {
 	FontSize             int
 	MacNoSwapCmdOpt      bool // false (default) swaps Left Command <-> Left Option on macOS
 	InvertScroll         bool // true flips vertical mouse/trackpad scroll direction
-	CursorTrailMs        int  // <0 uses default (180ms); 0 disables cursor trail
+	CursorTrailMs        int  // <0 uses default (480ms); 0 disables cursor trail
 	CursorTrailThreshold int  // <0 uses default (1 cell)
 	OnOpenFile           func(path string) error
 	OnClipboardReady     func(setter func(text string))
+	OnClipboardReadReady func(getter func() (string, error))
+	OnClipboardCopy      func(text string)
 }
 
 func (o Options) withDefaults() Options {
@@ -32,7 +34,7 @@ func (o Options) withDefaults() Options {
 		o.FontSize = 15
 	}
 	if o.CursorTrailMs < 0 {
-		o.CursorTrailMs = 180
+		o.CursorTrailMs = 480
 	}
 	if o.CursorTrailThreshold < 0 {
 		o.CursorTrailThreshold = 1

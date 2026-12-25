@@ -3,11 +3,20 @@
 package main
 
 import (
+	"runtime"
+
 	"calculator/editor"
 	"calculator/gui"
 	"calculator/internal/editorapp"
 	"calculator/internal/scheme"
 )
+
+func init() {
+	// Lock the main goroutine onto OS thread M0 before any initialization or
+	// Scheme/LSP goroutines can migrate it; macOS Cocoa/SDL3 requires video
+	// initialization and event polling on M0.
+	runtime.LockOSThread()
+}
 
 func runEditorGUI(args []string, opt, bootstrap bool) error {
 	opts, err := editorapp.ParseEditorCLIArgs(args)
@@ -61,6 +70,12 @@ func runEditorGUI(args []string, opt, bootstrap bool) error {
 		OnOpenFile:           app.OpenFile,
 		OnClipboardReady: func(fn func(string)) {
 			app.SetClipboardHandler(fn)
+		},
+		OnClipboardReadReady: func(fn func() (string, error)) {
+			app.SetClipboardGetter(fn)
+		},
+		OnClipboardCopy: func(text string) {
+			app.RecordClipboardCopy(text)
 		},
 	}
 	return gui.Run(app.Session(), guiOpts)
