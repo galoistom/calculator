@@ -33,7 +33,34 @@ func AppendANSIOutput(buf *Buffer, raw []byte) {
 		return
 	}
 	plain, newStyles := ParseANSI(raw)
-	if plain == "" {
+	appendParsedANSI(buf, plain, newStyles)
+}
+
+// AppendANSIStreamOutput incrementally decodes streaming ANSI bytes using parser and
+// appends plain text plus per-line Span styles onto buf across chunk boundaries.
+func AppendANSIStreamOutput(buf *Buffer, parser *ANSIStreamParser, raw []byte) {
+	if buf == nil || len(raw) == 0 {
+		return
+	}
+	if parser == nil {
+		AppendANSIOutput(buf, raw)
+		return
+	}
+	plain, newStyles := parser.Feed(raw)
+	appendParsedANSI(buf, plain, newStyles)
+}
+
+// FlushANSIStreamOutput releases any pending partial escape bytes in parser onto buf.
+func FlushANSIStreamOutput(buf *Buffer, parser *ANSIStreamParser) {
+	if buf == nil || parser == nil {
+		return
+	}
+	plain, newStyles := parser.Flush()
+	appendParsedANSI(buf, plain, newStyles)
+}
+
+func appendParsedANSI(buf *Buffer, plain string, newStyles [][]Span) {
+	if buf == nil || plain == "" {
 		return
 	}
 
@@ -1203,6 +1230,13 @@ func parseSimpleCommand(cmd string) (args []string, simple bool) {
 		args = append(args, cur.String())
 	}
 	return args, len(args) > 0
+}
+
+// PrepareEshellCommand rewrites simple interactive display commands (such as ls,
+// grep, diff, rg, tree) at display positions to emit ANSI colors when supported
+// by the host tool, leaving pipes upstream, redirections, and explicit color flags intact.
+func PrepareEshellCommand(cmd string) string {
+	return prepareEshellCommand(cmd)
 }
 
 // EshellPathCommands returns cached executable command names available on $PATH.

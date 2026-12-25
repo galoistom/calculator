@@ -273,3 +273,40 @@ func BenchmarkParseANSIMultiMB(b *testing.B) {
 		}
 	}
 }
+
+func TestANSIStreamParserChunkBoundariesAndBufferClear(t *testing.T) {
+	buf := NewBuffer("*eshell*", "")
+	p := NewANSIStreamParser()
+
+	// Split both a 24-bit TrueColor escape sequence and an active SGR attribute across chunks.
+	AppendANSIStreamOutput(buf, p, []byte("\x1b[38;2;255;121;"))
+	if buf.Len() != 0 {
+		t.Fatalf("expected no plain text emitted for incomplete ESC sequence, got %q", buf.Text())
+	}
+
+	AppendANSIStreamOutput(buf, p, []byte("198mhello "))
+	AppendANSIStreamOutput(buf, p, []byte("\x1b[1mworld\x1b[0m\nline2\n"))
+	FlushANSIStreamOutput(buf, p)
+
+	wantPlain := "hello world\nline2\n"
+	if buf.Text() != wantPlain {
+		t.Fatalf("buf.Text() = %q, want %q", buf.Text(), wantPlain)
+	}
+	styles := buf.ANSIStyles()
+	if len(styles) < 2 || len(styles[0]) != 2 {
+		t.Fatalf("expected 2 merged spans on line 0, got %#v", styles)
+	}
+	wantCol := RGB(255, 121, 198)
+	if styles[0][0] != (Span{Start: 0, End: 6, FG: wantCol, Attr: AttrNone}) {
+		t.Fatalf("span[0] = %+v, want FG=%+v [0,6)", styles[0][0], wantCol)
+	}
+	if styles[0][1] != (Span{Start: 6, End: 11, FG: wantCol, Attr: AttrBold}) {
+		t.Fatalf("span[1] = %+v, want FG=%+v Bold [6,11)", styles[0][1], wantCol)
+	}
+
+	// Clearing buffer must clear stale ANSI styles so subsequent lines don't inherit old colors.
+	buf.Delete(0, buf.Len())
+	if len(buf.ANSIStyles()) != 0 {
+		t.Fatalf("expected ANSIStyles cleared on full buffer delete, got %#v", buf.ANSIStyles())
+	}
+}

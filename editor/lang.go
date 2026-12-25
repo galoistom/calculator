@@ -3212,23 +3212,31 @@ func (h *SyntaxHighlighter) lexEshell(text string, sb *spanBuilder) {
 	idx := strings.Index(text, "$ ")
 	isPromptLine := idx == 0 || (idx > 0 && idx < 160 && !strings.HasPrefix(text, " ") && !strings.HasPrefix(text, "\t") &&
 		(text[0] == '~' || text[0] == '/' || (len(text) > 2 && text[1] == ':')) &&
-		!strings.ContainsAny(text[:idx], "\"'|&;()"))
+		!strings.ContainsAny(text[:idx], "\"'|&;><"))
 
 	if !isPromptLine {
-		// Output line diagnostics highlighting (errors / warnings).
+		// Fallback output highlighting when a line does not already carry ANSI styles.
 		trimmed := strings.TrimSpace(text)
 		switch {
 		case strings.HasPrefix(trimmed, "Error:") || strings.HasPrefix(trimmed, "error:") || strings.HasPrefix(trimmed, "fatal:") || strings.HasPrefix(trimmed, "FAIL"):
 			sb.add(0, n, cErr, AttrNone)
-		case strings.HasPrefix(trimmed, "Warning:") || strings.HasPrefix(trimmed, "warning:"):
+		case strings.HasPrefix(trimmed, "Warning:") || strings.HasPrefix(trimmed, "warning:") || trimmed == "[interrupted]":
 			sb.add(0, n, cWarn, AttrNone)
+		case trimmed == "PASS" || strings.HasPrefix(trimmed, "PASS ") || strings.HasPrefix(trimmed, "ok "):
+			sb.add(0, n, cOk, AttrNone)
 		}
 		return
 	}
 
-	// Highlight prompt prefix ending in "$ " in prompt/heading1 bold.
+	// Highlight prompt prefix (with optional parenthesized git/env badge) and bold '$ '.
 	if idx > 0 {
-		sb.add(0, idx, cPrompt, AttrBold)
+		prefix := text[:idx]
+		if branchStart := strings.LastIndex(prefix, " ("); branchStart >= 0 && strings.HasSuffix(strings.TrimRight(prefix, " "), ")") {
+			sb.add(0, branchStart+1, cPrompt, AttrBold)
+			sb.add(branchStart+1, idx, h.styles.Color("heading2"), AttrBold)
+		} else {
+			sb.add(0, idx, cPrompt, AttrBold)
+		}
 	}
 	sb.add(idx, idx+2, cHead1, AttrBold)
 
@@ -3328,10 +3336,37 @@ func (h *SyntaxHighlighter) lexEshell(text string, sb *spanBuilder) {
 			continue
 		}
 
-		// Argument highlighting: flags, paths, numbers, variables inside args.
+		// Argument highlighting: flags, paths (including embedded $VAR), numbers, KEY=val.
 		switch {
 		case strings.HasPrefix(tok, "-") && len(tok) > 1:
 			sb.add(tokStart, i, cPreproc, AttrNone)
+		case strings.Contains(tok, "$"):
+			for k := tokStart; k < i; {
+				if text[k] == '$' {
+					vStart := k
+					k++
+					if k < i && text[k] == '{' {
+						if end := strings.IndexByte(text[k+1:i], '}'); end >= 0 {
+							k = k + 1 + end + 1
+						} else {
+							k = i
+						}
+					} else {
+						for k < i && (langIsIdentCont(text[k]) || text[k] == '?' || text[k] == '$') {
+							k++
+						}
+					}
+					sb.add(vStart, k, cVar, AttrNone)
+					continue
+				}
+				segStart := k
+				for k < i && text[k] != '$' {
+					k++
+				}
+				if strings.Contains(tok, "/") || strings.HasPrefix(tok, "~") {
+					sb.add(segStart, k, cDir, AttrNone)
+				}
+			}
 		case strings.Contains(tok, "/") || strings.HasPrefix(tok, "~") || tok == "." || tok == "..":
 			sb.add(tokStart, i, cDir, AttrNone)
 		case langIsDigit(tok[0]) && langScanNumber(tok, 0) == len(tok):

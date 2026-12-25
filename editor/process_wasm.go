@@ -62,3 +62,10 @@ func eshellCommandExists(string) bool { return false }
 func eshellPathCommands() []string { return nil }
 
 func eshellEnvNames() []string { return nil }
+
+func prepareEshellCommand(cmd string) string { return cmd }
+
+// StartEshellProcess delegates to StartProcess on WASM builds.
+func StartEshellProcess(id int, dir, command string, onEvent func(ProcessEvent)) (*AsyncProcess, error) {
+	return StartProcess(id, dir, command, onEvent)
+}

@@ -2851,3 +2851,65 @@ func TestEshellAutoPairParenHighlightHistoryPopupAndMultiSession(t *testing.T) {
 		t.Fatalf("expected C-c e in *eshell* to open *eshell*<2>, got %q / %q", sess.ActiveBuffer().Name(), sess.ModeName())
 	}
 }
+
+func TestEshellColorOutputAndPreserveANSI(t *testing.T) {
+	app := newTestEditorApp(t, "", "")
+	defer app.Close()
+	sess := app.Session()
+
+	// Open *eshell* via C-c e.
+	sendKeys(app, "C-c", "e")
+	buf := sess.ActiveBuffer()
+	if buf == nil || buf.Name() != "*eshell*" {
+		t.Fatalf("expected *eshell*, got %v", buf)
+	}
+
+	// 1. Inline Scheme output should carry green ANSI style without polluting plain text.
+	sendChars(app, "(+ 2 3)")
+	sendKeys(app, "RET")
+	styles := buf.ANSIStyles()
+	foundSchemeGreen := false
+	for i := 0; i < buf.LineCount(); i++ {
+		if buf.Line(i) == "5" && i < len(styles) && len(styles[i]) == 1 && styles[i][0].FG == editor.DraculaTheme.Green {
+			foundSchemeGreen = true
+			break
+		}
+	}
+	if !foundSchemeGreen {
+		t.Fatalf("expected green ANSI style on Scheme output '5', text=%q styles=%#v", buf.Text(), styles)
+	}
+
+	// 2. Builtin pwd output should carry bold cyan ANSI style.
+	es := app.getOrCreateEshell(buf, "")
+	cwd := es.Cwd()
+	sendChars(app, "pwd")
+	sendKeys(app, "RET")
+	styles = buf.ANSIStyles()
+	foundPwdCyan := false
+	for i := 0; i < buf.LineCount(); i++ {
+		if buf.Line(i) == cwd && i < len(styles) && len(styles[i]) == 1 &&
+			styles[i][0].FG == editor.DraculaTheme.Cyan && styles[i][0].Attr&editor.AttrBold != 0 {
+			foundPwdCyan = true
+			break
+		}
+	}
+	if !foundPwdCyan {
+		t.Fatalf("expected bold cyan ANSI style on pwd %q, text=%q styles=%#v", cwd, buf.Text(), styles)
+	}
+
+	// 3. Multicolor ANSI output line starting with "Error:" must NOT be flattened to a single red span
+	//    by fallback highlightBufferLine heuristics.
+	errLineIdx := buf.LineCount()
+	editor.AppendANSIOutput(buf, []byte("\n\x1b[31mError:\x1b[0m \x1b[36mdetail\x1b[0m\n"))
+	if gotHL := app.highlightBufferLine(buf, errLineIdx, buf.Line(errLineIdx)); gotHL != nil {
+		t.Fatalf("expected highlightBufferLine to preserve multi-color ANSI line %q, got override spans %#v", buf.Line(errLineIdx), gotHL)
+	}
+
+	// 4. Builtin clear must clear stale ANSIStyles.
+	es.SetPromptOffset(buf.Len())
+	sendChars(app, "clear")
+	sendKeys(app, "RET")
+	if len(buf.ANSIStyles()) != 0 {
+		t.Fatalf("expected clear to remove stale ANSIStyles, got %#v", buf.ANSIStyles())
+	}
+}

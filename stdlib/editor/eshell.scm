@@ -38,13 +38,15 @@
        (else (loop (+ i 1)))))))
 
 (define (eshell-append-output-line! text)
+  (eshell-append-styled-line! "" text))
+
+(define (eshell-append-styled-line! sgr text)
   (editor-buffer-end!)
   (if (> (string-length text) 0)
-      (begin
-        (editor-insert! text)
-        (if (not (string-ends-with? text "\n"))
-            (editor-insert! "\n")
-            #f))
+      (let ((body (if (string-ends-with? text "\n")
+                      text
+                      (string-append text "\n"))))
+        (eshell-append-ansi! body sgr))
       #f))
 
 (define eshell-popup-prev-buffer #f)
@@ -172,8 +174,8 @@
           (eshell-add-history! input)
           (let ((res (editor-eval-vm input)))
             (if (eq? (car res) 'ok)
-                (eshell-append-output-line! (cadr res))
-                (eshell-append-output-line! (string-append "Error: " (cadr res))))
+                (eshell-append-styled-line! "32" (cadr res))
+                (eshell-append-styled-line! "1;31" (string-append "Error: " (cadr res))))
             (eshell-emit-prompt!)))
          (else
           (eshell-add-history! input)
@@ -201,13 +203,13 @@
                   (eshell-emit-prompt!))
                  (else
                   (if err
-                      (eshell-append-output-line! (string-append "Error: " err))
-                      (eshell-append-output-line! out))
+                      (eshell-append-styled-line! "1;31" (string-append "Error: " err))
+                      (eshell-append-styled-line! "1;36" out))
                   (eshell-emit-prompt!)))
                 (let ((started (eshell-run-async! input)))
                   (if (and (pair? started) (eq? (car started) 'error))
                       (begin
-                        (eshell-append-output-line! (string-append "Error: " (cadr started)))
+                        (eshell-append-styled-line! "1;31" (string-append "Error: " (cadr started)))
                         (eshell-emit-prompt!))
                       #t)))))))))))
 

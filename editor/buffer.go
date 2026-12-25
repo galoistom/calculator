@@ -659,6 +659,40 @@ func canCoalesceOp(prev, cur editOp) bool {
 	}
 }
 
+func (b *Buffer) trimANSIStylesAfterDelete(startLine, startCol int) {
+	if b.Len() == 0 {
+		b.ansiStyles = nil
+		return
+	}
+	if startLine < 0 || startLine >= len(b.ansiStyles) {
+		return
+	}
+	lineLen := b.LineLen(startLine)
+	maxEnd := startCol
+	if lineLen < maxEnd {
+		maxEnd = lineLen
+	}
+	if maxEnd < 0 {
+		maxEnd = 0
+	}
+	b.ansiStyles = b.ansiStyles[:startLine+1]
+	if spans := b.ansiStyles[startLine]; len(spans) > 0 {
+		kept := spans[:0]
+		for _, sp := range spans {
+			if sp.Start >= maxEnd {
+				break
+			}
+			if sp.End > maxEnd {
+				sp.End = maxEnd
+			}
+			if sp.End > sp.Start {
+				kept = append(kept, sp)
+			}
+		}
+		b.ansiStyles[startLine] = kept
+	}
+}
+
 func (b *Buffer) recordEdit(op editOp, revBefore, revAfter uint64) {
 	b.redoStack = b.redoStack[:0]
 	if b.groupDepth > 0 && b.activeGroup != nil {
@@ -769,11 +803,20 @@ func (b *Buffer) Delete(offset, length int) {
 	}
 
 	deleted := b.ReadAt(offset, length)
+	var delLine, delCol int
+	hasANSI := len(b.ansiStyles) > 0
+	if hasANSI {
+		delLine = b.OffsetToLine(offset)
+		delCol = offset - b.LineStartOffset(delLine)
+	}
 	pointBefore := b.point
 	markBefore, markActiveBefore := b.mark, b.markActive
 	revBefore := b.revision
 
 	b.deleteRaw(offset, length)
+	if hasANSI {
+		b.trimANSIStylesAfterDelete(delLine, delCol)
+	}
 
 	adjust := func(pos int) int {
 		if pos >= offset+length {

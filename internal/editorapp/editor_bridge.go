@@ -563,11 +563,19 @@ func (a *EditorApp) highlightBufferLine(buf *editor.Buffer, line int, text strin
 	var base []editor.Span
 	bh := a.getHighlighter(buf)
 	if bh != nil && bh.hl.Mode() != "text-mode" {
-		if rev := buf.Revision(); rev != bh.rev {
-			bh.hl.InvalidateFrom(0)
-			bh.rev = rev
+		preserveANSI := false
+		if bh.hl.Mode() == "eshell-mode" {
+			if allANSI := buf.ANSIStyles(); line >= 0 && line < len(allANSI) && len(allANSI[line]) > 0 {
+				preserveANSI = true
+			}
 		}
-		base = bh.hl.HighlightLine(buf, line, text)
+		if !preserveANSI {
+			if rev := buf.Revision(); rev != bh.rev {
+				bh.hl.InvalidateFrom(0)
+				bh.rev = rev
+			}
+			base = bh.hl.HighlightLine(buf, line, text)
+		}
 	}
 	if a.lsp != nil && buf.Path() != "" {
 		if diags := a.lsp.DiagnosticsForPath(buf.Path()); len(diags) > 0 {
@@ -702,6 +710,7 @@ func (a *EditorApp) startCompileOrGrep(bufName, title, cmd, dir string) error {
 	a.session.AddBuffer(compBuf)
 	a.setBufferSyntaxMode(compBuf, "compilation-mode")
 
+	ansiParser := editor.NewANSIStreamParser()
 	proc, err := editor.StartProcess(procID, dir, cmd, func(ev editor.ProcessEvent) {
 		a.session.PostEvent(func() {
 			a.compileMu.Lock()
@@ -711,9 +720,10 @@ func (a *EditorApp) startCompileOrGrep(bufName, title, cmd, dir string) error {
 				return
 			}
 			if len(ev.Chunk) > 0 {
-				editor.AppendANSIOutput(compBuf, ev.Chunk)
+				editor.AppendANSIStreamOutput(compBuf, ansiParser, ev.Chunk)
 			}
 			if ev.Done {
+				editor.FlushANSIStreamOutput(compBuf, ansiParser)
 				status := "finished"
 				if ev.ExitCode != 0 || ev.Err != nil {
 					status = "exited abnormally"
@@ -3463,6 +3473,55 @@ func (a *EditorApp) registerPrimitives() {
 		}
 		return scheme.MakeList(scheme.Truth(handled), scheme.NewString(out), scheme.Truth(clearBuf), scheme.Truth(quitBuf), errVal), nil
 	})
+	varPrim("eshell-append-ansi!", func(args []scheme.Expr) (scheme.Expr, error) {
+		if len(args) < 1 || len(args) > 2 {
+			return nil, fmt.Errorf("eshell-append-ansi! expects 1 or 2 arguments")
+		}
+		text, err := expectString("eshell-append-ansi!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		sgr := ""
+		if len(args) == 2 {
+			sgr, err = expectString("eshell-append-ansi!", args[1])
+			if err != nil {
+				return nil, err
+			}
+		}
+		buf := a.session.ActiveBuffer()
+		if buf == nil || len(text) == 0 {
+			return okSym, nil
+		}
+		payload := text
+		if sgr != "" {
+			lines := strings.SplitAfter(text, "\n")
+			var b strings.Builder
+			for _, ln := range lines {
+				if ln == "" {
+					continue
+				}
+				hasLF := strings.HasSuffix(ln, "\n")
+				body := strings.TrimSuffix(ln, "\n")
+				if body != "" {
+					b.WriteString("\x1b[")
+					b.WriteString(sgr)
+					b.WriteByte('m')
+					b.WriteString(body)
+					b.WriteString("\x1b[0m")
+				}
+				if hasLF {
+					b.WriteByte('\n')
+				}
+			}
+			payload = b.String()
+		}
+		editor.AppendANSIOutput(buf, []byte(payload))
+		buf.SetPoint(buf.Len())
+		if w := a.session.ActiveWindow(); w != nil && w.Buffer == buf {
+			w.Point = buf.Point()
+		}
+		return okSym, nil
+	})
 	scheme.Primitive(env, "eshell-run-async!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
 		cmd, err := expectString("eshell-run-async!", args[0])
 		if err != nil {
@@ -3478,23 +3537,25 @@ func (a *EditorApp) registerPrimitives() {
 		procID := a.eshellNextID
 		a.eshellMu.Unlock()
 
-		proc, err := editor.StartProcess(procID, es.Cwd(), cmd, func(ev editor.ProcessEvent) {
+		ansiParser := editor.NewANSIStreamParser()
+		proc, err := editor.StartEshellProcess(procID, es.Cwd(), cmd, func(ev editor.ProcessEvent) {
 			a.session.PostEvent(func() {
 				if len(ev.Chunk) > 0 {
-					editor.AppendANSIOutput(buf, ev.Chunk)
+					editor.AppendANSIStreamOutput(buf, ansiParser, ev.Chunk)
 					buf.SetPoint(buf.Len())
 					if w := a.session.ActiveWindow(); w != nil && w.Buffer == buf {
 						w.Point = buf.Point()
 					}
 				}
 				if ev.Done {
+					editor.FlushANSIStreamOutput(buf, ansiParser)
 					if buf.Len() > 0 && buf.ReadAt(buf.Len()-1, 1) != "\n" {
 						editor.AppendANSIOutput(buf, []byte("\n"))
 					}
 					if ev.Err != nil && ev.ExitCode != 0 {
 						low := strings.ToLower(ev.Err.Error())
 						if strings.Contains(low, "killed") || strings.Contains(low, "signal") || strings.Contains(low, "interrupt") {
-							editor.AppendANSIOutput(buf, []byte("[interrupted]\n"))
+							editor.AppendANSIOutput(buf, []byte("\x1b[1;33m[interrupted]\x1b[0m\n"))
 						}
 					}
 					prompt := es.Prompt()

@@ -41,9 +41,24 @@ type AsyncProcess struct {
 // completion ProcessEvent are delivered in order to onEvent (if non-nil) and the
 // channel returned by Events().
 func StartProcess(id int, dir, command string, onEvent func(ProcessEvent)) (*AsyncProcess, error) {
+	return startProcessWithExtraEnv(id, dir, command, nil, onEvent)
+}
+
+// StartEshellProcess launches an interactive eshell command with color-friendly
+// environment defaults and automatic color flag injection when safe.
+func StartEshellProcess(id int, dir, command string, onEvent func(ProcessEvent)) (*AsyncProcess, error) {
+	extraEnv := eshellProcessColorEnv(command)
+	prepared := prepareEshellCommand(command)
+	return startProcessWithExtraEnv(id, dir, prepared, extraEnv, onEvent)
+}
+
+func startProcessWithExtraEnv(id int, dir, command string, extraEnv []string, onEvent func(ProcessEvent)) (*AsyncProcess, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	cmd, resolvedDir := buildShellCommand(ctx, dir, command)
+	if len(extraEnv) > 0 {
+		cmd.Env = mergeEnvVars(cmd.Env, extraEnv)
+	}
 
 	pr, pw, err := os.Pipe()
 	if err != nil {
@@ -335,7 +350,7 @@ func buildShellCommand(ctx context.Context, dir, command string) (*exec.Cmd, str
 		cmd.Dir = resolvedDir
 	}
 
-	cmd.Env = processEnvWithTerm(os.Environ())
+	cmd.Env = processEnvWithColors(os.Environ())
 	cmd.Cancel = func() error {
 		return terminateCommand(cmd)
 	}
@@ -343,20 +358,331 @@ func buildShellCommand(ctx context.Context, dir, command string) (*exec.Cmd, str
 	return cmd, resolvedDir
 }
 
-func processEnvWithTerm(base []string) []string {
-	for _, kv := range base {
-		if strings.HasPrefix(kv, "TERM=") && len(kv) > len("TERM=") {
-			return base
+const defaultEshellLSColors = "rs=0:di=01;36:ln=01;35:mh=00:pi=33:so=01;35:do=01;35:bd=01;33:cd=01;33:or=01;31:mi=01;31:su=37;41:sg=30;43:tw=30;42:ow=34;42:st=37;44:ex=01;32:"
+
+func envIndexOf(env []string, key string) (int, string, bool) {
+	for i, kv := range env {
+		eq := strings.IndexByte(kv, '=')
+		if eq <= 0 {
+			continue
+		}
+		k := kv[:eq]
+		if runtime.GOOS == "windows" {
+			if strings.EqualFold(k, key) {
+				return i, kv[eq+1:], true
+			}
+		} else if k == key {
+			return i, kv[eq+1:], true
 		}
 	}
-	out := make([]string, 0, len(base)+1)
-	for _, kv := range base {
-		if !strings.HasPrefix(kv, "TERM=") {
+	return -1, "", false
+}
+
+func mergeEnvVars(base []string, extra []string) []string {
+	out := append([]string(nil), base...)
+	for _, kv := range extra {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if idx, _, exists := envIndexOf(out, k); exists {
+			out[idx] = kv
+		} else {
 			out = append(out, kv)
 		}
 	}
-	out = append(out, "TERM=xterm-256color")
 	return out
+}
+
+func processEnvWithTerm(base []string) []string {
+	out := append([]string(nil), base...)
+	if idx, val, ok := envIndexOf(out, "TERM"); !ok || val == "" || val == "dumb" {
+		if idx >= 0 {
+			out[idx] = "TERM=xterm-256color"
+		} else {
+			out = append(out, "TERM=xterm-256color")
+		}
+	}
+	return out
+}
+
+func processEnvWithColors(base []string) []string {
+	out := processEnvWithTerm(base)
+
+	if _, noColor, hasNoColor := envIndexOf(out, "NO_COLOR"); hasNoColor && noColor != "" {
+		return out
+	}
+
+	defaults := [][2]string{
+		{"COLORTERM", "truecolor"},
+		{"CLICOLOR", "1"},
+		{"CLICOLOR_FORCE", "1"},
+		{"FORCE_COLOR", "1"},
+		{"CARGO_TERM_COLOR", "always"},
+		{"PY_COLORS", "1"},
+		{"ANSIBLE_FORCE_COLOR", "1"},
+		{"GCC_COLORS", "error=01;31:warning=01;35:note=01;36:caret=01;32:locus=01:quote=01"},
+		{"LS_COLORS", defaultEshellLSColors},
+	}
+	for _, kv := range defaults {
+		if _, val, ok := envIndexOf(out, kv[0]); !ok || val == "" {
+			out = append(out, kv[0]+"="+kv[1])
+		}
+	}
+	return out
+}
+
+var (
+	eshellColorFlagMu    sync.Mutex
+	eshellColorFlagCache = make(map[string]string)
+)
+
+func detectCommandColorFlag(cmdWord string) string {
+	eshellColorFlagMu.Lock()
+	if fl, ok := eshellColorFlagCache[cmdWord]; ok {
+		eshellColorFlagMu.Unlock()
+		return fl
+	}
+	eshellColorFlagMu.Unlock()
+
+	flag := ""
+	switch cmdWord {
+	case "ls", "dir", "vdir":
+		if runtime.GOOS != "windows" {
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			err := exec.CommandContext(ctx, cmdWord, "--color=always", "-d", "/").Run()
+			cancel()
+			if err == nil {
+				flag = "--color=always"
+			}
+		}
+	case "grep", "egrep", "fgrep", "rg", "diff":
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		out, _ := exec.CommandContext(ctx, cmdWord, "--help").CombinedOutput()
+		cancel()
+		if strings.Contains(string(out), "--color") {
+			flag = "--color=always"
+		}
+	case "tree":
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		out, _ := exec.CommandContext(ctx, cmdWord, "--help").CombinedOutput()
+		cancel()
+		if strings.Contains(string(out), "-C") {
+			flag = "-C"
+		}
+	}
+
+	eshellColorFlagMu.Lock()
+	eshellColorFlagCache[cmdWord] = flag
+	eshellColorFlagMu.Unlock()
+	return flag
+}
+
+type shellQuoteState struct {
+	inSingle bool
+	inDouble bool
+	escaped  bool
+}
+
+// step advances shell quoting/escape state for byte c and reports whether c
+// is an unquoted, unescaped top-level character.
+func (q *shellQuoteState) step(c byte) bool {
+	if q.inSingle {
+		if c == '\'' {
+			q.inSingle = false
+		}
+		return false
+	}
+	if q.inDouble {
+		if q.escaped {
+			q.escaped = false
+			return false
+		}
+		if c == '\\' {
+			q.escaped = true
+		} else if c == '"' {
+			q.inDouble = false
+		}
+		return false
+	}
+	if q.escaped {
+		q.escaped = false
+		return false
+	}
+	switch c {
+	case '\\':
+		q.escaped = true
+		return false
+	case '\'':
+		q.inSingle = true
+		return false
+	case '"':
+		q.inDouble = true
+		return false
+	default:
+		return true
+	}
+}
+
+func hasTopLevelShellMeta(cmd string, meta string) bool {
+	var q shellQuoteState
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		inDoubleBefore := q.inDouble && !q.escaped
+		if q.step(c) {
+			if strings.ContainsRune(meta, rune(c)) {
+				return true
+			}
+			continue
+		}
+		if inDoubleBefore && ((strings.ContainsRune(meta, '$') && c == '$' && i+1 < len(cmd) && cmd[i+1] == '(') ||
+			(strings.ContainsRune(meta, '`') && c == '`')) {
+			return true
+		}
+	}
+	return false
+}
+
+func eshellProcessColorEnv(command string) []string {
+	if os.Getenv("NO_COLOR") != "" || os.Getenv("GIT_CONFIG_COUNT") != "" {
+		return nil
+	}
+	// Avoid forcing color on piped or redirected git invocations.
+	if hasTopLevelShellMeta(command, "|><\n`$") {
+		return nil
+	}
+	return []string{
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=color.ui",
+		"GIT_CONFIG_VALUE_0=always",
+	}
+}
+
+func prepareEshellCommand(cmd string) string {
+	if runtime.GOOS == "windows" || os.Getenv("NO_COLOR") != "" {
+		return cmd
+	}
+	if strings.TrimSpace(cmd) == "" || hasTopLevelShellMeta(cmd, "\n><`$") {
+		return cmd
+	}
+
+	var out strings.Builder
+	segStart := 0
+	var q shellQuoteState
+	flushSegment := func(end int) {
+		out.WriteString(prepareEshellPipelineSegment(cmd[segStart:end]))
+	}
+
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		if !q.step(c) {
+			continue
+		}
+		switch c {
+		case ';':
+			flushSegment(i)
+			out.WriteByte(';')
+			segStart = i + 1
+		case '&':
+			if i+1 < len(cmd) && cmd[i+1] == '&' {
+				flushSegment(i)
+				out.WriteString("&&")
+				i++
+				segStart = i + 1
+			}
+		case '|':
+			if i+1 < len(cmd) && cmd[i+1] == '|' {
+				flushSegment(i)
+				out.WriteString("||")
+				i++
+				segStart = i + 1
+			}
+		}
+	}
+	flushSegment(len(cmd))
+	return out.String()
+}
+
+func prepareEshellPipelineSegment(seg string) string {
+	// If the segment contains pipes '|', only inject color on the trailing stage.
+	lastPipe := -1
+	var q shellQuoteState
+	for i := 0; i < len(seg); i++ {
+		if q.step(seg[i]) && seg[i] == '|' {
+			lastPipe = i
+		}
+	}
+
+	prefix := ""
+	target := seg
+	if lastPipe >= 0 {
+		prefix = seg[:lastPipe+1]
+		target = seg[lastPipe+1:]
+	}
+	return prefix + injectSingleCommandColor(target, lastPipe >= 0)
+}
+
+func injectSingleCommandColor(seg string, pipedTail bool) string {
+	n := len(seg)
+	i := 0
+	for i < n && (seg[i] == ' ' || seg[i] == '\t') {
+		i++
+	}
+	for i < n {
+		tokStart := i
+		var q shellQuoteState
+		for i < n && !(q.step(seg[i]) && (seg[i] == ' ' || seg[i] == '\t')) {
+			i++
+		}
+		tok := seg[tokStart:i]
+		if eqIdx := strings.IndexByte(tok, '='); eqIdx > 0 && !strings.HasPrefix(tok, "-") {
+			for i < n && (seg[i] == ' ' || seg[i] == '\t') {
+				i++
+			}
+			continue
+		}
+		cmdEnd := i
+		rest := seg[cmdEnd:]
+
+		// Skip upstream commands on piped tail if they aren't grep/rg match highlighters.
+		if pipedTail {
+			switch tok {
+			case "grep", "egrep", "fgrep", "rg":
+			default:
+				return seg
+			}
+		}
+
+		// Do not override explicit user color / suppression flags.
+		restLower := strings.ToLower(rest)
+		if strings.Contains(restLower, "--color") || strings.Contains(restLower, "--no-color") ||
+			strings.Contains(restLower, "--nocolor") {
+			return seg
+		}
+		if tok == "grep" || tok == "egrep" || tok == "fgrep" || tok == "rg" {
+			for _, field := range strings.Fields(rest) {
+				if strings.HasPrefix(field, "-") && !strings.HasPrefix(field, "--") &&
+					(strings.ContainsRune(field, 'l') || strings.ContainsRune(field, 'c') || strings.ContainsRune(field, 'q')) {
+					return seg
+				}
+			}
+		}
+		if tok == "tree" {
+			for _, field := range strings.Fields(rest) {
+				if strings.HasPrefix(field, "-") && !strings.HasPrefix(field, "--") &&
+					(strings.ContainsRune(field, 'n') || strings.ContainsRune(field, 'C')) {
+					return seg
+				}
+			}
+		}
+
+		flag := detectCommandColorFlag(tok)
+		if flag == "" {
+			return seg
+		}
+		return seg[:cmdEnd] + " " + flag + rest
+	}
+	return seg
 }
 
 // configureUnixProcessGroup starts the child in a new session so it becomes its

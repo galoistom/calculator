@@ -1032,3 +1032,37 @@ func TestMatchingParen(t *testing.T) {
 		t.Errorf("bounded backward within limit = (%d, %d, %v), want (0, 501, true)", o, c, ok)
 	}
 }
+
+func TestEshellSyntaxEnhanced(t *testing.T) {
+	st := DefaultStyleTable()
+	h := NewSyntaxHighlighter("eshell-mode", st)
+
+	// Prompt containing parenthesized branch badge + embedded $VAR in path arg.
+	line := `~/Projects/calc (main) $ echo pre/$HOME/post`
+	spans := h.HighlightLine(nil, 0, line)
+	assertValidSpans(t, "eshell-mode branch prompt", line, spans)
+	if sp, ok := findSpanForSubstr(line, spans, "~/Projects/calc"); !ok || sp.FG != st.Color("prompt") || sp.Attr&AttrBold == 0 {
+		t.Errorf("branch prompt path = %+v, ok=%v", sp, ok)
+	}
+	if sp, ok := findSpanForSubstr(line, spans, "(main)"); !ok || sp.FG != st.Color("heading2") || sp.Attr&AttrBold == 0 {
+		t.Errorf("branch badge = %+v, ok=%v", sp, ok)
+	}
+	if sp, ok := findSpanForSubstr(line, spans, "$HOME"); !ok || sp.FG != st.Color("variable") {
+		t.Errorf("embedded $HOME = %+v, ok=%v", sp, ok)
+	}
+	if sp, ok := findSpanForSubstr(line, spans, "pre/"); !ok || sp.FG != st.Color("dir") {
+		t.Errorf("path prefix = %+v, ok=%v", sp, ok)
+	}
+
+	// Output heuristics: PASS and [interrupted].
+	passLine := "PASS"
+	passSpans := h.HighlightLine(nil, 1, passLine)
+	if len(passSpans) != 1 || passSpans[0].FG != st.Color("ok") {
+		t.Errorf("PASS line spans = %+v", passSpans)
+	}
+	intrLine := "[interrupted]"
+	intrSpans := h.HighlightLine(nil, 2, intrLine)
+	if len(intrSpans) != 1 || intrSpans[0].FG != st.Color("warning") {
+		t.Errorf("interrupted line spans = %+v", intrSpans)
+	}
+}

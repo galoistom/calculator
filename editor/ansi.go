@@ -45,6 +45,193 @@ func ANSI256Color(index int) Color {
 	return RGB(v, v, v)
 }
 
+// ANSIStreamParser incrementally decodes streaming ANSI byte chunks into plain
+// UTF-8 text and per-line SGR style Spans while buffering incomplete escape
+// sequences and preserving active SGR attributes across chunk boundaries.
+type ANSIStreamParser struct {
+	pending []byte
+	curFG   Color
+	curBG   Color
+	curAttr Attr
+}
+
+// NewANSIStreamParser returns a ready-to-use streaming ANSI decoder.
+func NewANSIStreamParser() *ANSIStreamParser {
+	return &ANSIStreamParser{}
+}
+
+// Reset clears any buffered partial escape sequence and active SGR state.
+func (p *ANSIStreamParser) Reset() {
+	p.pending = p.pending[:0]
+	p.curFG = DefaultColor
+	p.curBG = DefaultColor
+	p.curAttr = AttrNone
+}
+
+// Feed decodes the next chunk of raw terminal bytes. Incomplete escape
+// sequences at the tail of chunk are retained until the next Feed or Flush.
+func (p *ANSIStreamParser) Feed(raw []byte) (plain string, lineStyles [][]Span) {
+	return p.feed(raw, false)
+}
+
+// Flush finishes decoding any trailing incomplete escape bytes retained from
+// prior Feed calls and resets active SGR state.
+func (p *ANSIStreamParser) Flush() (plain string, lineStyles [][]Span) {
+	return p.feed(nil, true)
+}
+
+func ansiEscapeReady(raw []byte, i int) bool {
+	n := len(raw)
+	if i+1 >= n {
+		return false
+	}
+	switch raw[i+1] {
+	case '[':
+		j := i + 2
+		for j < n && raw[j] >= 0x30 && raw[j] <= 0x3f {
+			j++
+		}
+		for j < n && raw[j] >= 0x20 && raw[j] <= 0x2f {
+			j++
+		}
+		if j < n && raw[j] >= 0x40 && raw[j] <= 0x7e {
+			return true
+		}
+		return n-i > 512
+	case ']', 'P', '_', '^', 'X':
+		for j := i + 2; j < n; j++ {
+			if raw[j] == 0x07 {
+				return true
+			}
+			if raw[j] == 0x1b && j+1 < n && raw[j+1] == '\\' {
+				return true
+			}
+		}
+		return n-i > 4096
+	case '(', ')', '*', '+', '-', '.', '/':
+		return i+2 < n
+	default:
+		return true
+	}
+}
+
+func (p *ANSIStreamParser) feed(raw []byte, flush bool) (plain string, lineStyles [][]Span) {
+	var data []byte
+	if len(p.pending) > 0 {
+		data = make([]byte, len(p.pending)+len(raw))
+		copy(data, p.pending)
+		copy(data[len(p.pending):], raw)
+		p.pending = p.pending[:0]
+	} else {
+		data = raw
+	}
+
+	if len(data) == 0 {
+		return "", [][]Span{nil}
+	}
+
+	out := make([]byte, 0, len(data))
+	lineStyles = make([][]Span, 0, 64)
+	spanArena := make([]Span, 0, 256)
+
+	lineStartOut := 0
+	lineSpanStart := 0
+
+	appendRun := func(chunk []byte) {
+		if len(chunk) == 0 {
+			return
+		}
+		if p.curFG.Set || p.curBG.Set || p.curAttr != AttrNone {
+			start := len(out) - lineStartOut
+			end := start + len(chunk)
+			if len(spanArena) > lineSpanStart {
+				prev := &spanArena[len(spanArena)-1]
+				if prev.End == start && prev.FG == p.curFG && prev.BG == p.curBG && prev.Attr == p.curAttr {
+					prev.End = end
+				} else {
+					spanArena = append(spanArena, Span{
+						Start: start,
+						End:   end,
+						FG:    p.curFG,
+						BG:    p.curBG,
+						Attr:  p.curAttr,
+					})
+				}
+			} else {
+				spanArena = append(spanArena, Span{
+					Start: start,
+					End:   end,
+					FG:    p.curFG,
+					BG:    p.curBG,
+					Attr:  p.curAttr,
+				})
+			}
+		}
+		out = append(out, chunk...)
+	}
+
+	i := 0
+	n := len(data)
+	for i < n {
+		// Fast-scan plain bytes until ESC, '\n', or '\r'.
+		runStart := i
+		for i < n {
+			b := data[i]
+			if b == 0x1b || b == '\n' || b == '\r' {
+				break
+			}
+			i++
+		}
+		if i > runStart {
+			appendRun(data[runStart:i])
+		}
+		if i >= n {
+			break
+		}
+
+		switch data[i] {
+		case '\r':
+			// Strip standalone '\r' and the '\r' in "\r\n".
+			i++
+		case '\n':
+			if len(spanArena) > lineSpanStart {
+				end := len(spanArena)
+				lineStyles = append(lineStyles, spanArena[lineSpanStart:end:end])
+				lineSpanStart = end
+			} else {
+				lineStyles = append(lineStyles, nil)
+			}
+			p.curFG = DefaultColor
+			p.curBG = DefaultColor
+			p.curAttr = AttrNone
+			out = append(out, '\n')
+			lineStartOut = len(out)
+			i++
+		case 0x1b:
+			if !flush && !ansiEscapeReady(data, i) {
+				p.pending = append(p.pending[:0], data[i:]...)
+				i = n
+				continue
+			}
+			i = ansiConsumeEscape(data, i, &p.curFG, &p.curBG, &p.curAttr)
+		}
+	}
+
+	if flush {
+		p.curFG = DefaultColor
+		p.curBG = DefaultColor
+		p.curAttr = AttrNone
+	}
+
+	if len(spanArena) > lineSpanStart {
+		end := len(spanArena)
+		lineStyles = append(lineStyles, spanArena[lineSpanStart:end:end])
+	} else {
+		lineStyles = append(lineStyles, nil)
+	}
+	return string(out), lineStyles
+}
+
 // ParseANSI strips ANSI escape sequences and carriage returns from raw scrollback
 // bytes and extracts per-line SGR style Spans relative to each line in plain.
 //
@@ -61,101 +248,8 @@ func ANSI256Color(index int) Color {
 //   - SGR attributes are reset on every '\n' so EOL padding never bleeds styles.
 //   - Emitted spans per line are sorted, merged, and non-overlapping.
 func ParseANSI(raw []byte) (plain string, lineStyles [][]Span) {
-	if len(raw) == 0 {
-		return "", [][]Span{nil}
-	}
-
-	out := make([]byte, 0, len(raw))
-	lineStyles = make([][]Span, 0, 64)
-	spanArena := make([]Span, 0, 256)
-
-	var curFG, curBG Color
-	var curAttr Attr
-	lineStartOut := 0
-	lineSpanStart := 0
-
-	appendRun := func(chunk []byte) {
-		if len(chunk) == 0 {
-			return
-		}
-		if curFG.Set || curBG.Set || curAttr != AttrNone {
-			start := len(out) - lineStartOut
-			end := start + len(chunk)
-			if len(spanArena) > lineSpanStart {
-				prev := &spanArena[len(spanArena)-1]
-				if prev.End == start && prev.FG == curFG && prev.BG == curBG && prev.Attr == curAttr {
-					prev.End = end
-				} else {
-					spanArena = append(spanArena, Span{
-						Start: start,
-						End:   end,
-						FG:    curFG,
-						BG:    curBG,
-						Attr:  curAttr,
-					})
-				}
-			} else {
-				spanArena = append(spanArena, Span{
-					Start: start,
-					End:   end,
-					FG:    curFG,
-					BG:    curBG,
-					Attr:  curAttr,
-				})
-			}
-		}
-		out = append(out, chunk...)
-	}
-
-	i := 0
-	n := len(raw)
-	for i < n {
-		// Fast-scan plain bytes until ESC, '\n', or '\r'.
-		runStart := i
-		for i < n {
-			b := raw[i]
-			if b == 0x1b || b == '\n' || b == '\r' {
-				break
-			}
-			i++
-		}
-		if i > runStart {
-			appendRun(raw[runStart:i])
-		}
-		if i >= n {
-			break
-		}
-
-		switch raw[i] {
-		case '\r':
-			// Strip standalone '\r' and the '\r' in "\r\n".
-			i++
-		case '\n':
-			if len(spanArena) > lineSpanStart {
-				end := len(spanArena)
-				lineStyles = append(lineStyles, spanArena[lineSpanStart:end:end])
-				lineSpanStart = end
-			} else {
-				lineStyles = append(lineStyles, nil)
-			}
-			curFG = DefaultColor
-			curBG = DefaultColor
-			curAttr = AttrNone
-			out = append(out, '\n')
-			lineStartOut = len(out)
-			i++
-		case 0x1b:
-			i = ansiConsumeEscape(raw, i, &curFG, &curBG, &curAttr)
-		}
-	}
-
-	if len(spanArena) > lineSpanStart {
-		end := len(spanArena)
-		lineStyles = append(lineStyles, spanArena[lineSpanStart:end:end])
-	} else {
-		lineStyles = append(lineStyles, nil)
-	}
-	return string(out), lineStyles
+	var p ANSIStreamParser
+	return p.feed(raw, true)
 }
 
 // ansiConsumeEscape parses/strips an escape sequence starting at raw[i] == 0x1b

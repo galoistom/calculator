@@ -1103,3 +1103,60 @@ func TestEshellCompleteTokenRich(t *testing.T) {
 		t.Fatalf("expected notes.txt file item, got pfx=%q items=%#v", pfx, items)
 	}
 }
+
+func TestEshellColorEnvAndCommandPrep(t *testing.T) {
+	if runtime.GOOS == "js" {
+		t.Skip("native process execution test")
+	}
+
+	// Verify processEnvWithColors sets default color env without clobbering existing values,
+	// and respects NO_COLOR.
+	out, code, err := RunShellCommand("", `printf '%s|%s|%s' "$COLORTERM" "$CLICOLOR_FORCE" "$FORCE_COLOR"`, 5*time.Second)
+	if err != nil || code != 0 || out != "truecolor|1|1" {
+		t.Fatalf("color env = (%q, %d, %v), want truecolor|1|1", out, code, err)
+	}
+
+	t.Setenv("NO_COLOR", "1")
+	noColorEnv := processEnvWithColors([]string{"TERM=xterm-256color", "NO_COLOR=1"})
+	for _, kv := range noColorEnv {
+		if strings.HasPrefix(kv, "CLICOLOR_FORCE=") || strings.HasPrefix(kv, "FORCE_COLOR=") {
+			t.Fatalf("expected NO_COLOR=1 to suppress force color vars, got %#v", noColorEnv)
+		}
+	}
+	t.Setenv("NO_COLOR", "")
+
+	// Redirected/piped upstream commands and explicit color flags must remain unaltered.
+	if got := PrepareEshellCommand("ls -la | wc -l"); got != "ls -la | wc -l" {
+		t.Fatalf("piped upstream ls rewritten unexpectedly: %q", got)
+	}
+	if got := PrepareEshellCommand("ls > out.txt"); got != "ls > out.txt" {
+		t.Fatalf("redirected ls rewritten unexpectedly: %q", got)
+	}
+	if got := PrepareEshellCommand("ls --color=never -la"); got != "ls --color=never -la" {
+		t.Fatalf("explicit --color=never overridden: %q", got)
+	}
+
+	// Verify StartEshellProcess captures real ANSI escapes from shell commands.
+	dir := t.TempDir()
+	proc, err := StartEshellProcess(88, dir, `printf '\033[32mgreen\033[0m\n'`, nil)
+	if err != nil {
+		t.Fatalf("StartEshellProcess failed: %v", err)
+	}
+	var raw bytes.Buffer
+	var done ProcessEvent
+	for ev := range proc.Events() {
+		if len(ev.Chunk) > 0 {
+			raw.Write(ev.Chunk)
+		}
+		if ev.Done {
+			done = ev
+		}
+	}
+	if done.ExitCode != 0 || done.Err != nil {
+		t.Fatalf("StartEshellProcess done = %+v", done)
+	}
+	plain, styles := ParseANSI(raw.Bytes())
+	if plain != "green\n" || len(styles) < 1 || len(styles[0]) != 1 || styles[0][0].FG != ansi16Palette[2] {
+		t.Fatalf("StartEshellProcess ANSI parsed = plain=%q styles=%#v", plain, styles)
+	}
+}
