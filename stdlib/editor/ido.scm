@@ -358,8 +358,8 @@
           (set! ido-user-cycled? #f)
           (ido-refresh! #t))
         #f))
-   ;; M-DEL / M-BACKSPACE / C-w: kill backward word
-   ((or (string=? key "M-DEL") (string=? key "M-BACKSPACE") (string=? key "C-w"))
+   ;; M-DEL / M-BACKSPACE / C-DEL / C-BACKSPACE / C-w: kill backward word
+   ((or (string=? key "M-DEL") (string=? key "M-BACKSPACE") (string=? key "C-DEL") (string=? key "C-BACKSPACE") (string=? key "C-w"))
     (if (mb-kill-backward-word!)
         (begin
           (set! ido-user-cycled? #f)

@@ -41,18 +41,25 @@ type AsyncProcess struct {
 // completion ProcessEvent are delivered in order to onEvent (if non-nil) and the
 // channel returned by Events().
 func StartProcess(id int, dir, command string, onEvent func(ProcessEvent)) (*AsyncProcess, error) {
-	return startProcessWithExtraEnv(id, dir, command, nil, onEvent)
+	return startProcessStream(id, dir, command, false, 0, 0, nil, onEvent)
 }
 
 // StartEshellProcess launches an interactive eshell command with color-friendly
-// environment defaults and automatic color flag injection when safe.
+// environment defaults, automatic color flag injection when safe, and a native
+// pseudo-terminal (PTY) on supported Unix hosts so CLI tools emit full colors.
 func StartEshellProcess(id int, dir, command string, onEvent func(ProcessEvent)) (*AsyncProcess, error) {
-	extraEnv := eshellProcessColorEnv(command)
-	prepared := prepareEshellCommand(command)
-	return startProcessWithExtraEnv(id, dir, prepared, extraEnv, onEvent)
+	return StartEshellProcessWithSize(id, 120, 40, dir, command, onEvent)
 }
 
-func startProcessWithExtraEnv(id int, dir, command string, extraEnv []string, onEvent func(ProcessEvent)) (*AsyncProcess, error) {
+// StartEshellProcessWithSize launches an interactive eshell command using cols x rows
+// as the pseudo-terminal dimensions on supported Unix hosts.
+func StartEshellProcessWithSize(id, cols, rows int, dir, command string, onEvent func(ProcessEvent)) (*AsyncProcess, error) {
+	extraEnv := eshellProcessColorEnv(command)
+	prepared := prepareEshellCommand(command)
+	return startProcessStream(id, dir, prepared, true, cols, rows, extraEnv, onEvent)
+}
+
+func startProcessStream(id int, dir, command string, usePTY bool, cols, rows int, extraEnv []string, onEvent func(ProcessEvent)) (*AsyncProcess, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	cmd, resolvedDir := buildShellCommand(ctx, dir, command)
@@ -60,23 +67,38 @@ func startProcessWithExtraEnv(id int, dir, command string, extraEnv []string, on
 		cmd.Env = mergeEnvVars(cmd.Env, extraEnv)
 	}
 
-	pr, pw, err := os.Pipe()
-	if err != nil {
-		cancel()
-		return nil, err
+	var readerFile *os.File
+	var childSide *os.File
+	isPTY := false
+	if usePTY && ptySupported && os.Getenv("NO_COLOR") == "" {
+		if master, slave, err := openPTY(cols, rows); err == nil {
+			readerFile = master
+			childSide = slave
+			configurePTYCommand(cmd, slave)
+			isPTY = true
+		}
 	}
-	cmd.Stdout = pw
-	cmd.Stderr = pw
+	if !isPTY {
+		pr, pw, err := os.Pipe()
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		readerFile = pr
+		childSide = pw
+		cmd.Stdout = pw
+		cmd.Stderr = pw
+	}
 
 	startTime := time.Now()
 	if err := cmd.Start(); err != nil {
-		_ = pr.Close()
-		_ = pw.Close()
+		_ = readerFile.Close()
+		_ = childSide.Close()
 		cancel()
 		return nil, err
 	}
-	// Close the write end in the parent so EOF arrives as soon as the child process group exits.
-	_ = pw.Close()
+	// Close the child side in the parent so EOF/EIO arrives once the process exits.
+	_ = childSide.Close()
 
 	p := &AsyncProcess{
 		id:      id,
@@ -89,32 +111,36 @@ func startProcessWithExtraEnv(id int, dir, command string, extraEnv []string, on
 		events:  make(chan ProcessEvent, 256),
 	}
 
-	go p.run(cmd, pr, startTime, onEvent)
+	go p.run(cmd, readerFile, isPTY, startTime, onEvent)
 	return p, nil
 }
 
-func (p *AsyncProcess) run(cmd *exec.Cmd, pr *os.File, startTime time.Time, onEvent func(ProcessEvent)) {
+func (p *AsyncProcess) run(cmd *exec.Cmd, pr *os.File, isPTY bool, startTime time.Time, onEvent func(ProcessEvent)) {
 	defer close(p.doneCh)
 	defer close(p.events)
 	defer p.cancel()
 
 	// Wait for process exit in parallel so that if a detached grandchild keeps the
-	// pipe open after cancellation, we can close pr after a short grace window.
+	// stream open after cancellation, we can close pr after a short grace window.
 	waitCh := make(chan error, 1)
 	go func() {
 		waitCh <- cmd.Wait()
 	}()
 
-	// Stream merged stdout+stderr chunks until EOF.
+	// Stream merged stdout+stderr chunks until EOF/EIO.
 	readDone := make(chan struct{})
 	go func() {
 		defer close(readDone)
 		buf := make([]byte, 4096)
+		var responder ptyProbeResponder
 		for {
 			n, rErr := pr.Read(buf)
 			if n > 0 {
 				chunk := make([]byte, n)
 				copy(chunk, buf[:n])
+				if isPTY {
+					responder.handleChunk(pr, chunk)
+				}
 				ev := ProcessEvent{
 					ID:    p.id,
 					Chunk: chunk,
@@ -122,6 +148,7 @@ func (p *AsyncProcess) run(cmd *exec.Cmd, pr *os.File, startTime time.Time, onEv
 				p.emitEvent(ev, onEvent, false)
 			}
 			if rErr != nil {
+				_ = isPTYEOF(rErr)
 				return
 			}
 		}

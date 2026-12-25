@@ -24,6 +24,30 @@ func IsTerminalFile(f *os.File) bool {
 	return err == nil && (fi.Mode()&os.ModeCharDevice) != 0
 }
 
+// HasPipedStdin reports whether f carries non-empty piped or redirected file input
+// rather than a TTY, /dev/null character device, or already-closed empty pipe
+// (such as desktop/WM launchers like niri passing Stdio::null()).
+func HasPipedStdin(f *os.File) bool {
+	if f == nil || IsTerminalFile(f) {
+		return false
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	mode := fi.Mode()
+	if (mode & os.ModeCharDevice) != 0 {
+		return false
+	}
+	if mode.IsRegular() {
+		return fi.Size() > 0
+	}
+	if (mode & os.ModeNamedPipe) != 0 {
+		return !isClosedEmptyPipe(f)
+	}
+	return false
+}
+
 func openInitialBuffers(app *EditorApp, opts EditorOptions) error {
 	for i := len(opts.ExtraPaths) - 1; i >= 0; i-- {
 		if err := app.OpenInitialFile(opts.ExtraPaths[i]); err != nil {
@@ -85,7 +109,7 @@ func initEditorApp(width, height int, initial *editor.Buffer, opts EditorOptions
 
 // RunCLI launches the interactive terminal UI (TUI) editor with opts.
 func RunCLI(opts EditorOptions) error {
-	pipedStdin := !IsTerminalFile(os.Stdin) && opts.Path == "" && len(opts.ExtraPaths) == 0
+	pipedStdin := HasPipedStdin(os.Stdin) && opts.Path == "" && len(opts.ExtraPaths) == 0
 
 	var tty *editor.TTY
 	var initial *editor.Buffer

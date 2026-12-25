@@ -111,10 +111,10 @@ func TestDecodeExtendedModifierKeys(t *testing.T) {
 		{"Modified Home/End/PgUp/PgDn", []byte("\x1b[1;5H\x1b[1;5F\x1b[1;2H\x1b[1;2F\x1b[5;2~\x1b[6;2~"), []string{"C-HOME", "C-END", "S-HOME", "S-END", "S-PGUP", "S-PGDN"}},
 		{"Function keys F1-F12", []byte("\x1bOP\x1bOQ\x1bOR\x1bOS\x1b[15~\x1b[17~\x1b[18~\x1b[19~\x1b[20~\x1b[21~\x1b[23~\x1b[24~"), []string{"F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"}},
 		{"CSI F1-F4 and modified F5", []byte("\x1b[1;2P\x1b[1;5Q\x1b[1;3R\x1b[1;2S\x1b[15;2~"), []string{"S-F1", "C-F2", "M-F3", "S-F4", "S-F5"}},
-		{"CSI u keys", []byte("\x1b[32;5u\x1b[13;3u\x1b[127;3u\x1b[9;2u\x1b[106;3u"), []string{"C-SPC", "M-RET", "M-DEL", "S-TAB", "M-j"}},
+		{"CSI u keys", []byte("\x1b[32;5u\x1b[13;3u\x1b[127;3u\x1b[127;5u\x1b[8;5u\x1b[9;2u\x1b[106;3u"), []string{"C-SPC", "M-RET", "M-DEL", "C-DEL", "C-BACKSPACE", "S-TAB", "M-j"}},
 		{"CSI u shifted meta punctuation", []byte("\x1b[60;4u\x1b[62;4u\x1b[37;4u\x1b[58;4u"), []string{"M-<", "M->", "M-%", "M-:"}},
 		{"CSI u Kitty release ignored", []byte("\x1b[97;1:1u\x1b[97;1:3u"), []string{"a"}},
-		{"xterm modifyOtherKeys", []byte("\x1b[27;5;32~\x1b[27;3;13~\x1b[27;3;127~\x1b[27;2;9~\x1b[27;4;60~\x1b[27;3;106~"), []string{"C-SPC", "M-RET", "M-DEL", "S-TAB", "M-<", "M-j"}},
+		{"xterm modifyOtherKeys", []byte("\x1b[27;5;32~\x1b[27;3;13~\x1b[27;3;127~\x1b[27;5;127~\x1b[27;5;8~\x1b[27;2;9~\x1b[27;4;60~\x1b[27;3;106~"), []string{"C-SPC", "M-RET", "M-DEL", "C-DEL", "C-BACKSPACE", "S-TAB", "M-<", "M-j"}},
 		{"ESC punctuation and M-RET", []byte("\x1b<\x1b>\x1b%\x1b:\x1bj\x1b\r"), []string{"M-<", "M->", "M-%", "M-:", "M-j", "M-RET"}},
 		{"CPR not mistaken for F3", []byte("\x1b[24;10R"), []string{}},
 	}

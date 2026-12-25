@@ -310,3 +310,14 @@ func TestANSIStreamParserChunkBoundariesAndBufferClear(t *testing.T) {
 		t.Fatalf("expected ANSIStyles cleared on full buffer delete, got %#v", buf.ANSIStyles())
 	}
 }
+
+func TestParseANSICursorForward(t *testing.T) {
+	plain, styles := ParseANSI([]byte("\x1b[32mlogo\x1b[0m\x1b[4Cinfo"))
+	if plain != "logo    info" {
+		t.Fatalf("plain = %q, want %q", plain, "logo    info")
+	}
+	assertValidLineSpans(t, plain, styles)
+	if len(styles[0]) != 1 || styles[0][0] != (Span{Start: 0, End: 4, FG: ansi16Palette[2]}) {
+		t.Fatalf("styles[0] = %#v", styles[0])
+	}
+}

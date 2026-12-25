@@ -269,6 +269,23 @@
                  (cons 'initial (eshell-current-input))
                  (cons 'popup-open? #t)))))))
 
+(define-command 'eshell-backward-kill-word "Delete backward N words in eshell without crossing the prompt boundary (C-DEL / M-DEL)."
+  (lambda ()
+    (let* ((pt (editor-point))
+           (poff (eshell-prompt-offset)))
+      (if (> pt poff)
+          (let ((n (current-prefix-arg)))
+            (let loop ((i 0) (acc ""))
+              (if (>= i n)
+                  (if (> (string-length acc) 0)
+                      (kill-ring-record! acc)
+                      #f)
+                  (let ((killed (editor-backward-kill-word! poff)))
+                    (if (> (string-length killed) 0)
+                        (loop (+ i 1) (string-append killed acc))
+                        (loop n acc))))))
+          (editor-message! "Beginning of input")))))
+
 (define-command 'eshell-complete-input "Complete command, env var, Scheme expr, or path at eshell prompt (TAB)."
   (lambda ()
     (editor-complete-at-point!)))
@@ -293,5 +310,9 @@
 (mode-set-key! 'eshell-mode "TAB" 'eshell-complete-input)
 (mode-set-key! 'eshell-mode "DEL" 'eshell-backspace)
 (mode-set-key! 'eshell-mode "BACKSPACE" 'eshell-backspace)
+(mode-set-key! 'eshell-mode "M-DEL" 'eshell-backward-kill-word)
+(mode-set-key! 'eshell-mode "M-BACKSPACE" 'eshell-backward-kill-word)
+(mode-set-key! 'eshell-mode "C-DEL" 'eshell-backward-kill-word)
+(mode-set-key! 'eshell-mode "C-BACKSPACE" 'eshell-backward-kill-word)
 (mode-set-key! 'eshell-mode "C-c C-c" 'eshell-interrupt)
 (mode-set-key! 'eshell-mode "C-c C-q" 'eshell-popup-quit)

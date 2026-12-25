@@ -1972,9 +1972,20 @@ func (a *EditorApp) registerPrimitives() {
 		}
 		return scheme.NewString(""), nil
 	})
-	scheme.Primitive(env, "editor-backward-kill-word!", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+	varPrim("editor-backward-kill-word!", func(args []scheme.Expr) (scheme.Expr, error) {
+		if len(args) > 1 {
+			return nil, fmt.Errorf("editor-backward-kill-word! expects 0 or 1 arguments")
+		}
+		minOff := 0
+		if len(args) == 1 {
+			var err error
+			minOff, err = expectInt("editor-backward-kill-word!", args[0])
+			if err != nil {
+				return nil, err
+			}
+		}
 		if b := a.session.ActiveBuffer(); b != nil {
-			return scheme.NewString(b.BackwardKillWord()), nil
+			return scheme.NewString(b.BackwardKillWordWithin(minOff)), nil
 		}
 		return scheme.NewString(""), nil
 	})
@@ -3537,8 +3548,22 @@ func (a *EditorApp) registerPrimitives() {
 		procID := a.eshellNextID
 		a.eshellMu.Unlock()
 
+		cols, rows := 120, 40
+		if w := a.session.ActiveWindow(); w != nil && w.Width > 0 && w.Height > 0 {
+			cols = w.Width
+			rows = w.Height
+		} else {
+			fw, fh := a.session.Screen().Size()
+			if fw > 0 {
+				cols = fw
+			}
+			if fh > 0 {
+				rows = fh
+			}
+		}
+
 		ansiParser := editor.NewANSIStreamParser()
-		proc, err := editor.StartEshellProcess(procID, es.Cwd(), cmd, func(ev editor.ProcessEvent) {
+		proc, err := editor.StartEshellProcessWithSize(procID, cols, rows, es.Cwd(), cmd, func(ev editor.ProcessEvent) {
 			a.session.PostEvent(func() {
 				if len(ev.Chunk) > 0 {
 					editor.AppendANSIStreamOutput(buf, ansiParser, ev.Chunk)

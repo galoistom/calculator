@@ -1160,3 +1160,67 @@ func TestEshellColorEnvAndCommandPrep(t *testing.T) {
 		t.Fatalf("StartEshellProcess ANSI parsed = plain=%q styles=%#v", plain, styles)
 	}
 }
+
+func TestEshellPTYColorsAndFastfetchIP(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("PTY test requires Linux/macOS")
+	}
+
+	dir := t.TempDir()
+	// 1. Verify eshell runs on a real TTY (isatty(0/1) == true) and DSR probes resolve cleanly.
+	proc, err := StartEshellProcessWithSize(89, 100, 30, dir, `test -t 1 && printf '\033[6n\033[36mtty-ok\033[0m\n'`, nil)
+	if err != nil {
+		t.Fatalf("StartEshellProcessWithSize failed: %v", err)
+	}
+	var raw bytes.Buffer
+	var done ProcessEvent
+	for ev := range proc.Events() {
+		if len(ev.Chunk) > 0 {
+			raw.Write(ev.Chunk)
+		}
+		if ev.Done {
+			done = ev
+		}
+	}
+	if done.ExitCode != 0 || done.Err != nil {
+		t.Fatalf("eshell PTY tty/DSR test failed: %+v raw=%q", done, raw.String())
+	}
+	plain, styles := ParseANSI(raw.Bytes())
+	if !strings.Contains(plain, "tty-ok") || len(styles) == 0 || len(styles[0]) == 0 {
+		t.Fatalf("expected styled tty-ok output, plain=%q styles=%#v", plain, styles)
+	}
+
+	// 2. Verify ip a / fastfetch emit genuine ANSI colors when available on host.
+	for _, tc := range []struct {
+		bin string
+		cmd string
+	}{
+		{"ip", "ip a"},
+		{"fastfetch", "fastfetch"},
+	} {
+		path := eshellCommandExists(tc.bin)
+		if !path {
+			continue
+		}
+		p, err := StartEshellProcess(90, dir, tc.cmd, nil)
+		if err != nil {
+			t.Fatalf("StartEshellProcess(%q) failed: %v", tc.cmd, err)
+		}
+		var out bytes.Buffer
+		var evDone ProcessEvent
+		for ev := range p.Events() {
+			if len(ev.Chunk) > 0 {
+				out.Write(ev.Chunk)
+			}
+			if ev.Done {
+				evDone = ev
+			}
+		}
+		if evDone.ExitCode != 0 {
+			t.Fatalf("%q exit=%d err=%v out=%q", tc.cmd, evDone.ExitCode, evDone.Err, out.String())
+		}
+		if !bytes.ContainsRune(out.Bytes(), 0x1b) {
+			t.Fatalf("expected %q on eshell PTY to emit ANSI escape codes, got plain %q", tc.cmd, out.String())
+		}
+	}
+}

@@ -362,6 +362,11 @@ func decodeExtendedCodepoint(code, mod int) KeyEvent {
 	ctrl := (modBits & 4) != 0
 
 	switch code {
+	case 8:
+		if !ctrl && !meta && !shift {
+			return KeyEvent{Key: "DEL"}
+		}
+		return formatNamedModifier("BACKSPACE", ctrl, meta, shift)
 	case 9:
 		return formatNamedModifier("TAB", ctrl, meta, shift)
 	case 13:

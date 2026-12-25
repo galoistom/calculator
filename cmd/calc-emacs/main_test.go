@@ -3,6 +3,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"calculator/internal/editorapp"
@@ -119,5 +121,72 @@ func TestBatchCheckAndEvalExecution(t *testing.T) {
 	}
 	if got := buildEditionLabel(editorapp.HasGUI); got == "" {
 		t.Fatal("empty buildEditionLabel")
+	}
+}
+
+func TestHasPipedStdin(t *testing.T) {
+	// nil or /dev/null character device must not count as piped stdin.
+	if editorapp.HasPipedStdin(nil) {
+		t.Fatal("HasPipedStdin(nil) = true")
+	}
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devNull.Close()
+	if editorapp.HasPipedStdin(devNull) {
+		t.Fatal("HasPipedStdin(/dev/null) = true, want false so WM/niri launchers open GUI")
+	}
+
+	// Regular empty file -> false; non-empty redirected file -> true.
+	dir := t.TempDir()
+	emptyPath := filepath.Join(dir, "empty.txt")
+	if err := os.WriteFile(emptyPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ef, err := os.Open(emptyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ef.Close()
+	if editorapp.HasPipedStdin(ef) {
+		t.Fatal("HasPipedStdin(empty regular file) = true, want false")
+	}
+
+	nonEmptyPath := filepath.Join(dir, "data.txt")
+	if err := os.WriteFile(nonEmptyPath, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nf, err := os.Open(nonEmptyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nf.Close()
+	if !editorapp.HasPipedStdin(nf) {
+		t.Fatal("HasPipedStdin(non-empty regular file) = false, want true")
+	}
+
+	// Closed empty pipe -> false; live non-empty pipe -> true.
+	cr, cw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = cw.Close()
+	defer cr.Close()
+	if editorapp.HasPipedStdin(cr) {
+		t.Fatal("HasPipedStdin(closed empty pipe) = true, want false")
+	}
+
+	lr, lw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lr.Close()
+	if _, err := lw.WriteString("piped"); err != nil {
+		t.Fatal(err)
+	}
+	_ = lw.Close()
+	if !editorapp.HasPipedStdin(lr) {
+		t.Fatal("HasPipedStdin(pipe with data) = false, want true")
 	}
 }

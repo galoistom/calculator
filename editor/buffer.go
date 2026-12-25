@@ -1661,13 +1661,29 @@ func (b *Buffer) KillWord() string {
 	return killed
 }
 
-// BackwardKillWord deletes from the start of the previous Unicode word to Point (M-DEL) and returns the killed text.
+// BackwardKillWord deletes from the start of the previous Unicode word to Point (M-DEL / C-DEL)
+// and returns the killed text.
 func (b *Buffer) BackwardKillWord() string {
+	return b.BackwardKillWordWithin(0)
+}
+
+// BackwardKillWordWithin deletes from max(minOffset, prevWordStart) to Point
+// and returns the killed text.
+func (b *Buffer) BackwardKillWordWithin(minOffset int) string {
 	if b.readOnly {
 		return ""
 	}
+	if minOffset < 0 {
+		minOffset = 0
+	}
 	end := b.point
+	if end <= minOffset {
+		return ""
+	}
 	start := b.backwardWordOffset(end)
+	if start < minOffset {
+		start = minOffset
+	}
 	if start >= end {
 		return ""
 	}

@@ -69,3 +69,8 @@ func prepareEshellCommand(cmd string) string { return cmd }
 func StartEshellProcess(id int, dir, command string, onEvent func(ProcessEvent)) (*AsyncProcess, error) {
 	return StartProcess(id, dir, command, onEvent)
 }
+
+// StartEshellProcessWithSize delegates to StartProcess on WASM builds.
+func StartEshellProcessWithSize(id, _, _ int, dir, command string, onEvent func(ProcessEvent)) (*AsyncProcess, error) {
+	return StartProcess(id, dir, command, onEvent)
+}

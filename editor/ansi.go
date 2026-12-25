@@ -213,6 +213,13 @@ func (p *ANSIStreamParser) feed(raw []byte, flush bool) (plain string, lineStyle
 				i = n
 				continue
 			}
+			if spaces, nextIdx, ok := ansiCursorForwardCount(data, i); ok {
+				for k := 0; k < spaces; k++ {
+					appendRun([]byte{' '})
+				}
+				i = nextIdx
+				continue
+			}
 			i = ansiConsumeEscape(data, i, &p.curFG, &p.curBG, &p.curAttr)
 		}
 	}
@@ -250,6 +257,35 @@ func (p *ANSIStreamParser) feed(raw []byte, flush bool) (plain string, lineStyle
 func ParseANSI(raw []byte) (plain string, lineStyles [][]Span) {
 	var p ANSIStreamParser
 	return p.feed(raw, true)
+}
+
+// ansiCursorForwardCount recognizes CSI [n] C (CUF cursor forward) so tools
+// that align columns with ESC[nC (such as fastfetch padding) emit spaces instead of collapsing columns.
+func ansiCursorForwardCount(raw []byte, i int) (count int, next int, ok bool) {
+	n := len(raw)
+	if i+2 >= n || raw[i] != 0x1b || raw[i+1] != '[' {
+		return 0, i, false
+	}
+	j := i + 2
+	val := 0
+	hasDigit := false
+	for j < n && raw[j] >= '0' && raw[j] <= '9' {
+		hasDigit = true
+		if val < 1000 {
+			val = val*10 + int(raw[j]-'0')
+		}
+		j++
+	}
+	if j >= n || raw[j] != 'C' {
+		return 0, i, false
+	}
+	if !hasDigit || val <= 0 {
+		val = 1
+	}
+	if val > 160 {
+		val = 160
+	}
+	return val, j + 1, true
 }
 
 // ansiConsumeEscape parses/strips an escape sequence starting at raw[i] == 0x1b

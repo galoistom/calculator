@@ -248,6 +248,7 @@ func TestTranslateKeyLinuxAndMac(t *testing.T) {
 		{"linux M-:", ScancodeSemicolon, 0, KmodLAlt | KmodLShift, false, false, "M-:", ':', ActionNone},
 		{"linux M-RET", ScancodeReturn, 0, KmodLAlt, false, false, "M-RET", 0, ActionNone},
 		{"linux M-BS", ScancodeBackspace, 0, KmodLAlt, false, false, "M-DEL", 0, ActionNone},
+		{"linux C-BS", ScancodeBackspace, 0, KmodLCtrl, false, false, "C-DEL", 0, ActionNone},
 		{"linux M-LEFT", ScancodeLeft, 0, KmodLAlt, false, false, "M-LEFT", 0, ActionNone},
 		{"linux C-RIGHT", ScancodeRight, 0, KmodLCtrl, false, false, "C-RIGHT", 0, ActionNone},
 		{"linux S-UP", ScancodeUp, 0, KmodLShift, false, false, "S-UP", 0, ActionNone},

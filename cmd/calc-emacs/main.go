@@ -351,7 +351,7 @@ func run(args []string) error {
 	case actionBatch:
 		return runBatch(cfg)
 	default:
-		pipedStdin := !editorapp.IsTerminalFile(os.Stdin) && cfg.editorOpts.Path == "" && len(cfg.editorOpts.ExtraPaths) == 0
+		pipedStdin := editorapp.HasPipedStdin(os.Stdin) && cfg.editorOpts.Path == "" && len(cfg.editorOpts.ExtraPaths) == 0
 		useGUI, err := shouldUseGUI(cfg, editorapp.HasGUI, pipedStdin, runtime.GOOS, os.Getenv)
 		if err != nil {
 			return err

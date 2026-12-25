@@ -2539,7 +2539,7 @@ func (s *Session) handleBufferKey(ev KeyEvent) bool {
 			s.notifyClipboard(killed)
 		}
 		return true
-	case "M-DEL":
+	case "M-DEL", "M-BACKSPACE", "C-DEL", "C-BACKSPACE":
 		if killed := buf.BackwardKillWord(); killed != "" {
 			s.notifyClipboard(killed)
 		}

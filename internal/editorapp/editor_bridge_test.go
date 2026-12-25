@@ -2913,3 +2913,53 @@ func TestEshellColorOutputAndPreserveANSI(t *testing.T) {
 		t.Fatalf("expected clear to remove stale ANSIStyles, got %#v", buf.ANSIStyles())
 	}
 }
+
+func TestCtrlBackspaceBackwardKillWord(t *testing.T) {
+	app := newTestEditorApp(t, "test.txt", "alpha beta gamma")
+	defer app.Close()
+	sess := app.Session()
+	buf := sess.ActiveBuffer()
+
+	// Normal buffer: C-DEL and C-BACKSPACE kill previous word and record into kill-ring.
+	sendKeys(app, "END", "C-DEL")
+	if buf.Text() != "alpha beta " {
+		t.Fatalf("after C-DEL text = %q, want %q", buf.Text(), "alpha beta ")
+	}
+	sendKeys(app, "C-BACKSPACE")
+	if buf.Text() != "alpha " {
+		t.Fatalf("after C-BACKSPACE text = %q, want %q", buf.Text(), "alpha ")
+	}
+
+	// Simple minibuffer (M-!): C-DEL kills backward word.
+	sendKeys(app, "M-!")
+	sendText(app, "echo one two")
+	sendKeys(app, "C-DEL")
+	if got := sess.Minibuffer().Input; got != "echo one " {
+		t.Fatalf("after C-DEL in minibuffer input = %q, want %q", got, "echo one ")
+	}
+	sendKeys(app, "C-g")
+
+	// Ido minibuffer (M-x): C-BACKSPACE kills backward word.
+	sendKeys(app, "M-x")
+	sendText(app, "forward-char")
+	sendKeys(app, "C-BACKSPACE")
+	if got := sess.Minibuffer().Input; got != "forward-" {
+		t.Fatalf("after C-BACKSPACE in ido input = %q, want %q", got, "forward-")
+	}
+	sendKeys(app, "C-g")
+
+	// Eshell buffer: C-DEL kills word inside input without crossing the prompt boundary.
+	sendKeys(app, "C-c", "e")
+	eshBuf := sess.ActiveBuffer()
+	es := app.getOrCreateEshell(eshBuf, "")
+	poff := es.PromptOffset()
+	sendText(app, "git status")
+	sendKeys(app, "C-DEL")
+	if got := eshBuf.ReadAt(poff, eshBuf.Len()-poff); got != "git " {
+		t.Fatalf("after first C-DEL in eshell input = %q, want %q", got, "git ")
+	}
+	sendKeys(app, "C-DEL", "C-BACKSPACE")
+	if eshBuf.Len() != poff {
+		t.Fatalf("expected eshell prompt boundary preserved at len=%d, got len=%d (%q)", poff, eshBuf.Len(), eshBuf.Text())
+	}
+}
