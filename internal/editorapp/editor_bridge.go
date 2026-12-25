@@ -2324,6 +2324,17 @@ func (a *EditorApp) registerPrimitives() {
 		a.session.SetTabWidth(tw)
 		return okSym, nil
 	})
+	scheme.Primitive(env, "editor-font-size", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		return scheme.Integer(a.session.FontSize), nil
+	})
+	scheme.Primitive(env, "editor-set-font-size!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
+		pt, err := expectInt("editor-set-font-size!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		a.session.SetFontSize(pt)
+		return okSym, nil
+	})
 	scheme.Primitive(env, "editor-cursor-trail-ms", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
 		return scheme.Integer(a.session.CursorTrailMs), nil
 	})

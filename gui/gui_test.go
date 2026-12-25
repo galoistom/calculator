@@ -416,3 +416,18 @@ func TestLigatureShapingAndAtlasCluster(t *testing.T) {
 		}
 	}
 }
+
+func TestOptionsFontSizeDefaultsAndClamp(t *testing.T) {
+	if got := (Options{}).withDefaults().FontSize; got != 15 {
+		t.Fatalf("default FontSize = %d, want 15", got)
+	}
+	if got := (Options{FontSize: 32}).withDefaults().FontSize; got != 32 {
+		t.Fatalf("explicit FontSize=32 -> %d, want 32", got)
+	}
+	if got := (Options{FontSize: 4}).withDefaults().FontSize; got != 8 {
+		t.Fatalf("min clamp FontSize=4 -> %d, want 8", got)
+	}
+	if got := (Options{FontSize: 80}).withDefaults().FontSize; got != 42 {
+		t.Fatalf("max clamp FontSize=80 -> %d, want 42", got)
+	}
+}

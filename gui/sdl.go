@@ -131,6 +131,9 @@ func Run(session *editor.Session, opts Options) error {
 	}()
 
 	st.syncMetrics(true)
+	if st.session != nil {
+		st.session.FontSize = opts.FontSize
+	}
 
 	if opts.OnClipboardReady != nil {
 		opts.OnClipboardReady(func(text string) {
@@ -144,6 +147,23 @@ func Run(session *editor.Session, opts Options) error {
 	}
 	session.OnZoom = func(delta int, reset bool) {
 		st.adjustFontSize(float64(delta), reset)
+	}
+	session.OnFontSize = func(pt int) {
+		target := pt
+		if target <= 0 {
+			target = editor.DefaultFontSize
+		} else {
+			target = editor.ClampFontSize(target)
+		}
+		st.opts.FontSize = target
+		st.baseFontSize = float64(target)
+		if st.session != nil {
+			st.session.FontSize = target
+		}
+		st.syncMetrics(true)
+		if st.session != nil {
+			st.session.SetMessage(fmt.Sprintf("Font size: %dpt", target))
+		}
 	}
 
 	// Bridge async session.PostEvent notifications into SDL_WaitEvent for ~0% idle CPU.
@@ -290,11 +310,10 @@ func (st *guiState) adjustFontSize(delta float64, reset bool) {
 	} else {
 		st.baseFontSize += delta
 	}
-	if st.baseFontSize < 8 {
-		st.baseFontSize = 8
-	}
-	if st.baseFontSize > 42 {
-		st.baseFontSize = 42
+	clamped := editor.ClampFontSize(int(math.Round(st.baseFontSize)))
+	st.baseFontSize = float64(clamped)
+	if st.session != nil {
+		st.session.FontSize = clamped
 	}
 	st.syncMetrics(true)
 	if reset {

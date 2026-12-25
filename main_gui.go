@@ -56,13 +56,20 @@ func runEditorGUI(args []string, opt, bootstrap bool) error {
 	}
 	app.ApplyInitialPosition(opts)
 
+	fontSize := opts.FontSize
+	if fontSize <= 0 && app.Session().FontSize > 0 {
+		fontSize = app.Session().FontSize
+	} else if opts.FontSize > 0 {
+		app.Session().FontSize = editor.ClampFontSize(opts.FontSize)
+	}
+
 	guiOpts := gui.Options{
 		Title:                "Calculator Emacs",
 		Width:                1280,
 		Height:               800,
 		FontPath:             opts.FontPath,
 		CJKFontPath:          opts.CJKFontPath,
-		FontSize:             opts.FontSize,
+		FontSize:             fontSize,
 		MacNoSwapCmdOpt:      opts.MacNoSwapCmdOpt,
 		InvertScroll:         opts.InvertScroll,
 		CursorTrailMs:        opts.CursorTrailMs,

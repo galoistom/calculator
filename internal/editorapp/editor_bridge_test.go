@@ -2639,3 +2639,53 @@ func TestPopupShellDefaultBindingAndCJPrefixAlias(t *testing.T) {
 		t.Fatalf("expected C-j 2 alias to split window, got %d windows", len(app.Session().Windows()))
 	}
 }
+
+func TestFontSizePrimitivesClampingAndCallback(t *testing.T) {
+	app := newTestEditorApp(t, "notes.txt", "")
+	defer app.Close()
+	sess := app.Session()
+
+	if sess.FontSize != 0 {
+		t.Fatalf("expected unset FontSize=0 by default, got %d", sess.FontSize)
+	}
+
+	var gotCB []int
+	sess.OnFontSize = func(pt int) {
+		gotCB = append(gotCB, pt)
+	}
+
+	sendKeys(app, "M-:")
+	sendText(app, `(editor-set-font-size! 32)`+"\r")
+	if sess.FontSize != 32 {
+		t.Fatalf("expected FontSize=32, got %d (msg=%q)", sess.FontSize, sess.Message())
+	}
+
+	// Clamping to [8, 42] and reset (<=0 -> 0)
+	sendKeys(app, "M-:")
+	sendText(app, `(editor-set-font-size! 3)`+"\r")
+	if sess.FontSize != editor.MinFontSize {
+		t.Fatalf("expected clamped MinFontSize=%d, got %d", editor.MinFontSize, sess.FontSize)
+	}
+
+	sendKeys(app, "M-:")
+	sendText(app, `(editor-set-font-size! 99)`+"\r")
+	if sess.FontSize != editor.MaxFontSize {
+		t.Fatalf("expected clamped MaxFontSize=%d, got %d", editor.MaxFontSize, sess.FontSize)
+	}
+
+	sendKeys(app, "M-:")
+	sendText(app, `(list (editor-font-size) (begin (editor-set-font-size! 0) (editor-font-size)))`+"\r")
+	if sess.Message() != "=> (listof 42 0)" {
+		t.Fatalf("expected (listof 42 0), got %q", sess.Message())
+	}
+
+	wantCB := []int{32, 8, 42, 0}
+	if len(gotCB) != len(wantCB) {
+		t.Fatalf("callback history=%v, want %v", gotCB, wantCB)
+	}
+	for i := range wantCB {
+		if gotCB[i] != wantCB[i] {
+			t.Fatalf("callback[%d]=%d, want %d (all=%v)", i, gotCB[i], wantCB[i], gotCB)
+		}
+	}
+}

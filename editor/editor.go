@@ -703,6 +703,7 @@ type Session struct {
 	WordWrap             bool
 	LineMoveVisual       bool
 	TabWidth             int
+	FontSize             int // <=0 uses GUI default (DefaultFontSize=15)
 	CursorTrailMs        int
 	CursorTrailThreshold int
 	MouseMode            int
@@ -757,6 +758,9 @@ type Session struct {
 
 	// OnZoom is invoked by Scheme text-scale commands (delta > 0 zoom in, < 0 zoom out, reset=true resets).
 	OnZoom func(delta int, reset bool)
+
+	// OnFontSize is invoked when Scheme updates the configured GUI font size (<=0 clears override to default).
+	OnFontSize func(pt int)
 
 	// HighlightLine returns syntax/diagnostic spans for a visible line of the active buffer.
 	HighlightLine HighlightFunc
@@ -904,6 +908,36 @@ func (s *Session) SetTabWidth(width int) {
 	s.frame.TabWidth = width
 	if w := s.ActiveWindow(); w != nil {
 		w.TabWidth = width
+	}
+}
+
+// Font size bounds for the GUI frontend.
+const (
+	MinFontSize     = 8
+	MaxFontSize     = 42
+	DefaultFontSize = 15
+)
+
+// ClampFontSize clamps pt into [MinFontSize, MaxFontSize].
+func ClampFontSize(pt int) int {
+	if pt < MinFontSize {
+		return MinFontSize
+	}
+	if pt > MaxFontSize {
+		return MaxFontSize
+	}
+	return pt
+}
+
+// SetFontSize sets the GUI font size override in points (<=0 clears override to GUI default).
+func (s *Session) SetFontSize(pt int) {
+	if pt <= 0 {
+		s.FontSize = 0
+	} else {
+		s.FontSize = ClampFontSize(pt)
+	}
+	if s.OnFontSize != nil {
+		s.OnFontSize(s.FontSize)
 	}
 }
 

@@ -2,6 +2,8 @@
 
 package gui
 
+import "calculator/editor"
+
 // Options configures the zero-CGO SDL3 GUI frontend.
 type Options struct {
 	Title                string
@@ -31,7 +33,9 @@ func (o Options) withDefaults() Options {
 		o.Height = 800
 	}
 	if o.FontSize <= 0 {
-		o.FontSize = 15
+		o.FontSize = editor.DefaultFontSize
+	} else {
+		o.FontSize = editor.ClampFontSize(o.FontSize)
 	}
 	if o.CursorTrailMs < 0 {
 		o.CursorTrailMs = 480

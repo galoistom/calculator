@@ -165,6 +165,10 @@ Reload at runtime with =M-x load-init-file=. User init files are automatically c
 #+begin_src scheme
 ;; ~/.calc-emacs.scm
 
+;; GUI font size (pt, 8..42) & cursor trail
+(editor-set-font-size! 32)
+(editor-set-cursor-trail-ms! 480)
+
 ;; Keybindings
 (global-set-key! "C-c f" 'project-find-file)
 (global-set-key! "M-;"   'comment-dwim)
