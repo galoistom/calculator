@@ -623,15 +623,48 @@
     (maybe-clear-shift-mark!)
     (editor-move-line! (- (current-prefix-arg)))))
 
-(define-command 'beginning-of-line "Move point to beginning of current line."
-  (lambda ()
-    (maybe-clear-shift-mark!)
-    (editor-line-start!)))
+(define editor-visual-line-mode #f)
 
-(define-command 'end-of-line "Move point to end of current line."
+(define-command 'beginning-of-line "Move point to beginning of current line (visual line in visual-line-mode)."
   (lambda ()
     (maybe-clear-shift-mark!)
-    (editor-line-end!)))
+    (if editor-visual-line-mode
+        (editor-visual-line-start!)
+        (editor-line-start!))))
+
+(define-command 'end-of-line "Move point to end of current line (visual line in visual-line-mode)."
+  (lambda ()
+    (maybe-clear-shift-mark!)
+    (if editor-visual-line-mode
+        (editor-visual-line-end!)
+        (editor-line-end!))))
+
+(define-command 'beginning-of-visual-line "Move point to start of current visual screen line."
+  (lambda ()
+    (maybe-clear-shift-mark!)
+    (editor-visual-line-start!)))
+
+(define-command 'end-of-visual-line "Move point to end of current visual screen line."
+  (lambda ()
+    (maybe-clear-shift-mark!)
+    (editor-visual-line-end!)))
+
+(define-command 'toggle-line-move-visual "Toggle visual-line vs logical-line vertical navigation (next-line / previous-line)."
+  (lambda ()
+    (let ((on (not (editor-line-move-visual?))))
+      (editor-set-line-move-visual! on)
+      (editor-message! (if on "Visual line navigation enabled" "Logical line navigation enabled")))))
+
+(define-command 'visual-line-mode "Toggle visual-line-mode (soft wrap + word wrap + visual C-a/C-e)."
+  (lambda ()
+    (set! editor-visual-line-mode (not editor-visual-line-mode))
+    (if editor-visual-line-mode
+        (begin
+          (editor-set-truncate-lines! #f)
+          (editor-set-word-wrap! #t)
+          (editor-set-line-move-visual! #t)
+          (editor-message! "Visual-line mode enabled"))
+        (editor-message! "Visual-line mode disabled"))))
 
 (define-command 'back-to-indentation "Move point to first non-whitespace char on line."
   (lambda ()
@@ -730,9 +763,17 @@
 (define-command 'shift-previous-line "Extend selection up one line."
   (lambda () (ensure-shift-mark!) (editor-move-line! (- (current-prefix-arg)))))
 (define-command 'shift-beginning-of-line "Extend selection to start of line."
-  (lambda () (ensure-shift-mark!) (editor-line-start!)))
+  (lambda ()
+    (ensure-shift-mark!)
+    (if editor-visual-line-mode
+        (editor-visual-line-start!)
+        (editor-line-start!))))
 (define-command 'shift-end-of-line "Extend selection to end of line."
-  (lambda () (ensure-shift-mark!) (editor-line-end!)))
+  (lambda ()
+    (ensure-shift-mark!)
+    (if editor-visual-line-mode
+        (editor-visual-line-end!)
+        (editor-line-end!))))
 (define-command 'shift-scroll-down "Extend selection down one page."
   (lambda () (ensure-shift-mark!) (editor-scroll-pages! (current-prefix-arg))))
 (define-command 'shift-scroll-up "Extend selection up one page."

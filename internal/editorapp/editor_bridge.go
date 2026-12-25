@@ -1836,10 +1836,20 @@ func (a *EditorApp) registerPrimitives() {
 		if err != nil {
 			return nil, err
 		}
-		if b := a.session.ActiveBuffer(); b != nil {
-			return scheme.Integer(b.MoveLine(delta)), nil
-		}
-		return scheme.Integer(0), nil
+		return scheme.Integer(a.session.MoveLine(delta)), nil
+	})
+	scheme.Primitive(env, "editor-visual-line-start!", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		return scheme.Integer(a.session.VisualLineStart()), nil
+	})
+	scheme.Primitive(env, "editor-visual-line-end!", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		return scheme.Integer(a.session.VisualLineEnd()), nil
+	})
+	scheme.Primitive(env, "editor-line-move-visual?", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		return scheme.Truth(a.session.LineMoveVisual), nil
+	})
+	scheme.Primitive(env, "editor-set-line-move-visual!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
+		a.session.SetLineMoveVisual(scheme.IsTrue(args[0]))
+		return okSym, nil
 	})
 	scheme.Primitive(env, "editor-line-start!", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
 		if b := a.session.ActiveBuffer(); b != nil {

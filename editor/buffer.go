@@ -1283,6 +1283,16 @@ func (b *Buffer) SetPoint(offset int) {
 	b.coalesceBreak = true
 }
 
+// GoalCol returns the sticky target column for consecutive vertical moves (-1 when unset).
+func (b *Buffer) GoalCol() int { return b.goalCol }
+
+// SetPointPreservingGoal moves the cursor to offset while setting/preserving sticky goalCol.
+func (b *Buffer) SetPointPreservingGoal(offset, goal int) {
+	b.point = b.snapToRuneStart(offset)
+	b.goalCol = goal
+	b.coalesceBreak = true
+}
+
 // Mark returns the mark byte offset and whether the mark is currently active.
 func (b *Buffer) Mark() (int, bool) {
 	if !b.markActive {

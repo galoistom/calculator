@@ -814,9 +814,10 @@ func TestEditorFlashViewportAndFarthestPriority(t *testing.T) {
 	}
 	sendKeys(app, "C-g")
 
-	// 2. Typing "hit" in C-o Flash mode:
+	// 2. Typing "hit" in C-o Flash mode with horizontal truncation enabled:
 	// - Off-screen line 50 and horizontally off-screen col 100 (line 2) must NOT get overlays.
 	// - Farthest visible match (line 20) MUST get the first Flash alphabet rune ('a') before line 0!
+	sess.SetTruncateLines(true)
 	sendKeys(app, "C-o")
 	sendText(app, "hit")
 	if sess.ActiveWindow().ScrollTop != 0 || buf.Point() != 0 {
@@ -1180,12 +1181,16 @@ func TestEditorUniversalArgKbdMacroCaseHelpDisplayAndInitFile(t *testing.T) {
 		t.Fatal("expected C-c l to toggle ShowLineNumbers off")
 	}
 	sendKeys(wApp, "C-c", "t")
+	if !wSess.TruncateLines {
+		t.Fatal("expected C-c t to toggle TruncateLines on from default auto-wrap")
+	}
+	sendKeys(wApp, "C-c", "t")
 	if wSess.TruncateLines {
-		t.Fatal("expected C-c t to toggle TruncateLines off")
+		t.Fatal("expected second C-c t to toggle TruncateLines back off")
 	}
 	sendKeys(wApp, "C-c", "W")
-	if !wSess.WordWrap {
-		t.Fatal("expected C-c W to toggle WordWrap on")
+	if wSess.WordWrap {
+		t.Fatal("expected C-c W to toggle WordWrap off from default word-wrap")
 	}
 
 	// 6. User init file (~/.calc-emacs.scm) auto-load + -q skip!
@@ -1433,6 +1438,8 @@ func TestEditorEshellNavigationAndExecution(t *testing.T) {
 	}
 
 	// CRITICAL: C-p / C-n move cursor up/down through command output (normal Emacs navigation!).
+	// Ensure window is wide enough that macOS TempDir prompt paths do not wrap during line-count check.
+	sess.Resize(200, 24)
 	bottomLine, _ := buf.OffsetToLineCol(buf.Point())
 	sendKeys(app, "C-p", "C-p")
 	upLine, _ := buf.OffsetToLineCol(buf.Point())
@@ -2569,4 +2576,37 @@ func TestMinibufferAutoPairGlobal(t *testing.T) {
 		t.Fatalf("expected backspace in ido minibuffer to delete '()' -> '' cursor=0, got (%q, %d)", mb.Input, mb.Cursor)
 	}
 	sendKeys(app, "C-g")
+}
+
+func TestVisualLineNavigationAndVisualLineMode(t *testing.T) {
+	app := newTestEditorApp(t, "wrap.txt", "alpha beta gamma delta\nend\n")
+	defer app.Close()
+	sess := app.Session()
+	buf := sess.ActiveBuffer()
+	sess.Resize(16, 10)
+	sess.SetShowLineNumbers(false)
+
+	// Move to col 2 ("p" in alpha) and press C-n -> moves to second visual row, NOT "end".
+	buf.SetPoint(2)
+	sendKeys(app, "C-n")
+	line, _ := buf.OffsetToLineCol(buf.Point())
+	if line != 0 || buf.Point() <= 10 {
+		t.Fatalf("expected C-n to move within wrapped logical line 0, got line=%d point=%d", line, buf.Point())
+	}
+
+	// Default C-a goes to logical start (0); enabling visual-line-mode makes C-a stay on visual row start.
+	sendKeys(app, "C-a")
+	if buf.Point() != 0 {
+		t.Fatalf("expected default C-a to jump to logical line start 0, got %d", buf.Point())
+	}
+	sendKeys(app, "C-n")
+	visRowStart := func() int {
+		sendKeys(app, "M-x")
+		sendText(app, "visual-line-mode\r")
+		sendKeys(app, "C-a")
+		return buf.Point()
+	}()
+	if visRowStart == 0 {
+		t.Fatalf("expected C-a in visual-line-mode to stay on visual row start > 0, got 0")
+	}
 }

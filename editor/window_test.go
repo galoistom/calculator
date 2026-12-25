@@ -140,9 +140,17 @@ func TestWindowPrefixChordsAndDisplayToggles(t *testing.T) {
 	if sess.ShowLineNumbers {
 		t.Fatal("C-c l should toggle ShowLineNumbers off")
 	}
+	if sess.TruncateLines || !sess.WordWrap {
+		t.Fatalf("expected default auto-wrap (TruncateLines=false, WordWrap=true), got TruncateLines=%v WordWrap=%v",
+			sess.TruncateLines, sess.WordWrap)
+	}
 	sess.HandleBytes([]byte{0x03, 't'}) // C-c t
+	if !sess.TruncateLines {
+		t.Fatal("C-c t should toggle TruncateLines on")
+	}
+	sess.HandleBytes([]byte{0x03, 't'}) // C-c t again
 	if sess.TruncateLines {
-		t.Fatal("C-c t should toggle TruncateLines off")
+		t.Fatal("second C-c t should toggle TruncateLines back off")
 	}
 }
 
@@ -331,6 +339,90 @@ func TestSoftWrapAndWordWrap(t *testing.T) {
 	off, ok := sess.ActiveWindow().PosToOffset(6, 1, sess.ShowModeLine, sess.PagerMode)
 	if !ok || off != 12 {
 		t.Fatalf("PosToOffset(6,1) = (%d,%v), want (12,true)", off, ok)
+	}
+}
+
+func TestMinibufferAndEchoAreaAutoWrap(t *testing.T) {
+	buf := NewBuffer("wrap-mb", "body\n")
+	sess := NewSession(20, 10, buf)
+
+	// 1. Echo message exceeding width wraps onto 2 bottom rows (rows 8..9) instead of disappearing.
+	sess.SetMessage("1234567890abcdefghijtail")
+	sess.Render()
+	rowText := func(y int) string {
+		var sb strings.Builder
+		for x := 0; x < 20; x++ {
+			sb.WriteRune(sess.Screen().CellAt(x, y).Rune)
+		}
+		return strings.TrimRight(sb.String(), " ")
+	}
+	if r8, r9 := rowText(8), rowText(9); r8 != "1234567890abcdefghij" || r9 != "tail" {
+		t.Fatalf("wrapped echo rows = (%q, %q), want (%q, %q)", r8, r9, "1234567890abcdefghij", "tail")
+	}
+
+	// 2. Minibuffer Prompt+Input exceeding width wraps dynamically with cursor tracked on row 9.
+	sess.StartMinibuffer("Eval: ", "0123456789abcdef", nil, nil)
+	sess.Render()
+	if r8, r9 := rowText(8), rowText(9); r8 != "Eval: 0123456789abcd" || r9 != "ef" {
+		t.Fatalf("wrapped minibuffer rows = (%q, %q), want (%q, %q)", r8, r9, "Eval: 0123456789abcd", "ef")
+	}
+	cx, cy, vis := sess.Screen().Cursor()
+	if !vis || cx != 2 || cy != 9 {
+		t.Fatalf("wrapped minibuffer cursor = (%d,%d,vis=%v), want (2,9,true)", cx, cy, vis)
+	}
+}
+
+func TestVisualLineNavigationAndStickyGoalCol(t *testing.T) {
+	// Width 10, no linum: "hello world foo\nbar" wraps into:
+	// row 0: "hello "      [0,6)
+	// row 1: "world foo"   [6,15)
+	// row 2: "bar"         [16,19)
+	buf := NewBuffer("nav", "hello world foo\nbar")
+	sess := NewSession(10, 8, buf)
+	sess.SetShowLineNumbers(false)
+	buf.SetPoint(2) // 'l' on row 0, visual col 2
+
+	// Move down 1 visual line -> stays within logical line 0, lands on row 1 col 2 ('r' at offset 8).
+	sess.MoveLine(1)
+	if buf.Point() != 8 {
+		t.Fatalf("C-n visual line 1: Point = %d, want 8", buf.Point())
+	}
+
+	// Move down 1 more visual line -> lands on logical line 1 ("bar") col 2 ('r' at offset 18).
+	sess.MoveLine(1)
+	if buf.Point() != 18 {
+		t.Fatalf("C-n visual line 2: Point = %d, want 18", buf.Point())
+	}
+
+	// Move up 1 visual line -> back to row 1 col 2 (offset 8), then up 1 -> back to row 0 col 2 (offset 2).
+	sess.MoveLine(-1)
+	if buf.Point() != 8 {
+		t.Fatalf("C-p back to row 1: Point = %d, want 8", buf.Point())
+	}
+	sess.MoveLine(-1)
+	if buf.Point() != 2 {
+		t.Fatalf("C-p back to row 0: Point = %d, want 2", buf.Point())
+	}
+
+	// Sticky visual col past end of shorter wrapped row preserves goal column (col 8 -> row 0 col 5 -> row 1 col 8 'o' at 14).
+	buf.SetPoint(14) // 'o' in "foo", row 1 col 8
+	sess.MoveLine(-1)
+	if buf.Point() != 5 {
+		t.Fatalf("C-p from col 8 to shorter row 0: Point = %d, want 5", buf.Point())
+	}
+	sess.MoveLine(1)
+	if buf.Point() != 14 {
+		t.Fatalf("C-n restoring sticky goal col 8: Point = %d, want 14", buf.Point())
+	}
+
+	// VisualLineStart / VisualLineEnd stay on current visual row.
+	sess.VisualLineStart()
+	if buf.Point() != 6 {
+		t.Fatalf("VisualLineStart on row 1: Point = %d, want 6", buf.Point())
+	}
+	sess.VisualLineEnd()
+	if buf.Point() != 15 {
+		t.Fatalf("VisualLineEnd on row 1: Point = %d, want 15", buf.Point())
 	}
 }
 

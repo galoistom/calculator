@@ -493,6 +493,200 @@ func visualColAt(buf *Buffer, line, targetOffset, tabW int) int {
 	return visCol
 }
 
+func visualWrapSegmentsForLine(buf *Buffer, line, textW, tabW int, wordWrap bool) []wrapSegment {
+	start, end := buf.LineBounds(line)
+	lineLen := end - start
+	w := max(1, textW)
+	maxRows := min(4096, max(64, (lineLen+w-1)/w+4))
+	return computeWrapSegments(buf, line, textW, tabW, wordWrap, maxRows)
+}
+
+func locatePointInSegments(buf *Buffer, lineStart int, segs []wrapSegment, pt, tabW int) (segIdx, visCol int) {
+	relPoint := pt - lineStart
+	segIdx = len(segs) - 1
+	for i, seg := range segs {
+		if relPoint < seg.endByte || i == len(segs)-1 {
+			segIdx = i
+			break
+		}
+	}
+	seg := segs[segIdx]
+	endOff := min(pt, lineStart+seg.endByte)
+	visCol = visualColInSubSlice(buf, lineStart+seg.startByte, endOff, tabW)
+	return segIdx, visCol
+}
+
+func offsetAtVisualColInSegment(buf *Buffer, lineStart int, seg wrapSegment, isLastSeg bool, goalCol, tabW int) int {
+	segStart := lineStart + seg.startByte
+	segEnd := lineStart + seg.endByte
+	if segStart >= segEnd || goalCol <= 0 {
+		return segStart
+	}
+	if tabW <= 0 {
+		tabW = 4
+	}
+	raw := buf.ReadBytes(segStart, segEnd-segStart, nil)
+	visCol := 0
+	pos := 0
+	lastPos := 0
+	for pos < len(raw) {
+		r, sz := utf8.DecodeRune(raw[pos:])
+		if sz <= 0 {
+			sz = 1
+		}
+		var rw int
+		switch {
+		case r == '\t':
+			rw = tabW - (visCol % tabW)
+		case r < 0x20 || r == 0x7f:
+			rw = 2
+		default:
+			rw = RuneWidth(r)
+		}
+		if visCol+rw > goalCol {
+			break
+		}
+		lastPos = pos
+		visCol += rw
+		pos += sz
+	}
+	if !isLastSeg && pos >= len(raw) {
+		return segStart + lastPos
+	}
+	return segStart + pos
+}
+
+// MoveVisualLine moves Point vertically by delta visual lines (honoring word/soft wrap
+// when TruncateLines is false) while preserving sticky visual goal column.
+func (w *Window) MoveVisualLine(delta int, showModeLine, pagerMode bool) int {
+	if w == nil || w.Buffer == nil {
+		return 0
+	}
+	buf := w.Buffer
+	if delta == 0 {
+		return buf.Point()
+	}
+	if w.TruncateLines {
+		pt := buf.MoveLine(delta)
+		w.Point = pt
+		return pt
+	}
+
+	textW := w.TextWidth(pagerMode)
+	tabW := w.tabWidth()
+	pt := clampOffset(buf.Point(), buf.Len())
+	line := buf.OffsetToLine(pt)
+	lineStart, _ := buf.LineBounds(line)
+	segs := visualWrapSegmentsForLine(buf, line, textW, tabW, w.WordWrap)
+	segIdx, visCol := locatePointInSegments(buf, lineStart, segs, pt, tabW)
+
+	goal := buf.GoalCol()
+	if goal < 0 {
+		goal = visCol
+	}
+
+	moved := 0
+	maxLine := max(0, buf.LineCount()-1)
+	if delta > 0 {
+		for moved < delta {
+			if segIdx+1 < len(segs) {
+				segIdx++
+				moved++
+			} else if line < maxLine {
+				line++
+				lineStart, _ = buf.LineBounds(line)
+				segs = visualWrapSegmentsForLine(buf, line, textW, tabW, w.WordWrap)
+				segIdx = 0
+				moved++
+			} else {
+				break
+			}
+		}
+	} else {
+		need := -delta
+		for moved < need {
+			if segIdx > 0 {
+				segIdx--
+				moved++
+			} else if line > 0 {
+				line--
+				lineStart, _ = buf.LineBounds(line)
+				segs = visualWrapSegmentsForLine(buf, line, textW, tabW, w.WordWrap)
+				segIdx = len(segs) - 1
+				moved++
+			} else {
+				break
+			}
+		}
+	}
+
+	if moved == 0 {
+		buf.SetPointPreservingGoal(pt, goal)
+		w.Point = pt
+		return pt
+	}
+	isLastSeg := segIdx == len(segs)-1
+	targetPt := offsetAtVisualColInSegment(buf, lineStart, segs[segIdx], isLastSeg, goal, tabW)
+	buf.SetPointPreservingGoal(targetPt, goal)
+	w.Point = targetPt
+	return targetPt
+}
+
+// VisualLineStart moves Point to the start of the current visual line when soft-wrapping is enabled.
+func (w *Window) VisualLineStart(pagerMode bool) int {
+	if w == nil || w.Buffer == nil {
+		return 0
+	}
+	buf := w.Buffer
+	if w.TruncateLines {
+		pt := buf.LineStart()
+		w.Point = pt
+		return pt
+	}
+	textW := w.TextWidth(pagerMode)
+	tabW := w.tabWidth()
+	pt := clampOffset(buf.Point(), buf.Len())
+	line := buf.OffsetToLine(pt)
+	lineStart, _ := buf.LineBounds(line)
+	segs := visualWrapSegmentsForLine(buf, line, textW, tabW, w.WordWrap)
+	segIdx, _ := locatePointInSegments(buf, lineStart, segs, pt, tabW)
+	targetPt := lineStart + segs[segIdx].startByte
+	buf.SetPoint(targetPt)
+	w.Point = targetPt
+	return targetPt
+}
+
+// VisualLineEnd moves Point to the end of the current visual line when soft-wrapping is enabled.
+func (w *Window) VisualLineEnd(pagerMode bool) int {
+	if w == nil || w.Buffer == nil {
+		return 0
+	}
+	buf := w.Buffer
+	if w.TruncateLines {
+		pt := buf.LineEnd()
+		w.Point = pt
+		return pt
+	}
+	textW := w.TextWidth(pagerMode)
+	tabW := w.tabWidth()
+	pt := clampOffset(buf.Point(), buf.Len())
+	line := buf.OffsetToLine(pt)
+	lineStart, _ := buf.LineBounds(line)
+	segs := visualWrapSegmentsForLine(buf, line, textW, tabW, w.WordWrap)
+	segIdx, _ := locatePointInSegments(buf, lineStart, segs, pt, tabW)
+	var targetPt int
+	if segIdx == len(segs)-1 {
+		targetPt = lineStart + segs[segIdx].endByte
+	} else {
+		segStart := lineStart + segs[segIdx].startByte
+		segEnd := lineStart + segs[segIdx].endByte
+		targetPt = max(segStart, buf.prevRuneOffset(segEnd))
+	}
+	buf.SetPoint(targetPt)
+	w.Point = targetPt
+	return targetPt
+}
+
 func visualColToLineOffset(buf *Buffer, line, startRelByte, endRelByte, targetVisCol, tabW int) int {
 	if buf == nil {
 		return 0
@@ -1463,14 +1657,9 @@ func (s *Session) layoutWindows() {
 		return
 	}
 	w, h := s.frame.Width, s.frame.Height
-	if s.PagerMode {
-		if (s.minibuffer.Active || s.message != "") && h >= 2 {
-			h--
-		}
-	} else {
-		if h >= 3 {
-			h--
-		}
+	echoRows := s.echoAreaRows()
+	if echoRows > 0 && h > echoRows {
+		h -= echoRows
 	}
 	s.dividers = s.dividers[:0]
 	s.winRoot.layout(0, 0, w, h, &s.dividers)

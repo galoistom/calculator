@@ -74,7 +74,8 @@ func NewFrame(width, height int) *Frame {
 		Height:                height,
 		ShowLineNumbers:       true,
 		ShowModeLine:          true,
-		TruncateLines:         true,
+		TruncateLines:         false,
+		WordWrap:              true,
 		TabWidth:              4,
 		Theme:                 DraculaTheme,
 		MaxHighlightLineBytes: DefaultMaxHighlightLineBytes,
@@ -232,7 +233,7 @@ func (f *Frame) Render(scr *Screen, buf *Buffer, statusLeft, statusRight, messag
 	}
 
 	if showMB {
-		renderMinibufferPopup(scr, f.Width, f.Height, mb, theme)
+		renderMinibufferPopup(scr, f.Width, f.Height, 1, mb, theme)
 		mbRow := f.Height - 1
 		if renderMinibufferRow(scr, mbRow, f.Width, message, mb, theme, baseBG) {
 			return
@@ -269,15 +270,18 @@ func drawPagerBadge(scr *Screen, width, height int, mbActive bool, theme Theme) 
 }
 
 // renderMinibufferPopup draws the searchable ido candidate popup box directly above
-// the minibuffer row when mb.PopupOpen is true and items are present.
-func renderMinibufferPopup(scr *Screen, width, height int, mb *MinibufferState, theme Theme) {
+// the minibuffer area when mb.PopupOpen is true and items are present.
+func renderMinibufferPopup(scr *Screen, width, height, echoRows int, mb *MinibufferState, theme Theme) {
 	if scr == nil || mb == nil || !mb.Active || !mb.PopupOpen || len(mb.PopupItems) == 0 {
 		return
 	}
-	if width < 8 || height < 4 {
+	if echoRows < 1 {
+		echoRows = 1
+	}
+	if width < 8 || height < echoRows+3 {
 		return
 	}
-	viewportH := height - 2
+	viewportH := height - echoRows - 1
 	maxItemRows := viewportH - 2
 	if maxItemRows > 12 {
 		maxItemRows = 12
@@ -291,10 +295,10 @@ func renderMinibufferPopup(scr *Screen, width, height int, mb *MinibufferState, 
 		visibleRows = maxItemRows
 	}
 	boxH := visibleRows + 1 // 1 header row + visibleRows item rows
-	topY := height - 1 - boxH
+	topY := height - echoRows - boxH
 	if topY < 0 {
 		topY = 0
-		boxH = height - 1
+		boxH = height - echoRows
 		visibleRows = boxH - 1
 		if visibleRows < 1 {
 			return
@@ -348,52 +352,199 @@ func renderMinibufferPopup(scr *Screen, width, height int, mb *MinibufferState, 
 	}
 }
 
-// renderMinibufferRow draws the bottom minibuffer/echo row. Returns true when the
-// minibuffer is active and has positioned the terminal cursor.
+type echoCell struct {
+	r    rune
+	w    int
+	fg   Color
+	attr Attr
+}
+
+type echoRun struct {
+	text string
+	fg   Color
+	attr Attr
+}
+
+func wrapEchoRuns(width int, runs []echoRun, targetRunIdx, targetByte int) (rows [][]echoCell, curRow, curCol int) {
+	if width <= 0 {
+		return nil, 0, 0
+	}
+	var line []echoCell
+	col := 0
+	curFound := false
+	flush := func() {
+		rows = append(rows, line)
+		line = nil
+		col = 0
+	}
+	for rIdx, run := range runs {
+		s := run.text
+		for i := 0; i < len(s); {
+			if !curFound && rIdx == targetRunIdx && i >= targetByte {
+				curRow = len(rows)
+				curCol = col
+				curFound = true
+			}
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if sz <= 0 {
+				sz = 1
+			}
+			if r == '\n' {
+				flush()
+				i += sz
+				continue
+			}
+			if r == '\r' {
+				i += sz
+				continue
+			}
+			if r < 0x20 || r == 0x7f {
+				r = ' '
+			}
+			rw := RuneWidth(r)
+			if rw <= 0 {
+				i += sz
+				continue
+			}
+			if rw > width {
+				rw = width
+			}
+			if col > 0 && col+rw > width {
+				flush()
+			}
+			line = append(line, echoCell{r: r, w: rw, fg: run.fg, attr: run.attr})
+			col += rw
+			i += sz
+		}
+		if !curFound && rIdx == targetRunIdx && targetByte >= len(s) {
+			if col >= width {
+				flush()
+			}
+			curRow = len(rows)
+			curCol = col
+			curFound = true
+		}
+	}
+	if len(line) > 0 || len(rows) == 0 {
+		rows = append(rows, line)
+	}
+	if !curFound {
+		curRow = max(0, len(rows)-1)
+	}
+	if curCol >= width {
+		curCol = width - 1
+	}
+	return rows, curRow, curCol
+}
+
+func drawEchoRows(scr *Screen, width, startRow, topIdx, rowsCount int, baseBG Color, wrapped [][]echoCell) {
+	for i := 0; i < rowsCount; i++ {
+		wIdx := topIdx + i
+		if wIdx >= len(wrapped) {
+			break
+		}
+		col := 0
+		for _, ec := range wrapped[wIdx] {
+			scr.SetCell(col, startRow+i, Cell{Rune: ec.r, FG: ec.fg, BG: baseBG, Attr: ec.attr})
+			col += ec.w
+		}
+	}
+}
+
+func computeEchoAreaRows(width, height int, pagerMode bool, message string, mb *MinibufferState) int {
+	if width <= 0 || height <= 0 {
+		return 0
+	}
+	if pagerMode {
+		if (mb == nil || !mb.Active) && message == "" || height < 2 {
+			return 0
+		}
+	} else if height < 3 {
+		return 0
+	}
+	maxRows := 1
+	if height >= 4 {
+		maxRows = max(1, min(6, height/4))
+	}
+	var dummy Theme
+	var rows [][]echoCell
+	if mb != nil && mb.Active {
+		curByte := clampOffset(mb.Cursor, len(mb.Input))
+		rows, _, _ = wrapEchoRuns(width, []echoRun{
+			{text: mb.Prompt, fg: dummy.Pink, attr: AttrBold},
+			{text: mb.Input, fg: dummy.FG, attr: AttrNone},
+		}, 1, curByte)
+	} else if message != "" {
+		rows, _, _ = wrapEchoRuns(width, []echoRun{
+			{text: message, fg: dummy.Yellow, attr: AttrNone},
+		}, 0, 0)
+	}
+	return max(1, min(maxRows, len(rows)))
+}
+
+func (s *Session) echoAreaRows() int {
+	return computeEchoAreaRows(s.frame.Width, s.frame.Height, s.PagerMode, s.message, &s.minibuffer)
+}
+
 func renderMinibufferRow(scr *Screen, row, width int, message string, mb *MinibufferState, theme Theme, baseBG Color) bool {
-	if row < 0 || width <= 0 {
+	return renderMinibufferArea(scr, row, 1, width, message, mb, theme, baseBG)
+}
+
+func renderMinibufferArea(scr *Screen, startRow, rowsCount, width int, message string, mb *MinibufferState, theme Theme, baseBG Color) bool {
+	if startRow < 0 || rowsCount <= 0 || width <= 0 {
 		return false
 	}
-	scr.FillRect(0, row, width, 1, theme.FG, baseBG, AttrNone)
+	scr.FillRect(0, startRow, width, rowsCount, theme.FG, baseBG, AttrNone)
 	if mb != nil && mb.Active {
-		promptCols := scr.SetText(0, row, width, mb.Prompt, theme.Pink, baseBG, AttrBold)
-		avail := width - promptCols
-		if avail <= 0 {
-			scr.SetCursor(width-1, row, true)
+		if rowsCount == 1 && (mb.Suffix != "" || len(mb.Candidates) > 0) {
+			promptCols := scr.SetText(0, startRow, width, mb.Prompt, theme.Pink, baseBG, AttrBold)
+			avail := width - promptCols
+			if avail <= 0 {
+				scr.SetCursor(width-1, startRow, true)
+				return true
+			}
+			curByte := clampOffset(mb.Cursor, len(mb.Input))
+			cursorCol := stringDisplayWidth(mb.Input[:curByte])
+			inputCols := stringDisplayWidth(mb.Input)
+			scroll := 0
+			if cursorCol >= avail {
+				scroll = cursorCol - avail + 1
+			}
+			renderClippedString(scr, promptCols, startRow, avail, scroll, mb.Input, theme.FG, baseBG, AttrNone)
+
+			afterX := promptCols + (inputCols - scroll)
+			if afterX < width {
+				rem := width - afterX
+				if mb.Suffix != "" {
+					renderStyledSuffix(scr, afterX, startRow, rem, mb.Suffix, mb.SuffixSpans, theme, baseBG)
+				} else if len(mb.Candidates) > 0 {
+					renderIdoCandidates(scr, afterX, startRow, rem, mb.Candidates, mb.ActiveCandidate, mb.ExactMatch, theme, baseBG)
+				}
+			}
+
+			curX := max(promptCols, min(width-1, promptCols+(cursorCol-scroll)))
+			scr.SetCursor(curX, startRow, true)
 			return true
 		}
+
 		curByte := clampOffset(mb.Cursor, len(mb.Input))
-		cursorCol := stringDisplayWidth(mb.Input[:curByte])
-		inputCols := stringDisplayWidth(mb.Input)
-		scroll := 0
-		if cursorCol >= avail {
-			scroll = cursorCol - avail + 1
+		wrapped, curRow, curCol := wrapEchoRuns(width, []echoRun{
+			{text: mb.Prompt, fg: theme.Pink, attr: AttrBold},
+			{text: mb.Input, fg: theme.FG, attr: AttrNone},
+		}, 1, curByte)
+		topWrapped := 0
+		if curRow >= rowsCount {
+			topWrapped = curRow - rowsCount + 1
 		}
-		renderClippedString(scr, promptCols, row, avail, scroll, mb.Input, theme.FG, baseBG, AttrNone)
-
-		// Render rich ido suffix or candidates immediately after Input, leaving cursor at end of Input.
-		afterX := promptCols + (inputCols - scroll)
-		if afterX < width {
-			rem := width - afterX
-			if mb.Suffix != "" {
-				renderStyledSuffix(scr, afterX, row, rem, mb.Suffix, mb.SuffixSpans, theme, baseBG)
-			} else if len(mb.Candidates) > 0 {
-				renderIdoCandidates(scr, afterX, row, rem, mb.Candidates, mb.ActiveCandidate, mb.ExactMatch, theme, baseBG)
-			}
-		}
-
-		curX := promptCols + (cursorCol - scroll)
-		if curX < promptCols {
-			curX = promptCols
-		}
-		if curX >= width {
-			curX = width - 1
-		}
-		scr.SetCursor(curX, row, true)
+		drawEchoRows(scr, width, startRow, topWrapped, rowsCount, baseBG, wrapped)
+		scr.SetCursor(curCol, startRow+(curRow-topWrapped), true)
 		return true
 	}
 	if message != "" {
-		scr.SetText(0, row, width, message, theme.Yellow, baseBG, AttrNone)
+		wrapped, _, _ := wrapEchoRuns(width, []echoRun{
+			{text: message, fg: theme.Yellow, attr: AttrNone},
+		}, 0, 0)
+		drawEchoRows(scr, width, startRow, 0, rowsCount, baseBG, wrapped)
 	}
 	return false
 }
@@ -545,11 +696,12 @@ type Session struct {
 	dividers      []verticalDivider
 
 	// Display options (also configurable via Set* methods).
-	PagerMode       bool
-	ShowModeLine    bool
-	ShowLineNumbers bool
-	TruncateLines   bool
-	WordWrap        bool
+	PagerMode            bool
+	ShowModeLine         bool
+	ShowLineNumbers      bool
+	TruncateLines        bool
+	WordWrap             bool
+	LineMoveVisual       bool
 	TabWidth             int
 	CursorTrailMs        int
 	CursorTrailThreshold int
@@ -637,14 +789,15 @@ func NewSession(width, height int, initial *Buffer) *Session {
 		running:               true,
 		ShowModeLine:          true,
 		ShowLineNumbers:       true,
-		TruncateLines:         true,
-		WordWrap:              false,
+		TruncateLines:         false,
+		WordWrap:              true,
+		LineMoveVisual:        true,
 		TabWidth:              4,
 		CursorTrailMs:         -1,
 		CursorTrailThreshold:  -1,
 		syncedShowLineNumbers: true,
-		syncedTruncateLines:   true,
-		syncedWordWrap:        false,
+		syncedTruncateLines:   false,
+		syncedWordWrap:        true,
 		syncedTabWidth:        4,
 		eventNotify:           make(chan struct{}, 1),
 	}
@@ -698,6 +851,47 @@ func (s *Session) SetWordWrap(v bool) {
 	if w := s.ActiveWindow(); w != nil {
 		w.WordWrap = v
 	}
+}
+
+// SetLineMoveVisual toggles visual-line vs logical-line vertical navigation (Emacs line-move-visual).
+func (s *Session) SetLineMoveVisual(v bool) {
+	s.LineMoveVisual = v
+}
+
+// MoveLine moves Point vertically by delta visual lines (when LineMoveVisual and soft wrap are active)
+// or logical lines otherwise.
+func (s *Session) MoveLine(delta int) int {
+	if s.LineMoveVisual {
+		if w := s.ActiveWindow(); w != nil && !w.TruncateLines {
+			return w.MoveVisualLine(delta, s.ShowModeLine, s.PagerMode)
+		}
+	}
+	if b := s.ActiveBuffer(); b != nil {
+		return b.MoveLine(delta)
+	}
+	return 0
+}
+
+// VisualLineStart moves Point to the start of the active visual line (or logical line when truncated).
+func (s *Session) VisualLineStart() int {
+	if w := s.ActiveWindow(); w != nil {
+		return w.VisualLineStart(s.PagerMode)
+	}
+	if b := s.ActiveBuffer(); b != nil {
+		return b.LineStart()
+	}
+	return 0
+}
+
+// VisualLineEnd moves Point to the end of the active visual line (or logical line when truncated).
+func (s *Session) VisualLineEnd() int {
+	if w := s.ActiveWindow(); w != nil {
+		return w.VisualLineEnd(s.PagerMode)
+	}
+	if b := s.ActiveBuffer(); b != nil {
+		return b.LineEnd()
+	}
+	return 0
 }
 
 // SetTabWidth configures tab-stop width on the session, Frame, and active window.
@@ -1674,7 +1868,8 @@ func (s *Session) Render() {
 	}
 
 	// Draw PagerMode bottom-right SCROLL MODE badge.
-	showMB := (!s.PagerMode && h >= 3) || (s.PagerMode && (s.minibuffer.Active || s.message != "") && h >= 2)
+	echoRows := s.echoAreaRows()
+	showMB := echoRows > 0
 	if s.PagerMode {
 		drawPagerBadge(s.screen, w, h, showMB, theme)
 	}
@@ -1754,10 +1949,10 @@ func (s *Session) Render() {
 		RenderKeyHintsFloat(s.screen, theme, s.WhichKeyPrefix, s.WhichKeyHints)
 	}
 
-	// Draw minibuffer popup & echo row when visible.
+	// Draw minibuffer popup & echo area when visible.
 	if showMB {
-		renderMinibufferPopup(s.screen, w, h, &s.minibuffer, theme)
-		if renderMinibufferRow(s.screen, h-1, w, s.message, &s.minibuffer, theme, baseBG) {
+		renderMinibufferPopup(s.screen, w, h, echoRows, &s.minibuffer, theme)
+		if renderMinibufferArea(s.screen, h-echoRows, echoRows, w, s.message, &s.minibuffer, theme, baseBG) {
 			return
 		}
 	}
@@ -2122,10 +2317,10 @@ func (s *Session) handleBufferKey(ev KeyEvent) bool {
 		buf.BackwardWord()
 		return true
 	case "C-n", "DOWN":
-		buf.MoveLine(1)
+		s.MoveLine(1)
 		return true
 	case "C-p", "UP":
-		buf.MoveLine(-1)
+		s.MoveLine(-1)
 		return true
 	case "C-a", "HOME":
 		buf.LineStart()
