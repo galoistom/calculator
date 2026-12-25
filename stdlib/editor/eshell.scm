@@ -76,7 +76,7 @@
         (editor-init-mode!)
         (editor-message! "Hid *eshell*")))))))
 
-(define-command 'eshell-toggle "Toggle a centered floating *eshell* window (C-c s / M-`). Preserves *eshell* session."
+(define-command 'eshell-toggle "Toggle a centered floating *eshell* window (C-c o / M-`). Preserves *eshell* session."
   (lambda ()
     (cond
      ((and (editor-float-buffer-visible?)
@@ -92,7 +92,7 @@
             (existed (member "*eshell*" (editor-list-buffers))))
         (set! eshell-popup-prev-buffer (editor-buffer-name))
         (set! eshell-popup-opened-split #f)
-        (editor-float-buffer-open! "*eshell*" "*eshell* (C-c s hide)")
+        (editor-float-buffer-open! "*eshell*" "*eshell* (C-c o hide)")
         (if existed
             (begin
               (editor-buffer-end!)
@@ -101,7 +101,7 @@
               (eshell-init! start-dir)
               (eshell-emit-prompt!)
               (editor-init-mode!)))
-        (editor-message! "Floating *eshell* (C-c s / M-` / C-c C-q to hide, exit to kill)"))))))
+        (editor-message! "Floating *eshell* (C-c o / M-` / C-c C-q to hide, exit to kill)"))))))
 
 (define-command 'eshell-popup-quit "Hide the active popup *eshell* window without killing the shell (C-c C-q)."
   (lambda ()
@@ -261,7 +261,7 @@
 
 ;; Global eshell entry points
 (cc-set-key! "e" 'eshell)
-(cc-set-key! "s" 'eshell-toggle)
+(cc-set-key! "o" 'eshell-toggle)
 (global-set-key! "M-`" 'eshell-toggle)
 
 ;; eshell-mode bindings (deliberately preserving C-p/C-n/C-f/C-b/C-s/C-r/C-o/M-w!)

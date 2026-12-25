@@ -499,10 +499,57 @@
                  (editor-message! (string-append "Deleted " (number->string n) " non-matching lines")))
                #f))))))
 
+(define (consult-line-parse-num s)
+  (let ((len (string-length s)))
+    (let loop ((i 0) (acc 0) (seen? #f))
+      (if (>= i len)
+          (if seen? acc #f)
+          (let ((ch (string-ref s i)))
+            (cond
+             ((and (char>=? ch #\0) (char<=? ch #\9))
+              (loop (+ i 1)
+                    (+ (* acc 10) (- (char->integer ch) (char->integer #\0)))
+                    #t))
+             ((char=? ch #\:)
+              (if seen? acc #f))
+             (else #f)))))))
+
+(define-command 'consult-line "Interactive fuzzy line search in current buffer with popup (C-c s)."
+  (lambda ()
+    (let* ((entries (editor-occur-lines ".*" #t #t #f))
+           (candidates
+            (let loop ((rest entries) (acc null))
+              (if (null? rest)
+                  (reverse acc)
+                  (let* ((e (car rest))
+                         (src-line (car e))
+                         (line-text (cadr e)))
+                    (if (> (string-length line-text) 0)
+                        (loop (cdr rest)
+                              (cons (string-append (number->string (+ src-line 1)) ": " line-text)
+                                    acc))
+                        (loop (cdr rest) acc)))))))
+      (if (null? candidates)
+          (editor-message! "Buffer has no non-empty lines")
+          (ido-start!
+           "Line: "
+           (lambda () candidates)
+           (lambda (chosen)
+             (let ((line-1based (consult-line-parse-num chosen)))
+               (if (and line-1based (> line-1based 0))
+                   (begin
+                     (editor-set-point! (editor-line-col->offset (- line-1based 1) 0))
+                     (editor-init-mode!)
+                     (editor-message! (string-append "Line " (number->string line-1based))))
+                   #f)))
+           (list (cons 'category 'search)
+                 (cons 'popup-open? #t)))))))
+
 ;; Search keybindings
 (global-set-key! "C-s" 'isearch-forward)
 (global-set-key! "C-r" 'isearch-backward)
 (global-set-key! "C-o" 'isearch-jchar)
+(cc-set-key! "s" 'consult-line)
 (global-set-key! "M-%" 'query-replace)
 (global-set-key! "M-S" 'search-forward)
 (global-set-key! "M-R" 'search-backward)

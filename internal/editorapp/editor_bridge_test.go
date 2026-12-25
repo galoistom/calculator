@@ -2271,10 +2271,10 @@ func TestEshellToggleCenteredFloatWindow(t *testing.T) {
 	defer app.Close()
 	sess := app.Session()
 
-	// C-c s opens *eshell* in a centered floating window without splitting tiled windows.
-	sendKeys(app, "C-c", "s")
+	// C-c o opens *eshell* in a centered floating window without splitting tiled windows.
+	sendKeys(app, "C-c", "o")
 	if !sess.FloatBufferVisible() {
-		t.Fatal("expected C-c s to open floating *eshell* window")
+		t.Fatal("expected C-c o to open floating *eshell* window")
 	}
 	if sess.ActiveBuffer().Name() != "*eshell*" || sess.ModeName() != "Eshell" {
 		t.Fatalf("active buffer=%q mode=%q, want *eshell* / Eshell", sess.ActiveBuffer().Name(), sess.ModeName())
@@ -2288,14 +2288,14 @@ func TestEshellToggleCenteredFloatWindow(t *testing.T) {
 		t.Fatalf("unexpected float rect: (%d,%d %dx%d)", x, y, w, h)
 	}
 
-	// Execute a command inside the floating eshell, then hide with C-c s.
+	// Execute a command inside the floating eshell, then hide with C-c o.
 	sendText(app, "(+ 1 2)\r")
 	if !strings.Contains(sess.ActiveBuffer().Text(), "3") {
 		t.Fatalf("expected Scheme eval output in floating eshell: %q", sess.ActiveBuffer().Text())
 	}
-	sendKeys(app, "C-c", "s")
+	sendKeys(app, "C-c", "o")
 	if sess.FloatBufferVisible() {
-		t.Fatal("expected second C-c s to hide floating *eshell*")
+		t.Fatal("expected second C-c o to hide floating *eshell*")
 	}
 	if sess.ActiveBuffer() != mainBuf {
 		t.Fatalf("after hide ActiveBuffer=%q, want work.scm", sess.ActiveBuffer().Name())
@@ -2312,10 +2312,34 @@ func TestEshellToggleCenteredFloatWindow(t *testing.T) {
 	}
 
 	// Re-open and run exit -> kills *eshell* and closes float.
-	sendKeys(app, "C-c", "s")
+	sendKeys(app, "C-c", "o")
 	sendText(app, "exit\r")
 	if sess.FloatBufferVisible() || sess.FindBuffer("*eshell*") != nil || sess.ActiveBuffer() != mainBuf {
 		t.Fatalf("expected exit to kill *eshell* and close float, visible=%v active=%q", sess.FloatBufferVisible(), sess.ActiveBuffer().Name())
+	}
+}
+
+func TestConsultLine(t *testing.T) {
+	app := newTestEditorApp(t, "notes.txt", "first line\n\nsecond target\nthird alpha\nfourth beta\n")
+	defer app.Close()
+	sess := app.Session()
+	buf := sess.ActiveBuffer()
+
+	sendKeys(app, "C-c", "s")
+	if !sess.Minibuffer().Active || !sess.Minibuffer().PopupOpen {
+		t.Fatalf("expected C-c s to open minibuffer with popup, active=%v popup=%v",
+			sess.Minibuffer().Active, sess.Minibuffer().PopupOpen)
+	}
+
+	sendText(app, "alpha")
+	sendKeys(app, "RET")
+
+	if sess.Minibuffer().Active {
+		t.Fatalf("expected RET to close minibuffer")
+	}
+	line, _ := buf.OffsetToLineCol(buf.Point())
+	if line != 3 {
+		t.Fatalf("expected jump to line 3 (0-based), got %d", line)
 	}
 }
 
