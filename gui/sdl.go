@@ -43,6 +43,7 @@ type guiState struct {
 	lastIMEArea sdlRect
 	hasIMEArea  bool
 	runBuf      []rune
+	imgDsts     []sdlFRect
 
 	images     imageCache
 	video      *mpvPlayer
@@ -282,6 +283,13 @@ func (st *guiState) syncMetrics(forceFont bool) bool {
 	}
 
 	cellW, cellH := st.fonts.CellSize()
+	if st.session != nil && cellW > 0 && cellH > 0 {
+		prevW, prevH := st.session.CellPixelSize()
+		if prevW != cellW || prevH != cellH {
+			st.session.SetCellPixelSize(cellW, cellH)
+			changed = true
+		}
+	}
 	cols := int(pw) / cellW
 	rows := int(ph) / cellH
 	if cols < 10 {
@@ -725,28 +733,30 @@ func (st *guiState) render() error {
 		}
 	}
 
-	// Pass 2.5: Images (standalone image-mode, floating previews, and inline images).
+	// Pass 2.5: Images (standalone image-mode, floating previews, inline images, and math overlays).
 	st.frameCount++
-	for _, img := range st.session.Images() {
-		entry, ok := st.images.getOrLoad(st.renderer, img.Path, st.frameCount)
-		if !ok {
-			continue
+	st.imgDsts = st.imgDsts[:0]
+	if imgs := st.session.Images(); len(imgs) > 0 {
+		fgColor := editor.DraculaTheme.FG
+		if f := st.session.Frame(); f != nil && f.Theme.FG.Set && !f.Theme.FG.Transparent {
+			fgColor = f.Theme.FG
 		}
-		targetRect := sdlFRect{
-			X: float32(img.CellX * cellW),
-			Y: float32(img.CellY * cellH),
-			W: float32(img.CellW * cellW),
-			H: float32(img.CellH * cellH),
+		fgHex := fmt.Sprintf("#%02x%02x%02x", fgColor.R, fgColor.G, fgColor.B)
+		baselinePx := 0
+		if st.fonts != nil {
+			baselinePx = st.fonts.baseline
 		}
-		clipRect := sdlFRect{
-			X: float32(img.ClipX * cellW),
-			Y: float32(img.ClipY * cellH),
-			W: float32(img.ClipW * cellW),
-			H: float32(img.ClipH * cellH),
-		}
-		src, dst, imgVisible := computeImageSrcDst(entry.w, entry.h, targetRect, clipRect, img.Zoom, img.PanX, img.PanY, cellW, cellH)
-		if imgVisible {
-			sdlRenderTexture(st.renderer, entry.tex, &src, &dst)
+		for _, img := range imgs {
+			targetW, targetH := placementTargetSize(img, cellW, cellH)
+			entry, ok := st.images.getOrLoadForTarget(st.renderer, img.Path, targetW, targetH, fgHex, st.frameCount)
+			if !ok {
+				continue
+			}
+			src, dst, imgVisible := computePlacementSrcDst(img, entry.w, entry.h, cellW, cellH, baselinePx)
+			if imgVisible {
+				sdlRenderTexture(st.renderer, entry.tex, &src, &dst)
+				st.imgDsts = append(st.imgDsts, dst)
+			}
 		}
 	}
 	if st.frameCount%60 == 0 {
@@ -787,8 +797,9 @@ func (st *guiState) render() error {
 			trailThreshold = st.session.CursorTrailThreshold
 		}
 		curRect := CursorRect{X: cx * cellW, Y: cy * cellH, W: curW, H: cellH}
+		cursorOverlaps := st.focused && cursorOverlapsRenderedImage(curRect, st.imgDsts)
 		st.trail.Track(curRect, trailMs, trailThreshold)
-		if !st.focused || trailMs <= 0 {
+		if !st.focused || trailMs <= 0 || cursorOverlaps {
 			st.trail.Snap()
 			st.trailActive = false
 		} else {
@@ -796,8 +807,17 @@ func (st *guiState) render() error {
 		}
 
 		fg := editor.DraculaTheme.FG
+		accent := editor.DraculaTheme.Purple
+		if f := st.session.Frame(); f != nil {
+			if f.Theme.FG.Set && !f.Theme.FG.Transparent {
+				fg = f.Theme.FG
+			}
+			if f.Theme.Purple.Set && !f.Theme.Purple.Transparent {
+				accent = f.Theme.Purple
+			}
+		}
 		if st.focused {
-			if st.trailActive {
+			if st.trailActive && !trailOverlapsRenderedImage(st.trail.Quad(), st.imgDsts) {
 				tris := st.trail.Triangulate()
 				trailCol := sdlFColor{
 					R: float32(fg.R) / 255.0,
@@ -816,18 +836,28 @@ func (st *guiState) render() error {
 				sdlRenderGeometry(st.renderer, nil, &verts[0], 6, nil, 0)
 			}
 
-			sdlSetRenderDrawColor(st.renderer, fg.R, fg.G, fg.B, 225)
-			rect := sdlFRect{X: float32(curRect.X), Y: float32(curRect.Y), W: float32(curRect.W), H: float32(curRect.H)}
-			sdlRenderFillRect(st.renderer, &rect)
+			if cursorOverlaps {
+				// Non-occluding indicator over rendered images/SVG overlays: keep formula strokes 100% readable.
+				outline, bar := overlayCursorIndicatorRects(curRect, cellW)
+				sdlSetRenderDrawBlendMode(st.renderer, sdlBlendModeBlend)
+				sdlSetRenderDrawColor(st.renderer, accent.R, accent.G, accent.B, 110)
+				sdlRenderRect(st.renderer, &outline)
+				sdlSetRenderDrawColor(st.renderer, accent.R, accent.G, accent.B, 235)
+				sdlRenderFillRect(st.renderer, &bar)
+			} else {
+				sdlSetRenderDrawColor(st.renderer, fg.R, fg.G, fg.B, 225)
+				rect := sdlFRect{X: float32(curRect.X), Y: float32(curRect.Y), W: float32(curRect.W), H: float32(curRect.H)}
+				sdlRenderFillRect(st.renderer, &rect)
 
-			if curCell.Rune != 0 && curCell.Rune != ' ' {
-				if slot, err := st.atlas.Lookup(curCell.Rune, cellGlyphStyle(curCell.Attr)); err == nil && !slot.Empty {
-					bg := editor.DraculaTheme.BG
-					sdlSetTextureColorMod(st.atlasTex, bg.R, bg.G, bg.B)
-					sdlSetTextureAlphaMod(st.atlasTex, 255)
-					src := sdlFRect{X: float32(slot.X), Y: float32(slot.Y), W: float32(slot.W), H: float32(slot.H)}
-					dst := sdlFRect{X: float32(curRect.X), Y: float32(curRect.Y), W: float32(slot.W), H: float32(slot.H)}
-					sdlRenderTexture(st.renderer, st.atlasTex, &src, &dst)
+				if curCell.Rune != 0 && curCell.Rune != ' ' {
+					if slot, err := st.atlas.Lookup(curCell.Rune, cellGlyphStyle(curCell.Attr)); err == nil && !slot.Empty {
+						bg := editor.DraculaTheme.BG
+						sdlSetTextureColorMod(st.atlasTex, bg.R, bg.G, bg.B)
+						sdlSetTextureAlphaMod(st.atlasTex, 255)
+						src := sdlFRect{X: float32(slot.X), Y: float32(slot.Y), W: float32(slot.W), H: float32(slot.H)}
+						dst := sdlFRect{X: float32(curRect.X), Y: float32(curRect.Y), W: float32(slot.W), H: float32(slot.H)}
+						sdlRenderTexture(st.renderer, st.atlasTex, &src, &dst)
+					}
 				}
 			}
 		} else {

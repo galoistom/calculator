@@ -11,11 +11,21 @@ import (
 	_ "image/png"
 	"math"
 	"os"
+	"strings"
 	"time"
 	"unsafe"
+
+	"calculator/editor"
 )
 
 const sdlScaleModeLinear sdlScaleMode = 1
+
+type imageCacheKey struct {
+	path    string
+	targetW int
+	targetH int
+	fgHex   string
+}
 
 type cachedImage struct {
 	tex       *sdlTexture
@@ -28,12 +38,71 @@ type cachedImage struct {
 }
 
 type imageCache struct {
-	entries map[string]*cachedImage
+	entries map[imageCacheKey]*cachedImage
 }
 
-// decodeImageRGBA decodes a PNG, JPEG, or GIF file into tightly packed
+func defaultSVGFGHex() string {
+	fg := editor.DraculaTheme.FG
+	return fmt.Sprintf("#%02x%02x%02x", fg.R, fg.G, fg.B)
+}
+
+func cacheKeyForImage(path string, targetW, targetH int, fgHex string) imageCacheKey {
+	if !editor.IsSVGFile(path) {
+		return imageCacheKey{path: path}
+	}
+	if targetW < 0 {
+		targetW = 0
+	}
+	if targetH < 0 {
+		targetH = 0
+	}
+	fg := strings.ToLower(strings.TrimSpace(fgHex))
+	if fg == "" {
+		fg = defaultSVGFGHex()
+	}
+	return imageCacheKey{
+		path:    path,
+		targetW: targetW,
+		targetH: targetH,
+		fgHex:   fg,
+	}
+}
+
+// decodeImageRGBA decodes a PNG, JPEG, GIF, or SVG file into tightly packed
 // 4-byte-per-pixel RGBA bytes (R, G, B, A byte order matching sdlPixelFormatRGBA32).
 func decodeImageRGBA(path string) (pix []byte, w, h int, err error) {
+	return decodeImageRGBAForTarget(path, 0, 0, "")
+}
+
+func decodeImageRGBAForTarget(path string, targetW, targetH int, fgHex string) (pix []byte, w, h int, err error) {
+	if editor.IsSVGFile(path) {
+		return decodeSVGImageRGBA(path, targetW, targetH, fgHex)
+	}
+	return decodeRasterImageRGBA(path)
+}
+
+func decodeSVGImageRGBA(path string, targetW, targetH int, fgHex string) (pix []byte, w, h int, err error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, 0, 0, err
+	}
+	if strings.TrimSpace(fgHex) == "" {
+		fgHex = defaultSVGFGHex()
+	}
+	tmpFile, err := os.CreateTemp("", "calc-gui-svg-*.png")
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("create temp png for svg: %w", err)
+	}
+	tmpPNG := tmpFile.Name()
+	_ = tmpFile.Close()
+	defer os.Remove(tmpPNG)
+
+	if _, _, err := editor.RasterizeSVGToPNG(path, tmpPNG, targetW, targetH, fgHex); err != nil {
+		return nil, 0, 0, err
+	}
+	return decodeRasterImageRGBA(tmpPNG)
+}
+
+func decodeRasterImageRGBA(path string) (pix []byte, w, h int, err error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, 0, 0, err
@@ -66,16 +135,22 @@ func decodeImageRGBA(path string) (pix []byte, w, h int, err error) {
 const imageErrorRetryFrames = 300
 
 func (c *imageCache) getOrLoad(ren *sdlRenderer, path string, frame uint64) (*cachedImage, bool) {
+	return c.getOrLoadForTarget(ren, path, 0, 0, "", frame)
+}
+
+func (c *imageCache) getOrLoadForTarget(ren *sdlRenderer, path string, targetW, targetH int, fgHex string, frame uint64) (*cachedImage, bool) {
 	if ren == nil || path == "" {
 		return nil, false
 	}
 	if c.entries == nil {
-		c.entries = make(map[string]*cachedImage)
+		c.entries = make(map[imageCacheKey]*cachedImage)
 	}
+
+	key := cacheKeyForImage(path, targetW, targetH, fgHex)
 
 	info, statErr := os.Stat(path)
 	if statErr != nil {
-		if entry, ok := c.entries[path]; ok {
+		if entry, ok := c.entries[key]; ok {
 			if entry.tex != nil {
 				sdlDestroyTexture(entry.tex)
 				entry.tex = nil
@@ -85,7 +160,7 @@ func (c *imageCache) getOrLoad(ren *sdlRenderer, path string, frame uint64) (*ca
 			entry.errFrame = frame
 			return nil, false
 		}
-		c.entries[path] = &cachedImage{
+		c.entries[key] = &cachedImage{
 			lastFrame: frame,
 			errFrame:  frame,
 			err:       statErr,
@@ -94,7 +169,7 @@ func (c *imageCache) getOrLoad(ren *sdlRenderer, path string, frame uint64) (*ca
 	}
 
 	modTime := info.ModTime()
-	if entry, ok := c.entries[path]; ok {
+	if entry, ok := c.entries[key]; ok {
 		entry.lastFrame = frame
 		if entry.modTime.Equal(modTime) {
 			if entry.err == nil && entry.tex != nil {
@@ -110,9 +185,9 @@ func (c *imageCache) getOrLoad(ren *sdlRenderer, path string, frame uint64) (*ca
 		}
 	}
 
-	pix, w, h, err := decodeImageRGBA(path)
+	pix, w, h, err := decodeImageRGBAForTarget(path, key.targetW, key.targetH, key.fgHex)
 	if err != nil {
-		c.entries[path] = &cachedImage{
+		c.entries[key] = &cachedImage{
 			modTime:   modTime,
 			lastFrame: frame,
 			errFrame:  frame,
@@ -123,7 +198,7 @@ func (c *imageCache) getOrLoad(ren *sdlRenderer, path string, frame uint64) (*ca
 
 	tex := sdlCreateTexture(ren, sdlPixelFormatRGBA32, sdlTextureAccessStatic, int32(w), int32(h))
 	if tex == nil {
-		c.entries[path] = &cachedImage{
+		c.entries[key] = &cachedImage{
 			modTime:   modTime,
 			lastFrame: frame,
 			errFrame:  frame,
@@ -136,13 +211,24 @@ func (c *imageCache) getOrLoad(ren *sdlRenderer, path string, frame uint64) (*ca
 	if !sdlUpdateTexture(tex, nil, unsafe.Pointer(&pix[0]), int32(w*4)) {
 		err := sdlLastErr()
 		sdlDestroyTexture(tex)
-		c.entries[path] = &cachedImage{
+		c.entries[key] = &cachedImage{
 			modTime:   modTime,
 			lastFrame: frame,
 			errFrame:  frame,
 			err:       err,
 		}
 		return nil, false
+	}
+
+	// Evict outdated target-size entries for the same path when not active recently.
+	for k, existing := range c.entries {
+		if k.path == path && k != key && frame > existing.lastFrame+1 {
+			if existing.tex != nil {
+				sdlDestroyTexture(existing.tex)
+				existing.tex = nil
+			}
+			delete(c.entries, k)
+		}
 	}
 
 	entry := &cachedImage{
@@ -152,18 +238,18 @@ func (c *imageCache) getOrLoad(ren *sdlRenderer, path string, frame uint64) (*ca
 		modTime:   modTime,
 		lastFrame: frame,
 	}
-	c.entries[path] = entry
+	c.entries[key] = entry
 	return entry, true
 }
 
 func (c *imageCache) evictStale(frame uint64, maxAge uint64) {
-	for path, entry := range c.entries {
+	for key, entry := range c.entries {
 		if frame > entry.lastFrame && frame-entry.lastFrame > maxAge {
 			if entry.tex != nil {
 				sdlDestroyTexture(entry.tex)
 				entry.tex = nil
 			}
-			delete(c.entries, path)
+			delete(c.entries, key)
 		}
 	}
 }
@@ -216,6 +302,107 @@ func computeImageSrcDst(imgW, imgH int, targetRect, clipRect sdlFRect, zoom, pan
 	cy := float64(targetRect.Y) + float64(targetRect.H)/2.0 + panY*float64(cellH)
 	dstX0 := cx - drawW/2.0
 	dstY0 := cy - drawH/2.0
+	return clipImageSrcDst(imgW, imgH, dstX0, dstY0, drawW, drawH, clipRect)
+}
+
+// computeExactImageSrcDst places an image at exact pixel dimensions pixelW x pixelH
+// (falling back to imgW x imgH when <= 0), scaling down uniformly only when larger than
+// targetRect (never upscaling). When centered is true, dst is horizontally centered within
+// targetRect; otherwise it aligns at targetRect.X. When baseline is in (0, 1] and baselinePx > 0,
+// the formula's baseline aligns with targetRect.Y + baselinePx; otherwise dst centers vertically.
+func computeExactImageSrcDst(imgW, imgH, pixelW, pixelH, offsetX, offsetY int, baseline float64, baselinePx int, centered bool, targetRect, clipRect sdlFRect) (src, dst sdlFRect, visible bool) {
+	if imgW <= 0 || imgH <= 0 || targetRect.W <= 0 || targetRect.H <= 0 || clipRect.W <= 0 || clipRect.H <= 0 {
+		return sdlFRect{}, sdlFRect{}, false
+	}
+	drawW := float64(pixelW)
+	if drawW <= 0 {
+		drawW = float64(imgW)
+	}
+	drawH := float64(pixelH)
+	if drawH <= 0 {
+		drawH = float64(imgH)
+	}
+	if drawW <= 0 || drawH <= 0 {
+		return sdlFRect{}, sdlFRect{}, false
+	}
+
+	scale := 1.0
+	if drawW > float64(targetRect.W) {
+		if s := float64(targetRect.W) / drawW; s < scale {
+			scale = s
+		}
+	}
+	if drawH > float64(targetRect.H) {
+		if s := float64(targetRect.H) / drawH; s < scale {
+			scale = s
+		}
+	}
+	drawW *= scale
+	drawH *= scale
+
+	dstX0 := float64(targetRect.X) + float64(offsetX)
+	if centered {
+		dstX0 = float64(targetRect.X) + (float64(targetRect.W)-drawW)/2.0 + float64(offsetX)
+	}
+
+	var dstY0 float64
+	if baseline > 0 && baseline <= 1.0 && !math.IsNaN(baseline) && baselinePx > 0 {
+		dstY0 = float64(targetRect.Y) + float64(baselinePx) - drawH*baseline + float64(offsetY)
+	} else {
+		dstY0 = float64(targetRect.Y) + (float64(targetRect.H)-drawH)/2.0 + float64(offsetY)
+	}
+	return clipImageSrcDst(imgW, imgH, dstX0, dstY0, drawW, drawH, clipRect)
+}
+
+func placementTargetSize(img editor.ImagePlacement, cellW, cellH int) (targetW, targetH int) {
+	if img.ExactFit {
+		if img.PixelW > 0 {
+			targetW = img.PixelW
+		}
+		if img.PixelH > 0 {
+			targetH = img.PixelH
+		}
+		return targetW, targetH
+	}
+	if img.CellW > 0 && cellW > 0 {
+		targetW = img.CellW * cellW
+	}
+	if img.CellH > 0 && cellH > 0 {
+		targetH = img.CellH * cellH
+	}
+	return targetW, targetH
+}
+
+func computePlacementSrcDst(img editor.ImagePlacement, imgW, imgH, cellW, cellH, baselinePx int) (src, dst sdlFRect, visible bool) {
+	targetRect := sdlFRect{
+		X: float32(img.CellX * cellW),
+		Y: float32(img.CellY * cellH),
+		W: float32(img.CellW * cellW),
+		H: float32(img.CellH * cellH),
+	}
+	clipRect := sdlFRect{
+		X: float32(img.ClipX * cellW),
+		Y: float32(img.ClipY * cellH),
+		W: float32(img.ClipW * cellW),
+		H: float32(img.ClipH * cellH),
+	}
+	if img.ExactFit {
+		return computeExactImageSrcDst(
+			imgW, imgH,
+			img.PixelW, img.PixelH,
+			img.OffsetX, img.OffsetY,
+			img.Baseline, baselinePx,
+			img.Centered,
+			targetRect, clipRect,
+		)
+	}
+	return computeImageSrcDst(imgW, imgH, targetRect, clipRect, img.Zoom, img.PanX, img.PanY, cellW, cellH)
+}
+
+func clipImageSrcDst(imgW, imgH int, dstX0, dstY0, drawW, drawH float64, clipRect sdlFRect) (src, dst sdlFRect, visible bool) {
+	if drawW <= 0 || drawH <= 0 {
+		return sdlFRect{}, sdlFRect{}, false
+	}
 	dstX1 := dstX0 + drawW
 	dstY1 := dstY0 + drawH
 
@@ -259,4 +446,80 @@ func computeImageSrcDst(imgW, imgH int, targetRect, clipRect sdlFRect, zoom, pan
 		return sdlFRect{}, sdlFRect{}, false
 	}
 	return src, dst, true
+}
+
+func anyRectOverlapsImages(ax0, ay0, ax1, ay1 float32, imgs []sdlFRect) bool {
+	if ax1 <= ax0 || ay1 <= ay0 || len(imgs) == 0 {
+		return false
+	}
+	for _, img := range imgs {
+		if img.W <= 0 || img.H <= 0 {
+			continue
+		}
+		if ax0 < img.X+img.W && ax1 > img.X && ay0 < img.Y+img.H && ay1 > img.Y {
+			return true
+		}
+	}
+	return false
+}
+
+// cursorOverlapsRenderedImage reports whether cur intersects any positive-area rendered image rect.
+func cursorOverlapsRenderedImage(cur CursorRect, imgs []sdlFRect) bool {
+	if cur.W <= 0 || cur.H <= 0 {
+		return false
+	}
+	return anyRectOverlapsImages(
+		float32(cur.X), float32(cur.Y),
+		float32(cur.X+cur.W), float32(cur.Y+cur.H),
+		imgs,
+	)
+}
+
+// trailOverlapsRenderedImage reports whether the bounding box of quad intersects any rendered image rect.
+func trailOverlapsRenderedImage(quad TrailQuad, imgs []sdlFRect) bool {
+	if len(imgs) == 0 {
+		return false
+	}
+	minX, maxX := quad[0].X, quad[0].X
+	minY, maxY := quad[0].Y, quad[0].Y
+	for i := 1; i < len(quad); i++ {
+		if quad[i].X < minX {
+			minX = quad[i].X
+		}
+		if quad[i].X > maxX {
+			maxX = quad[i].X
+		}
+		if quad[i].Y < minY {
+			minY = quad[i].Y
+		}
+		if quad[i].Y > maxY {
+			maxY = quad[i].Y
+		}
+	}
+	return anyRectOverlapsImages(minX, minY, maxX, maxY, imgs)
+}
+
+// overlayCursorIndicatorRects computes the non-occluding 1px outline and thin left vertical bar
+// used when the focused cursor overlaps a rendered image or math overlay.
+func overlayCursorIndicatorRects(cur CursorRect, cellW int) (outline, bar sdlFRect) {
+	outline = sdlFRect{
+		X: float32(cur.X),
+		Y: float32(cur.Y),
+		W: float32(cur.W),
+		H: float32(cur.H),
+	}
+	barW := cellW / 5
+	if barW < 2 {
+		barW = 2
+	}
+	if cur.W > 0 && barW > cur.W {
+		barW = cur.W
+	}
+	bar = sdlFRect{
+		X: float32(cur.X),
+		Y: float32(cur.Y),
+		W: float32(barW),
+		H: float32(cur.H),
+	}
+	return outline, bar
 }
