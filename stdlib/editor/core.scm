@@ -308,8 +308,9 @@
 
 (define editor-global-keymap null)
 (define editor-mode-keymaps null)
+(define editor-minor-mode-keymaps null)
 
-;; Hooks: 'before-save, 'after-save, 'after-mode-change, 'after-load-file
+;; Hooks: 'before-save, 'after-save, 'after-mode-change, 'after-load-file, 'post-self-insert
 (define editor-hooks null)
 
 (define (add-hook! hook-name proc)
@@ -478,6 +479,25 @@
         (let* ((km (or (alist-get editor-mode-keymaps mode) null))
                (km2 (keymap-set km keys target)))
           (set! editor-mode-keymaps (alist-set! editor-mode-keymaps mode km2)))
+        #f)))
+
+;; Minor-mode / overlay keymap layer: each entry is (name . (active-fn . keymap)).
+(define (register-minor-mode-keymap! name active-fn km)
+  (let ((fn (or active-fn (lambda () #t)))
+        (map-val (if (pair? km) km null)))
+    (set! editor-minor-mode-keymaps
+          (alist-set! editor-minor-mode-keymaps name (cons fn map-val)))
+    name))
+
+(define (minor-mode-set-key! name key-seq target)
+  (let ((keys (split-key-sequence key-seq)))
+    (if (pair? keys)
+        (let* ((entry (alist-get editor-minor-mode-keymaps name))
+               (active-fn (if entry (car entry) (lambda () #t)))
+               (km (if entry (cdr entry) null))
+               (km2 (keymap-set km keys target)))
+          (set! editor-minor-mode-keymaps
+                (alist-set! editor-minor-mode-keymaps name (cons active-fn km2))))
         #f)))
 
 (define (cx-set-key! key target)
@@ -1654,14 +1674,33 @@
        (let ((cp (char->integer (string-ref key 2))))
          (and (>= cp 48) (<= cp 57)))))
 
+(define (lookup-active-minor-keymap keys)
+  (let loop ((rest editor-minor-mode-keymaps))
+    (if (null? rest)
+        #f
+        (let* ((spec (cdar rest))
+               (active? (car spec))
+               (km (cdr spec))
+               (val (if (and active? (active?))
+                        (keymap-lookup km keys)
+                        #f)))
+          (cond
+           ((and val (not (keymap-node? val))) val)
+           ((keymap-node? val) val)
+           (else (loop (cdr rest))))))))
+
 (define (lookup-key-sequence keys)
-  (let* ((mkm (alist-get editor-mode-keymaps editor-current-mode))
-         (mval (if mkm (keymap-lookup mkm keys) #f))
-         (gval (keymap-lookup editor-global-keymap keys)))
+  (let ((minval (lookup-active-minor-keymap keys)))
     (cond
-     ((and mval (not (keymap-node? mval))) mval)
-     ((keymap-node? mval) mval)
-     (else gval))))
+     ((and minval (not (keymap-node? minval))) minval)
+     ((keymap-node? minval) minval)
+     (else
+      (let* ((mkm (alist-get editor-mode-keymaps editor-current-mode))
+             (mval (if mkm (keymap-lookup mkm keys) #f)))
+        (cond
+         ((and mval (not (keymap-node? mval))) mval)
+         ((keymap-node? mval) mval)
+         (else (keymap-lookup editor-global-keymap keys))))))))
 
 (define (mb-word-char? ch)
   (or (char-alphabetic? ch)
@@ -1976,7 +2015,8 @@
                        (editor-auto-pair-insert! key))
                   #t
                   (repeat-n n (lambda () (editor-insert-char! key))))
-              (clear-prefix-arg!)))
+              (clear-prefix-arg!)
+              (run-hooks! 'post-self-insert)))
         #t)
        (else
         (clear-prefix-arg!)

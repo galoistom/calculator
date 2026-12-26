@@ -42,6 +42,7 @@ var EditorSources = []string{
 	"stdlib/editor/describe.scm",
 	"stdlib/editor/zoom.scm",
 	"stdlib/editor/image.scm",
+	"stdlib/editor/math_preview.scm",
 	"stdlib/editor/video.scm",
 	"stdlib/editor/git.scm",
 }

@@ -290,3 +290,81 @@ func TestIntrospectDescribeCommandVariableAndSymbol(t *testing.T) {
 	}
 	sendKeys(app, "q")
 }
+
+func TestMinorModeKeymapLayerPrecedenceAndIntrospection(t *testing.T) {
+	app := newIntrospectTestApp(t)
+	sess := app.Session()
+
+	// Register an active/toggleable minor mode with both a single-key override and a nested prefix
+	// sharing "C-c" with major-mode and global keymaps.
+	evalIntrospectSource(t, app, "minor-setup", `
+		(define test-minor-active #t)
+		(define test-minor-ran #f)
+		(define-command 'test-minor-cmd "Minor command." (lambda () (set! test-minor-ran 'minor)))
+		(define-command 'test-minor-prefix-cmd "Minor prefix command." (lambda () (set! test-minor-ran 'minor-prefix)))
+		(define-command 'test-major-cmd "Major command." (lambda () (set! test-minor-ran 'major)))
+		(set! editor-current-mode 'minor-test-mode)
+		(mode-set-key! 'minor-test-mode "a" 'test-major-cmd)
+		(mode-set-key! 'minor-test-mode "C-c y" 'test-major-cmd)
+		(register-minor-mode-keymap! 'test-minor (lambda () test-minor-active) null)
+		(minor-mode-set-key! 'test-minor "a" 'test-minor-cmd)
+		(minor-mode-set-key! 'test-minor "C-c x" 'test-minor-prefix-cmd)
+	`)
+
+	// 1. Active minor-mode overrides major-mode and global keymaps.
+	if got := exprString(evalIntrospectSource(t, app, "lk-active", `(editor->string (lookup-key-sequence '("a")))`)); got != "test-minor-cmd" {
+		t.Fatalf("lookup-key-sequence '(\"a\") with active minor = %q, want test-minor-cmd", got)
+	}
+	// 2. Multi-map prefix under "C-c": C-c is a keymap-node?, "C-c x" hits minor, "C-c y" hits major, "C-c w v" hits global.
+	if !exprBool(evalIntrospectSource(t, app, "lk-cc-node", `(keymap-node? (lookup-key-sequence '("C-c")))`)) {
+		t.Fatalf("expected C-c to resolve to a keymap-node")
+	}
+	if got := exprString(evalIntrospectSource(t, app, "lk-cc-x", `(editor->string (lookup-key-sequence '("C-c" "x")))`)); got != "test-minor-prefix-cmd" {
+		t.Fatalf("lookup C-c x = %q, want test-minor-prefix-cmd", got)
+	}
+	if got := exprString(evalIntrospectSource(t, app, "lk-cc-y", `(editor->string (lookup-key-sequence '("C-c" "y")))`)); got != "test-major-cmd" {
+		t.Fatalf("lookup C-c y = %q, want test-major-cmd", got)
+	}
+	if got := exprString(evalIntrospectSource(t, app, "lk-cc-wv", `(editor->string (lookup-key-sequence '("C-c" "w" "v")))`)); got != "split-window-right" {
+		t.Fatalf("lookup C-c w v = %q, want split-window-right", got)
+	}
+
+	// 3. which-key-prefix-entries merges minor + major + global when active.
+	if got := exprString(evalIntrospectSource(t, app, "wk-minor-x", `(alist-get (which-key-prefix-entries "C-c") "x")`)); got != "test-minor-prefix-cmd" {
+		t.Fatalf("which-key C-c x when active = %q, want test-minor-prefix-cmd", got)
+	}
+	if got := exprString(evalIntrospectSource(t, app, "wk-minor-w", `(alist-get (which-key-prefix-entries "C-c") "w")`)); got != "+prefix" {
+		t.Fatalf("which-key C-c w when active = %q, want +prefix", got)
+	}
+
+	// 4. C-h k / C-h b / C-h f reflect active minor-mode bindings, and dispatching C-c x / C-c w v works.
+	sendKeys(app, "C-h", "k", "C-c", "x")
+	if !strings.Contains(sess.Message(), "test-minor-prefix-cmd") {
+		t.Fatalf("C-h k C-c x msg = %q, want test-minor-prefix-cmd", sess.Message())
+	}
+	sendKeys(app, "C-h", "k", "C-c", "w", "v")
+	if !strings.Contains(sess.Message(), "split-window-right") {
+		t.Fatalf("C-h k C-c w v msg = %q, want split-window-right", sess.Message())
+	}
+	sendKeys(app, "C-c", "x")
+	if got := exprString(evalIntrospectSource(t, app, "ran-minor-prefix", `(editor->string test-minor-ran)`)); got != "minor-prefix" {
+		t.Fatalf("dispatch C-c x ran = %q, want minor-prefix", got)
+	}
+	cmdText := exprString(evalIntrospectSource(t, app, "desc-minor-cmd", `(describe-command-text 'test-minor-prefix-cmd)`))
+	if !strings.Contains(cmdText, "test-minor: C-c x") {
+		t.Fatalf("expected minor-mode binding in describe-command-text, got:\n%s", cmdText)
+	}
+
+	// 5. Deactivating minor mode immediately falls back to major-mode / global and removes minor entries from which-key.
+	evalIntrospectSource(t, app, "minor-off", `(set! test-minor-active #f)`)
+	if got := exprString(evalIntrospectSource(t, app, "lk-inactive", `(editor->string (lookup-key-sequence '("a")))`)); got != "test-major-cmd" {
+		t.Fatalf("lookup '(\"a\") with inactive minor = %q, want test-major-cmd", got)
+	}
+	if exprBool(evalIntrospectSource(t, app, "lk-inactive-x", `(if (lookup-key-sequence '("C-c" "x")) #t #f)`)) {
+		t.Fatalf("expected C-c x to be unbound when minor mode is inactive")
+	}
+	if exprBool(evalIntrospectSource(t, app, "wk-inactive-x", `(if (alist-get (which-key-prefix-entries "C-c") "x") #t #f)`)) {
+		t.Fatalf("expected which-key C-c x to disappear when minor mode is inactive")
+	}
+	evalIntrospectSource(t, app, "minor-cleanup", `(set! editor-current-mode 'text-mode)`)
+}

@@ -227,16 +227,34 @@
                                     "\n")))
           (loop (cdr rest) (cons line lines))))))
 
+(define (format-active-minor-keymaps)
+  (let loop ((rest editor-minor-mode-keymaps) (acc ""))
+    (if (null? rest)
+        acc
+        (let* ((entry (car rest))
+               (name (car entry))
+               (spec (cdr entry))
+               (active? (car spec))
+               (km (cdr spec))
+               (section
+                (if (and active? (active?) (pair? km))
+                    (format-flat-keymap
+                     (string-append "Active Minor / Overlay Bindings (" (editor->string name) "):")
+                     (keymap-flatten km ""))
+                    "")))
+          (loop (cdr rest) (string-append acc section))))))
+
 (define-command 'describe-bindings "Open *Bindings* listing all active mode and global keybindings (C-h b)."
   (lambda ()
     (let* ((mode-str (editor->string editor-current-mode))
+           (mins (format-active-minor-keymaps))
            (mkm (or (alist-get editor-mode-keymaps editor-current-mode) null))
            (ms (if (pair? mkm)
                    (format-flat-keymap (string-append "Major Mode Bindings (" mode-str "):")
                                        (keymap-flatten mkm ""))
                    ""))
            (gs (format-flat-keymap "Global Keybindings:" (keymap-flatten editor-global-keymap "")))
-           (content (string-append "=== Key Bindings (" mode-str ") ===\n\n" ms gs)))
+           (content (string-append "=== Key Bindings (" mode-str ") ===\n\n" mins ms gs)))
       (if (member "*Bindings*" (editor-list-buffers))
           (editor-kill-buffer! "*Bindings*")
           #f)
@@ -249,6 +267,7 @@
 (define-command 'help-for-help "Open *Help* buffer listing keybindings and commands (C-h C-h / F1)."
   (lambda ()
     (let* ((intro "=== Calculator Emacs Help ===\n\n")
+           (mins (format-active-minor-keymaps))
            (mkm (or (alist-get editor-mode-keymaps editor-current-mode) null))
            (ms (if (pair? mkm)
                    (format-flat-keymap (string-append "Mode Bindings (" (editor->string editor-current-mode) "):")
@@ -267,7 +286,7 @@
                                                         "")
                                                     "\n")
                                      lines))))))
-           (content (string-append intro ms gs cmds)))
+           (content (string-append intro mins ms gs cmds)))
       (if (member "*Help*" (editor-list-buffers))
           (editor-kill-buffer! "*Help*")
           #f)

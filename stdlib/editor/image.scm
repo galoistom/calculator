@@ -120,7 +120,8 @@
   (or (string-suffix-ci? path ".png")
       (string-suffix-ci? path ".jpg")
       (string-suffix-ci? path ".jpeg")
-      (string-suffix-ci? path ".gif")))
+      (string-suffix-ci? path ".gif")
+      (string-suffix-ci? path ".svg")))
 
 (define (image-strip-md-title target)
   (let ((n (string-length target)))

@@ -13,18 +13,22 @@
                          "Which-key mode disabled"))))
 
 ;; Return sorted list of (subkey . label) pairs for all bindings directly under
-;; `prefix` across the global keymap and active mode keymap (mode overrides global).
+;; `prefix` across global, active major mode, and active minor/overlay keymaps
+;; (minor modes override major mode, which overrides global).
 ;; Deeper nested keymaps are grouped under "+prefix".
+(define (which-key-apply-node keys km acc add-entries)
+  (let ((node (if km (keymap-lookup km keys) #f)))
+    (cond
+     ((keymap-node? node) (add-entries (cdr node) acc))
+     (node null)
+     (else acc))))
+
 (define (which-key-prefix-entries prefix)
   (let* ((trimmed (string-trim (editor->string prefix)))
          (keys (if (= (string-length trimmed) 0)
                    null
                    (split-key-sequence trimmed)))
-         (g-node (keymap-lookup editor-global-keymap keys))
          (mkm (alist-get editor-mode-keymaps editor-current-mode))
-         (m-node (if mkm (keymap-lookup mkm keys) #f))
-         (g-sub (if (keymap-node? g-node) (cdr g-node) null))
-         (m-sub (if (keymap-node? m-node) (cdr m-node) null))
          (add-entries
           (lambda (sub acc)
             (let loop ((rest sub) (out acc))
@@ -37,7 +41,22 @@
                                     "+prefix"
                                     (editor->string v))))
                     (loop (cdr rest) (alist-set out k label)))))))
-         (merged (add-entries m-sub (add-entries g-sub null))))
+         (base (which-key-apply-node
+                keys
+                mkm
+                (which-key-apply-node keys editor-global-keymap null add-entries)
+                add-entries))
+         (merged
+          (let loop ((rest (reverse editor-minor-mode-keymaps)) (acc base))
+            (if (null? rest)
+                acc
+                (let* ((spec (cdar rest))
+                       (active? (car spec))
+                       (km (cdr spec)))
+                  (loop (cdr rest)
+                        (if (and active? (active?))
+                            (which-key-apply-node keys km acc add-entries)
+                            acc)))))))
     (sort-list merged (lambda (a b) (string<? (car a) (car b))))))
 
 (define (which-key-pad-right s width)
