@@ -227,6 +227,7 @@ type Buffer struct {
 	VideoView           *VideoViewState
 	InlineImages        map[int]InlineImage
 	InlineImagesEnabled bool
+	mathOverlays        []MathOverlay
 }
 
 func indexNewlines(data []byte) []int {
@@ -750,6 +751,28 @@ func (b *Buffer) BreakUndoBoundary() {
 	b.coalesceBreak = true
 }
 
+func (b *Buffer) applyRawInsert(offset int, text string) {
+	var insertLine int
+	var atLineStart bool
+	if len(b.InlineImages) > 0 && strings.ContainsRune(text, '\n') {
+		insertLine = b.OffsetToLine(offset)
+		atLineStart = offset == b.LineStartOffset(insertLine)
+	}
+	b.insertRaw(offset, text)
+	b.shiftMathOverlaysForInsert(offset, len(text))
+	if len(b.InlineImages) > 0 {
+		b.shiftInlineImagesForInsert(insertLine, atLineStart, text)
+	}
+}
+
+func (b *Buffer) applyRawDelete(offset, length int, deleted string) {
+	if len(b.InlineImages) > 0 && strings.ContainsRune(deleted, '\n') {
+		b.shiftInlineImagesForDelete(offset, length, deleted)
+	}
+	b.deleteRaw(offset, length)
+	b.shiftMathOverlaysForDelete(offset, length)
+}
+
 // Insert inserts text at byte offset (clamped to [0, Len()]).
 // No-op when the buffer is read-only.
 func (b *Buffer) Insert(offset int, text string) {
@@ -761,7 +784,7 @@ func (b *Buffer) Insert(offset int, text string) {
 	markBefore, markActiveBefore := b.mark, b.markActive
 	revBefore := b.revision
 
-	b.insertRaw(offset, text)
+	b.applyRawInsert(offset, text)
 
 	n := len(text)
 	if offset <= b.point {
@@ -813,7 +836,7 @@ func (b *Buffer) Delete(offset, length int) {
 	markBefore, markActiveBefore := b.mark, b.markActive
 	revBefore := b.revision
 
-	b.deleteRaw(offset, length)
+	b.applyRawDelete(offset, length, deleted)
 	if hasANSI {
 		b.trimANSIStylesAfterDelete(delLine, delCol)
 	}
@@ -874,9 +897,9 @@ func (b *Buffer) Undo() bool {
 		op := group.ops[i]
 		switch op.kind {
 		case editInsert:
-			b.deleteRaw(op.offset, len(op.text))
+			b.applyRawDelete(op.offset, len(op.text), op.text)
 		case editDelete:
-			b.insertRaw(op.offset, op.text)
+			b.applyRawInsert(op.offset, op.text)
 		}
 	}
 	first := group.ops[0]
@@ -902,9 +925,9 @@ func (b *Buffer) Redo() bool {
 	for _, op := range group.ops {
 		switch op.kind {
 		case editInsert:
-			b.insertRaw(op.offset, op.text)
+			b.applyRawInsert(op.offset, op.text)
 		case editDelete:
-			b.deleteRaw(op.offset, len(op.text))
+			b.applyRawDelete(op.offset, len(op.text), op.text)
 		}
 	}
 	last := group.ops[len(group.ops)-1]

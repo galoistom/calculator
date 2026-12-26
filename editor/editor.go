@@ -65,6 +65,9 @@ type Frame struct {
 	ParenSpans            map[int][]Span
 	SearchSpans           map[int][]Span
 	Overlays              []OverlayCell
+	CellPixelW            int
+	CellPixelH            int
+	MathRevealAtPoint     bool
 }
 
 // NewFrame creates a Frame with Dracula defaults.
@@ -79,6 +82,8 @@ func NewFrame(width, height int) *Frame {
 		TabWidth:              4,
 		Theme:                 DraculaTheme,
 		MaxHighlightLineBytes: DefaultMaxHighlightLineBytes,
+		CellPixelW:            DefaultCellPixelW,
+		CellPixelH:            DefaultCellPixelH,
 	}
 }
 
@@ -141,10 +146,38 @@ func (f *Frame) tabWidth() int {
 	return f.TabWidth
 }
 
-// VisualColAt computes the visual column (accounting for tabs and wide runes)
+func (f *Frame) cellPixelW() int {
+	if f.CellPixelW > 0 {
+		return f.CellPixelW
+	}
+	return DefaultCellPixelW
+}
+
+func (f *Frame) cellPixelH() int {
+	if f.CellPixelH > 0 {
+		return f.CellPixelH
+	}
+	return DefaultCellPixelH
+}
+
+func (f *Frame) mathCtx(buf *Buffer) mathRenderCtx {
+	pt := 0
+	if buf != nil {
+		pt = buf.Point()
+	}
+	return mathRenderCtx{
+		point:         pt,
+		isActive:      true,
+		revealAtPoint: f.MathRevealAtPoint,
+		cellPixelW:    f.cellPixelW(),
+		cellPixelH:    f.cellPixelH(),
+	}
+}
+
+// VisualColAt computes the visual column (accounting for tabs, wide runes, and concealed math spans)
 // for a byte offset on its line, stopping immediately once offset is reached.
 func (f *Frame) VisualColAt(buf *Buffer, line, targetOffset int) int {
-	return visualColAt(buf, line, targetOffset, f.tabWidth())
+	return visualColAtCtx(buf, line, targetOffset, f.tabWidth(), f.mathCtx(buf))
 }
 
 // EnsureCursorVisible adjusts ScrollLine and ScrollCol so buf.Point() stays inside the viewport.
@@ -157,16 +190,19 @@ func (f *Frame) EnsureCursorVisible(buf *Buffer) {
 		return
 	}
 	win := Window{
-		Buffer:          buf,
-		Point:           buf.Point(),
-		ScrollTop:       f.ScrollLine,
-		ScrollLeft:      f.ScrollCol,
-		ShowLineNumbers: f.ShowLineNumbers,
-		TruncateLines:   f.TruncateLines,
-		WordWrap:        f.WordWrap,
-		TabWidth:        f.tabWidth(),
-		Width:           f.Width,
-		Height:          vh,
+		Buffer:            buf,
+		Point:             buf.Point(),
+		ScrollTop:         f.ScrollLine,
+		ScrollLeft:        f.ScrollCol,
+		ShowLineNumbers:   f.ShowLineNumbers,
+		TruncateLines:     f.TruncateLines,
+		WordWrap:          f.WordWrap,
+		TabWidth:          f.tabWidth(),
+		Width:             f.Width,
+		Height:            vh,
+		CellPixelW:        f.cellPixelW(),
+		CellPixelH:        f.cellPixelH(),
+		MathRevealAtPoint: f.MathRevealAtPoint,
 	}
 	win.EnsureCursorVisible(false, f.PagerMode)
 	f.ScrollLine = win.ScrollTop
@@ -198,32 +234,38 @@ func (f *Frame) Render(scr *Screen, buf *Buffer, statusLeft, statusRight, messag
 	}
 
 	win := Window{
-		ID:              1,
-		Buffer:          buf,
-		ScrollTop:       f.ScrollLine,
-		ScrollLeft:      f.ScrollCol,
-		ShowLineNumbers: f.ShowLineNumbers,
-		TruncateLines:   f.TruncateLines,
-		WordWrap:        f.WordWrap,
-		TabWidth:        f.tabWidth(),
-		X:               0,
-		Y:               0,
-		Width:           f.Width,
-		Height:          winH,
+		ID:                1,
+		Buffer:            buf,
+		ScrollTop:         f.ScrollLine,
+		ScrollLeft:        f.ScrollCol,
+		ShowLineNumbers:   f.ShowLineNumbers,
+		TruncateLines:     f.TruncateLines,
+		WordWrap:          f.WordWrap,
+		TabWidth:          f.tabWidth(),
+		X:                 0,
+		Y:                 0,
+		Width:             f.Width,
+		Height:            winH,
+		CellPixelW:        f.cellPixelW(),
+		CellPixelH:        f.cellPixelH(),
+		MathRevealAtPoint: f.MathRevealAtPoint,
 	}
 	if buf != nil {
 		win.Point = buf.Point()
 	}
 
 	cfg := renderConfig{
-		theme:         theme,
-		pagerMode:     f.PagerMode,
-		showModeLine:  f.ShowModeLine,
-		maxHLBytes:    f.MaxHighlightLineBytes,
-		highlight:     highlight,
-		parenSpans:    f.ParenSpans,
-		searchSpans:   f.SearchSpans,
-		overlayByLine: indexOverlays(f.Overlays),
+		theme:             theme,
+		pagerMode:         f.PagerMode,
+		showModeLine:      f.ShowModeLine,
+		maxHLBytes:        f.MaxHighlightLineBytes,
+		highlight:         highlight,
+		parenSpans:        f.ParenSpans,
+		searchSpans:       f.SearchSpans,
+		overlayByLine:     indexOverlays(f.Overlays),
+		cellPixelW:        f.cellPixelW(),
+		cellPixelH:        f.cellPixelH(),
+		mathRevealAtPoint: f.MathRevealAtPoint,
 	}
 
 	cx, cy, cvis := renderWindowPane(scr, &win, true, statusLeft, statusRight, &cfg)
@@ -707,6 +749,9 @@ type Session struct {
 	CursorTrailMs        int
 	CursorTrailThreshold int
 	MouseMode            int
+	CellPixelW           int // cell width in pixels (default 9; updated by GUI font metrics)
+	CellPixelH           int // cell height in pixels (default 19; updated by GUI font metrics)
+	MathRevealAtPoint    bool
 
 	syncedShowLineNumbers bool
 	syncedTruncateLines   bool
@@ -799,6 +844,8 @@ func NewSession(width, height int, initial *Buffer) *Session {
 		TabWidth:              4,
 		CursorTrailMs:         -1,
 		CursorTrailThreshold:  -1,
+		CellPixelW:            DefaultCellPixelW,
+		CellPixelH:            DefaultCellPixelH,
 		syncedShowLineNumbers: true,
 		syncedTruncateLines:   false,
 		syncedWordWrap:        true,
@@ -963,6 +1010,68 @@ func (s *Session) SetMouseMode(mode int) {
 		mode = MouseModeOff
 	}
 	s.MouseMode = mode
+}
+
+// CellPixelSize returns the effective cell pixel dimensions (width, height),
+// defaulting to DefaultCellPixelW x DefaultCellPixelH (9x19) if unset.
+func (s *Session) CellPixelSize() (w, h int) {
+	w = DefaultCellPixelW
+	h = DefaultCellPixelH
+	if s == nil {
+		return w, h
+	}
+	if s.CellPixelW > 0 {
+		w = s.CellPixelW
+	}
+	if s.CellPixelH > 0 {
+		h = s.CellPixelH
+	}
+	return w, h
+}
+
+// SetCellPixelSize updates the cell pixel dimensions used for math formula
+// conceal sizing and propagates them to the frame and all windows.
+func (s *Session) SetCellPixelSize(w, h int) {
+	if s == nil {
+		return
+	}
+	if w > 0 {
+		s.CellPixelW = w
+	}
+	if h > 0 {
+		s.CellPixelH = h
+	}
+	cw, ch := s.CellPixelSize()
+	if s.frame != nil {
+		s.frame.CellPixelW = cw
+		s.frame.CellPixelH = ch
+	}
+	for _, win := range s.Windows() {
+		win.CellPixelW = cw
+		win.CellPixelH = ch
+	}
+	if s.floatWin != nil {
+		s.floatWin.CellPixelW = cw
+		s.floatWin.CellPixelH = ch
+	}
+}
+
+// SetMathRevealAtPoint enables or disables automatic source reveal when point
+// enters (Start, End) of a concealed MathOverlay.
+func (s *Session) SetMathRevealAtPoint(v bool) {
+	if s == nil {
+		return
+	}
+	s.MathRevealAtPoint = v
+	if s.frame != nil {
+		s.frame.MathRevealAtPoint = v
+	}
+	for _, win := range s.Windows() {
+		win.MathRevealAtPoint = v
+	}
+	if s.floatWin != nil {
+		s.floatWin.MathRevealAtPoint = v
+	}
 }
 
 // ParenSpans returns the currently active per-line matching bracket spans.
@@ -1361,14 +1470,18 @@ func (s *Session) OpenFloatBuffer(buf *Buffer, title string) *Window {
 		Border: true,
 		PadX:   1,
 	}
+	cw, ch := s.CellPixelSize()
 	s.floatWin = &Window{
-		ID:              s.nextWinID,
-		Buffer:          buf,
-		Point:           buf.Point(),
-		ShowLineNumbers: false,
-		TruncateLines:   false,
-		WordWrap:        true,
-		TabWidth:        s.TabWidth,
+		ID:                s.nextWinID,
+		Buffer:            buf,
+		Point:             buf.Point(),
+		ShowLineNumbers:   false,
+		TruncateLines:     false,
+		WordWrap:          true,
+		TabWidth:          s.TabWidth,
+		CellPixelW:        cw,
+		CellPixelH:        ch,
+		MathRevealAtPoint: s.MathRevealAtPoint,
 	}
 	s.nextWinID++
 	s.layoutFloatWindow()
@@ -1476,7 +1589,11 @@ func (s *Session) OpenFile(path string) (*Buffer, error) {
 			return nil, err
 		}
 		var imgW, imgH int
-		if f, err := os.Open(absPath); err == nil {
+		if IsSVGFile(absPath) {
+			if cfg, err := DecodeSVGConfigFile(absPath); err == nil {
+				imgW, imgH = cfg.Width, cfg.Height
+			}
+		} else if f, err := os.Open(absPath); err == nil {
 			if cfg, _, err := image.DecodeConfig(f); err == nil {
 				imgW, imgH = cfg.Width, cfg.Height
 			}
@@ -2002,18 +2119,22 @@ func (s *Session) Render() {
 	}
 	s.screen.Clear(theme.FG, baseBG)
 
+	cw, ch := s.CellPixelSize()
 	cfg := renderConfig{
-		theme:         theme,
-		pagerMode:     s.PagerMode,
-		showModeLine:  s.ShowModeLine,
-		maxHLBytes:    s.frame.MaxHighlightLineBytes,
-		highlight:     s.HighlightLine,
-		highlightBuf:  s.HighlightBufferLine,
-		parenSpans:    s.parenSpans,
-		searchSpans:   s.searchSpans,
-		overlayByLine: indexOverlays(s.overlays),
-		images:        &s.images,
-		videos:        &s.videos,
+		theme:             theme,
+		pagerMode:         s.PagerMode,
+		showModeLine:      s.ShowModeLine,
+		maxHLBytes:        s.frame.MaxHighlightLineBytes,
+		highlight:         s.HighlightLine,
+		highlightBuf:      s.HighlightBufferLine,
+		parenSpans:        s.parenSpans,
+		searchSpans:       s.searchSpans,
+		overlayByLine:     indexOverlays(s.overlays),
+		images:            &s.images,
+		videos:            &s.videos,
+		cellPixelW:        cw,
+		cellPixelH:        ch,
+		mathRevealAtPoint: s.MathRevealAtPoint,
 	}
 
 	activeWin := s.ActiveWindow()
@@ -2250,6 +2371,18 @@ func (s *Session) handleMouse(me MouseEvent) bool {
 		}
 		if newTop > maxLine {
 			newTop = maxLine
+		}
+		if buf.hasMathOverlays() {
+			ctx := w.mathCtx(w == s.ActiveWindow())
+			if st := buf.lineMathStateFor(newTop, ctx); st.absorbed {
+				if delta > 0 {
+					for newTop < maxLine && buf.lineMathStateFor(newTop, ctx).absorbed {
+						newTop++
+					}
+				} else {
+					newTop = st.blockStartLine
+				}
+			}
 		}
 		w.ScrollTop = newTop
 		w.ScrollSubRow = 0

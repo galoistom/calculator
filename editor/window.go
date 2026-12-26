@@ -37,6 +37,11 @@ type Window struct {
 	Y      int
 	Width  int
 	Height int
+
+	// Cell pixel metrics and auto-reveal setting for math formula overlays.
+	CellPixelW        int
+	CellPixelH        int
+	MathRevealAtPoint bool
 }
 
 type splitDir uint8
@@ -173,6 +178,34 @@ func (w *Window) tabWidth() int {
 	return w.TabWidth
 }
 
+func (w *Window) cellPixelW() int {
+	if w != nil && w.CellPixelW > 0 {
+		return w.CellPixelW
+	}
+	return DefaultCellPixelW
+}
+
+func (w *Window) cellPixelH() int {
+	if w != nil && w.CellPixelH > 0 {
+		return w.CellPixelH
+	}
+	return DefaultCellPixelH
+}
+
+func (w *Window) mathCtx(isActive bool) mathRenderCtx {
+	pt := 0
+	if w != nil {
+		pt = w.Point
+	}
+	return mathRenderCtx{
+		point:         pt,
+		isActive:      isActive,
+		revealAtPoint: w != nil && w.MathRevealAtPoint,
+		cellPixelW:    w.cellPixelW(),
+		cellPixelH:    w.cellPixelH(),
+	}
+}
+
 // ViewportHeight returns the number of buffer text rows inside w.
 func (w *Window) ViewportHeight(showModeLine bool) int {
 	if w.Height <= 0 {
@@ -255,6 +288,9 @@ func (w *Window) VisibleLineRange(showModeLine, pagerMode bool) (topLine, endLin
 	if topLine >= lc {
 		return lc, lc
 	}
+	if w.Buffer.hasMathOverlays() {
+		return visibleLineRangeWithMath(w, showModeLine, pagerMode)
+	}
 	if w.TruncateLines {
 		if !w.Buffer.InlineImagesEnabled || len(w.Buffer.InlineImages) == 0 {
 			endLine = topLine + vh
@@ -296,6 +332,9 @@ func (w *Window) VisibleLineRange(showModeLine, pagerMode bool) (topLine, endLin
 func (w *Window) IsOffsetVisible(line, offset int, showModeLine, pagerMode bool) bool {
 	if w == nil || w.Buffer == nil {
 		return false
+	}
+	if w.Buffer.hasMathOverlays() {
+		return isOffsetVisibleWithMath(w, line, offset, showModeLine, pagerMode)
 	}
 	topLine, endLine := w.VisibleLineRange(showModeLine, pagerMode)
 	if line < topLine || line >= endLine {
@@ -361,6 +400,24 @@ func computeWrapSegments(buf *Buffer, lineIdx, textW, tabW int, wordWrap bool, m
 	}
 	if maxRows < 1 {
 		maxRows = 1
+	}
+	if buf.hasMathOverlays() {
+		lSegs, _ := buildLineVisualSegments(buf, lineIdx, textW, tabW, wordWrap, false, maxRows, mathRenderCtx{
+			cellPixelW: DefaultCellPixelW,
+			cellPixelH: DefaultCellPixelH,
+		})
+		if len(lSegs) == 0 {
+			return []wrapSegment{{startByte: 0, endByte: 0, startRuneCol: 0}}
+		}
+		out := make([]wrapSegment, 0, len(lSegs))
+		for _, s := range lSegs {
+			out = append(out, wrapSegment{
+				startByte:    s.startByte,
+				endByte:      s.endByte,
+				startRuneCol: s.startRuneCol,
+			})
+		}
+		return out
 	}
 	lineStart, lineEnd := buf.LineBounds(lineIdx)
 	lineLen := lineEnd - lineStart
@@ -455,6 +512,12 @@ func visualColAt(buf *Buffer, line, targetOffset, tabW int) int {
 	}
 	if tabW <= 0 {
 		tabW = 4
+	}
+	if buf.hasMathOverlays() {
+		return visualColAtCtx(buf, line, targetOffset, tabW, mathRenderCtx{
+			cellPixelW: DefaultCellPixelW,
+			cellPixelH: DefaultCellPixelH,
+		})
 	}
 	start, end := buf.LineBounds(line)
 	if targetOffset < start {
@@ -594,6 +657,9 @@ func (w *Window) MoveVisualLine(delta int, showModeLine, pagerMode bool) int {
 	if delta == 0 {
 		return buf.Point()
 	}
+	if buf.hasMathOverlays() {
+		return moveVisualLineWithMath(w, delta, showModeLine, pagerMode)
+	}
 	if w.TruncateLines {
 		pt := buf.MoveLine(delta)
 		w.Point = pt
@@ -666,6 +732,9 @@ func (w *Window) VisualLineStart(pagerMode bool) int {
 		return 0
 	}
 	buf := w.Buffer
+	if buf.hasMathOverlays() {
+		return visualLineStartWithMath(w, pagerMode)
+	}
 	if w.TruncateLines {
 		pt := buf.LineStart()
 		w.Point = pt
@@ -690,6 +759,9 @@ func (w *Window) VisualLineEnd(pagerMode bool) int {
 		return 0
 	}
 	buf := w.Buffer
+	if buf.hasMathOverlays() {
+		return visualLineEndWithMath(w, pagerMode)
+	}
 	if w.TruncateLines {
 		pt := buf.LineEnd()
 		w.Point = pt
@@ -824,6 +896,10 @@ func (w *Window) EnsureCursorVisible(showModeLine, pagerMode bool) {
 	}
 	buf := w.Buffer
 	w.Point = clampOffset(w.Point, buf.Len())
+	if buf.hasMathOverlays() {
+		ensureCursorVisibleWithMath(w, showModeLine, pagerMode)
+		return
+	}
 	vh := w.ViewportHeight(showModeLine && !pagerMode)
 	if vh <= 0 {
 		return
@@ -978,6 +1054,9 @@ func (w *Window) PosToOffset(col, row int, showModeLine, pagerMode bool) (int, b
 	if w == nil || w.Buffer == nil {
 		return 0, false
 	}
+	if w.Buffer.hasMathOverlays() {
+		return posToOffsetWithMath(w, col, row, showModeLine, pagerMode)
+	}
 	vh := w.ViewportHeight(showModeLine && !pagerMode)
 	if vh <= 0 || col < w.X || col >= w.X+w.Width || row < w.Y || row >= w.Y+vh {
 		return 0, false
@@ -1051,18 +1130,21 @@ func (w *Window) PosToOffset(col, row int, showModeLine, pagerMode bool) (int, b
 }
 
 type renderConfig struct {
-	theme         Theme
-	bgOverride    Color
-	pagerMode     bool
-	showModeLine  bool
-	maxHLBytes    int
-	highlight     HighlightFunc
-	highlightBuf  func(buf *Buffer, line int, text string) []Span
-	parenSpans    map[int][]Span
-	searchSpans   map[int][]Span
-	overlayByLine map[int]map[int]OverlayCell
-	images        *[]ImagePlacement
-	videos        *[]VideoPlacement
+	theme             Theme
+	bgOverride        Color
+	pagerMode         bool
+	showModeLine      bool
+	maxHLBytes        int
+	highlight         HighlightFunc
+	highlightBuf      func(buf *Buffer, line int, text string) []Span
+	parenSpans        map[int][]Span
+	searchSpans       map[int][]Span
+	overlayByLine     map[int]map[int]OverlayCell
+	images            *[]ImagePlacement
+	videos            *[]VideoPlacement
+	cellPixelW        int
+	cellPixelH        int
+	mathRevealAtPoint bool
 }
 
 func indexOverlays(cells []OverlayCell) map[int]map[int]OverlayCell {
@@ -1255,7 +1337,133 @@ func renderWindowPane(
 		return imgRows
 	}
 
-	if w.TruncateLines {
+	if buf.hasMathOverlays() {
+		cw := cfg.cellPixelW
+		if cw <= 0 {
+			cw = w.cellPixelW()
+		}
+		ch := cfg.cellPixelH
+		if ch <= 0 {
+			ch = w.cellPixelH()
+		}
+		ctx := mathRenderCtx{
+			point:         w.Point,
+			isActive:      isActive,
+			revealAtPoint: cfg.mathRevealAtPoint || w.MathRevealAtPoint,
+			cellPixelW:    cw,
+			cellPixelH:    ch,
+		}
+		topLine := normalizeMathScrollTop(buf, max(0, w.ScrollTop), ctx)
+		row := 0
+		lineIdx := topLine
+		tabW := w.tabWidth()
+		for row < vh {
+			if lineIdx < 0 || lineIdx >= totalLines {
+				row++
+				lineIdx++
+				continue
+			}
+			lineStart, lineEnd := buf.LineBounds(lineIdx)
+			maxR := vh - row
+			startSub := 0
+			if lineIdx == topLine && w.ScrollSubRow > 0 {
+				startSub = w.ScrollSubRow
+				maxR += startSub
+			}
+			segs, st := buildLineVisualSegments(buf, lineIdx, textW, tabW, w.WordWrap, w.TruncateLines, maxR, ctx)
+			if len(segs) == 0 {
+				row += emitInlineImage(lineIdx, row)
+				lineIdx++
+				continue
+			}
+			if startSub >= len(segs) {
+				startSub = max(0, len(segs)-1)
+			}
+			lastBlockStart := -1
+			for sIdx := startSub; sIdx < len(segs) && row < vh; sIdx++ {
+				seg := segs[sIdx]
+				scrRow := w.Y + row
+				if gw > 0 && sIdx == 0 && showGutterLineNumber(buf, lineIdx, totalLines, lineStart, lineEnd) {
+					drawGutterNumber(scr, w.X, scrRow, gw, lineIdx, lineIdx == curLine && isActive, theme, baseBG)
+				}
+				if seg.isBlock {
+					blk := seg.blockOverlay
+					if textW > 0 {
+						if hasSel && selStart < blk.End && selEnd > blk.Start {
+							scr.FillRect(textX, scrRow, textW, 1, theme.FG, theme.Selection, AttrNone)
+						}
+						if blk.Start != lastBlockStart && cfg.images != nil {
+							lastBlockStart = blk.Start
+							*cfg.images = append(*cfg.images, ImagePlacement{
+								Path:     blk.Path,
+								CellX:    textX,
+								CellY:    scrRow - seg.blockSubRow,
+								CellW:    textW,
+								CellH:    seg.blockRows,
+								Zoom:     1.0,
+								ClipX:    textX,
+								ClipY:    w.Y,
+								ClipW:    textW,
+								ClipH:    vh,
+								IsInline: true,
+								PixelW:   blk.ImgW,
+								PixelH:   blk.ImgH,
+								OffsetY:  blk.OffsetY,
+								Baseline: blk.Baseline,
+								Centered: true,
+								ExactFit: true,
+							})
+						}
+					}
+					if isActive && !cursorVisible && curLine >= lineIdx && curLine <= seg.blockEndLine {
+						hasLaterText := false
+						for j := sIdx + 1; j < len(segs); j++ {
+							if !segs[j].isBlock {
+								hasLaterText = true
+								break
+							}
+						}
+						if (w.Point <= blk.End || (lineIdx == curLine && !hasLaterText)) && !(w.Point == blk.End && hasLaterText) {
+							cursorX, cursorY, cursorVisible = textX, scrRow, true
+						}
+					}
+					row++
+					continue
+				}
+				isLastSeg := (sIdx == len(segs)-1) && (lineStart+seg.endByte >= lineEnd)
+				scrollLeft := 0
+				if w.TruncateLines {
+					scrollLeft = w.ScrollLeft
+				}
+				if textW > 0 {
+					renderLineSlice(
+						scr, buf, lineIdx, lineStart, lineEnd, seg.startByte, seg.endByte, seg.startRuneCol,
+						scrRow, textX, textW, w.Y, vh, scrollLeft, tabW,
+						isActive, hasSel, selStart, selEnd, isLastSeg, baseBG, cfg, st.inlines, ctx,
+					)
+				}
+				if isActive && lineIdx == curLine && !cursorVisible {
+					relPoint := w.Point - lineStart
+					inSeg := (relPoint >= seg.startByte && relPoint < seg.endByte) ||
+						((sIdx == len(segs)-1 || segs[sIdx+1].isBlock) && relPoint >= seg.startByte && relPoint <= seg.endByte)
+					if inSeg {
+						visCol := visualColWithMath(buf, lineIdx, lineStart+seg.startByte, clampOffset(w.Point, lineStart+seg.endByte), tabW, st.inlines, ctx)
+						cx := textX + (visCol - scrollLeft)
+						if cx < textX {
+							cx = textX
+						}
+						if cx >= w.X+w.Width {
+							cx = w.X + w.Width - 1
+						}
+						cursorX, cursorY, cursorVisible = cx, scrRow, true
+					}
+				}
+				row++
+			}
+			row += emitInlineImage(lineIdx, row)
+			lineIdx++
+		}
+	} else if w.TruncateLines {
 		row := 0
 		lineIdx := w.ScrollTop
 		curRow := -1
@@ -1276,8 +1484,8 @@ func renderWindowPane(
 			if textW > 0 {
 				renderLineSlice(
 					scr, buf, lineIdx, lineStart, lineEnd, 0, lineEnd-lineStart, 0,
-					scrRow, textX, textW, w.ScrollLeft, w.tabWidth(),
-					isActive, hasSel, selStart, selEnd, true, baseBG, cfg,
+					scrRow, textX, textW, w.Y, vh, w.ScrollLeft, w.tabWidth(),
+					isActive, hasSel, selStart, selEnd, true, baseBG, cfg, nil, mathRenderCtx{},
 				)
 			}
 			row++
@@ -1332,8 +1540,8 @@ func renderWindowPane(
 				if textW > 0 {
 					renderLineSlice(
 						scr, buf, lineIdx, lineStart, lineEnd, seg.startByte, seg.endByte, seg.startRuneCol,
-						scrRow, textX, textW, 0, tabW,
-						isActive, hasSel, selStart, selEnd, isLastSeg, baseBG, cfg,
+						scrRow, textX, textW, w.Y, vh, 0, tabW,
+						isActive, hasSel, selStart, selEnd, isLastSeg, baseBG, cfg, nil, mathRenderCtx{},
 					)
 				}
 				if isActive && lineIdx == curLine && !cursorVisible {
@@ -1434,12 +1642,14 @@ func renderLineSlice(
 	buf *Buffer,
 	lineIdx, lineStart, lineEnd int,
 	segStartRel, segEndRel, startRuneCol int,
-	row, textX, textW, scrollLeft, tabW int,
+	row, textX, textW, winY, winVH, scrollLeft, tabW int,
 	isActive bool,
 	hasSel bool, selStart, selEnd int,
 	isLastSeg bool,
 	baseBG Color,
 	cfg *renderConfig,
+	inlines []MathOverlay,
+	ctx mathRenderCtx,
 ) {
 	theme := cfg.theme
 	lineLen := lineEnd - lineStart
@@ -1675,59 +1885,161 @@ func renderLineSlice(
 		return visCol < maxVisCol
 	}
 
-	var tail [utf8.UTFMax]byte
-	tailLen := 0
-	tailStartByte := segStartRel
+	streamRange := func(fromRel, toRel int) bool {
+		if toRel <= fromRel || visCol >= maxVisCol {
+			return visCol < maxVisCol
+		}
+		byteOff = fromRel
+		var tail [utf8.UTFMax]byte
+		tailLen := 0
+		tailStartByte := fromRel
+		ok := true
 
-	buf.ForEachChunk(lineStart+segStartRel, lineStart+segEndRel, func(chunk []byte) bool {
-		if tailLen > 0 {
-			for len(chunk) > 0 && tailLen < utf8.UTFMax {
-				tail[tailLen] = chunk[0]
-				tailLen++
-				byteOff++
-				chunk = chunk[1:]
-				if utf8.FullRune(tail[:tailLen]) {
-					r, sz := utf8.DecodeRune(tail[:tailLen])
-					if !emitGlyph(r, tailStartByte) {
+		buf.ForEachChunk(lineStart+fromRel, lineStart+toRel, func(chunk []byte) bool {
+			if tailLen > 0 {
+				for len(chunk) > 0 && tailLen < utf8.UTFMax {
+					tail[tailLen] = chunk[0]
+					tailLen++
+					byteOff++
+					chunk = chunk[1:]
+					if utf8.FullRune(tail[:tailLen]) {
+						r, sz := utf8.DecodeRune(tail[:tailLen])
+						if !emitGlyph(r, tailStartByte) {
+							ok = false
+							return false
+						}
+						rem := tailLen - sz
+						tailStartByte += sz
+						if rem > 0 {
+							copy(tail[:], tail[sz:tailLen])
+						}
+						tailLen = rem
+						if tailLen == 0 {
+							break
+						}
+					}
+				}
+			}
+			for len(chunk) > 0 {
+				if chunk[0] < utf8.RuneSelf {
+					r := rune(chunk[0])
+					if !emitGlyph(r, byteOff) {
+						ok = false
 						return false
 					}
-					rem := tailLen - sz
-					tailStartByte += sz
-					if rem > 0 {
-						copy(tail[:], tail[sz:tailLen])
-					}
-					tailLen = rem
-					if tailLen == 0 {
-						break
-					}
+					byteOff++
+					chunk = chunk[1:]
+					continue
 				}
-			}
-		}
-		for len(chunk) > 0 {
-			if chunk[0] < utf8.RuneSelf {
-				r := rune(chunk[0])
+				if !utf8.FullRune(chunk) {
+					tailStartByte = byteOff
+					tailLen = copy(tail[:], chunk)
+					byteOff += tailLen
+					break
+				}
+				r, sz := utf8.DecodeRune(chunk)
 				if !emitGlyph(r, byteOff) {
+					ok = false
 					return false
 				}
-				byteOff++
-				chunk = chunk[1:]
-				continue
+				byteOff += sz
+				chunk = chunk[sz:]
 			}
-			if !utf8.FullRune(chunk) {
-				tailStartByte = byteOff
-				tailLen = copy(tail[:], chunk)
-				byteOff += tailLen
-				break
+			return visCol < maxVisCol
+		})
+		return ok && visCol < maxVisCol
+	}
+
+	emitConcealedOverlay := func(ov MathOverlay, ovStartRel, ovEndRel int) bool {
+		cols := ov.concealCols(ctx.cellW(), ctx.cellH())
+		visStart := visCol
+		ovSelected := hasSel && selStart < ov.End && selEnd > ov.Start
+		bg := baseBG
+		if ovSelected {
+			bg = theme.Selection
+		}
+		for searchIdx < len(searchSpans) && searchSpans[searchIdx].End <= ovStartRel {
+			searchIdx++
+		}
+		if searchIdx < len(searchSpans) && searchSpans[searchIdx].Start < ovEndRel && searchSpans[searchIdx].End > ovStartRel {
+			sp := searchSpans[searchIdx]
+			if sp.BG.Set {
+				bg = sp.BG
+			} else {
+				bg = theme.Yellow
 			}
-			r, sz := utf8.DecodeRune(chunk)
-			if !emitGlyph(r, byteOff) {
+		}
+
+		if cfg.images != nil && visStart+cols > scrollLeft && visStart < maxVisCol {
+			*cfg.images = append(*cfg.images, ImagePlacement{
+				Path:     ov.Path,
+				CellX:    textX + (visStart - scrollLeft),
+				CellY:    row,
+				CellW:    cols,
+				CellH:    1,
+				Zoom:     1.0,
+				ClipX:    textX,
+				ClipY:    winY,
+				ClipW:    textW,
+				ClipH:    winVH,
+				IsInline: true,
+				PixelW:   ov.ImgW,
+				PixelH:   ov.ImgH,
+				OffsetY:  ov.OffsetY,
+				Baseline: ov.Baseline,
+				Centered: false,
+				ExactFit: true,
+			})
+		}
+
+		ovCell, hasOv := resolveOverlay(runeCol)
+		for i := 0; i < cols; i++ {
+			if visCol >= maxVisCol {
+				runeCol += runeCountBetween(buf, ov.Start, ov.End)
 				return false
 			}
-			byteOff += sz
-			chunk = chunk[sz:]
+			if visCol >= scrollLeft {
+				cell := Cell{Rune: ' ', FG: theme.FG, BG: bg, Attr: AttrNone}
+				if hasOv && i == 0 {
+					cell = Cell{Rune: ovCell.Rune, FG: ovCell.FG, BG: ovCell.BG, Attr: ovCell.Attr}
+				}
+				scr.SetCell(textX+(visCol-scrollLeft), row, cell)
+			}
+			visCol++
 		}
+		runeCol += runeCountBetween(buf, ov.Start, ov.End)
 		return visCol < maxVisCol
-	})
+	}
+
+	curRel := segStartRel
+	for _, ov := range inlines {
+		ovStartRel := ov.Start - lineStart
+		ovEndRel := ov.End - lineStart
+		if ovEndRel <= curRel {
+			continue
+		}
+		if ovStartRel >= segEndRel {
+			break
+		}
+		if ovStartRel < curRel {
+			ovStartRel = curRel
+		}
+		if ovEndRel > segEndRel {
+			ovEndRel = segEndRel
+		}
+		if !streamRange(curRel, ovStartRel) {
+			curRel = segEndRel
+			break
+		}
+		if !emitConcealedOverlay(ov, ovStartRel, ovEndRel) {
+			curRel = ovEndRel
+			break
+		}
+		curRel = ovEndRel
+	}
+	if curRel < segEndRel && visCol < maxVisCol {
+		streamRange(curRel, segEndRel)
+	}
 
 	// Handle EOL selection highlight (when selection crosses '\n') or EOL overlay (e.g. empty line).
 	if isLastSeg && visCol >= scrollLeft && visCol < maxVisCol {
@@ -1742,14 +2054,18 @@ func renderLineSlice(
 // --- Session multi-window split tree methods ---
 
 func (s *Session) initWindowTree(initial *Buffer) {
+	cw, ch := s.CellPixelSize()
 	win := &Window{
-		ID:              1,
-		Buffer:          initial,
-		Point:           0,
-		ShowLineNumbers: s.ShowLineNumbers,
-		TruncateLines:   s.TruncateLines,
-		WordWrap:        s.WordWrap,
-		TabWidth:        s.TabWidth,
+		ID:                1,
+		Buffer:            initial,
+		Point:             0,
+		ShowLineNumbers:   s.ShowLineNumbers,
+		TruncateLines:     s.TruncateLines,
+		WordWrap:          s.WordWrap,
+		TabWidth:          s.TabWidth,
+		CellPixelW:        cw,
+		CellPixelH:        ch,
+		MathRevealAtPoint: s.MathRevealAtPoint,
 	}
 	if initial != nil {
 		win.Point = initial.Point()
@@ -1810,9 +2126,27 @@ func (s *Session) syncWindowToActive() {
 	s.frame.ScrollCol = w.ScrollLeft
 	s.frame.ShowLineNumbers = w.ShowLineNumbers
 	s.frame.TabWidth = w.tabWidth()
+	cw, ch := s.CellPixelSize()
+	w.CellPixelW = cw
+	w.CellPixelH = ch
+	w.MathRevealAtPoint = s.MathRevealAtPoint
 }
 
 func (s *Session) syncDisplayFlags() {
+	cw, ch := s.CellPixelSize()
+	s.frame.CellPixelW = cw
+	s.frame.CellPixelH = ch
+	s.frame.MathRevealAtPoint = s.MathRevealAtPoint
+	for _, win := range s.Windows() {
+		win.CellPixelW = cw
+		win.CellPixelH = ch
+		win.MathRevealAtPoint = s.MathRevealAtPoint
+	}
+	if s.floatWin != nil {
+		s.floatWin.CellPixelW = cw
+		s.floatWin.CellPixelH = ch
+		s.floatWin.MathRevealAtPoint = s.MathRevealAtPoint
+	}
 	if s.activeWinNode == nil || s.activeWinNode.win == nil {
 		return
 	}
@@ -1892,16 +2226,19 @@ func (s *Session) splitActiveWindow(dir splitDir) *Window {
 	s.syncActiveToWindow()
 	cur := s.activeWinNode.win
 	newWin := &Window{
-		ID:              s.nextWinID,
-		Buffer:          cur.Buffer,
-		Point:           cur.Point,
-		ScrollTop:       cur.ScrollTop,
-		ScrollSubRow:    cur.ScrollSubRow,
-		ScrollLeft:      cur.ScrollLeft,
-		ShowLineNumbers: cur.ShowLineNumbers,
-		TruncateLines:   cur.TruncateLines,
-		WordWrap:        cur.WordWrap,
-		TabWidth:        cur.TabWidth,
+		ID:                s.nextWinID,
+		Buffer:            cur.Buffer,
+		Point:             cur.Point,
+		ScrollTop:         cur.ScrollTop,
+		ScrollSubRow:      cur.ScrollSubRow,
+		ScrollLeft:        cur.ScrollLeft,
+		ShowLineNumbers:   cur.ShowLineNumbers,
+		TruncateLines:     cur.TruncateLines,
+		WordWrap:          cur.WordWrap,
+		TabWidth:          cur.TabWidth,
+		CellPixelW:        cur.CellPixelW,
+		CellPixelH:        cur.CellPixelH,
+		MathRevealAtPoint: cur.MathRevealAtPoint,
 	}
 	s.nextWinID++
 

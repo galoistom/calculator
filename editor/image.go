@@ -6,10 +6,10 @@ import (
 )
 
 // IsImageFile reports whether path has a supported image file extension
-// (case-insensitive .png, .jpg, .jpeg, .gif).
+// (case-insensitive .png, .jpg, .jpeg, .gif, .svg).
 func IsImageFile(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
-	case ".png", ".jpg", ".jpeg", ".gif":
+	case ".png", ".jpg", ".jpeg", ".gif", ".svg":
 		return true
 	default:
 		return false
@@ -56,6 +56,16 @@ type ImagePlacement struct {
 	ClipW    int
 	ClipH    int
 	IsInline bool
+
+	// Optional pixel-accurate formula / conceal placement fields.
+	// Zero-valued preserves existing image-mode, float preview, and below-line InlineImage behavior.
+	PixelW   int     // target pixel width (>0 when ExactFit is true)
+	PixelH   int     // target pixel height (>0 when ExactFit is true)
+	OffsetX  int     // horizontal pixel adjustment relative to placement origin
+	OffsetY  int     // vertical pixel adjustment relative to placement origin
+	Baseline float64 // optional vertical ascent/baseline ratio (0..1; <=0 vertically centers)
+	Centered bool    // horizontally center image inside target cell rect (CellX..CellX+CellW)
+	ExactFit bool    // render at PixelW x PixelH (fit down only if > targetRect; never upscale)
 }
 
 // extractInlineImageLink scans a single line for an Org or Markdown image link
