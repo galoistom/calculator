@@ -25,6 +25,98 @@ func optimizeVMProto(p *VMProto) {
 			break
 		}
 	}
+	p.maxStack = computeProtoMaxStack(p)
+}
+
+func computeProtoMaxStack(p *VMProto) int {
+	if p == nil {
+		return 32
+	}
+	n := len(p.code)
+	minSafe := p.numLocals + 32
+	if n == 0 {
+		return minSafe
+	}
+	depths := make([]int, n)
+	visited := make([]bool, n)
+	depths[0] = p.numLocals
+	visited[0] = true
+	queue := []int{0}
+	maxD := p.numLocals
+
+	enqueue := func(pc, d int) {
+		if pc < 0 || pc >= n {
+			return
+		}
+		if d < 0 {
+			d = 0
+		}
+		if !visited[pc] || d > depths[pc] {
+			visited[pc] = true
+			depths[pc] = d
+			queue = append(queue, pc)
+		}
+	}
+
+	for len(queue) > 0 {
+		pc := queue[0]
+		queue = queue[1:]
+		d := depths[pc]
+		if d > maxD {
+			maxD = d
+		}
+		ins := p.code[pc]
+		op := vmOp(ins & 0xFF)
+		arg := int(ins >> 8)
+		peak := d
+		nextD := d
+		fallthroughOK := true
+
+		switch op {
+		case opConst, opNil, opTrue, opFalse, opDup,
+			opGetLocal, opGetLocalCell, opGetUpvalue, opGetFlatUpvalue,
+			opGetGlobal, opClosure, opQuoteSyntax:
+			nextD = d + 1
+			peak = nextD
+		case opPop, opSetLocal, opSetLocalCell, opSetUpvalue,
+			opSetGlobal, opDefineGlobal, opJumpIfFalse:
+			nextD = d - 1
+		case opFastUnary:
+			peak = d + 1
+			nextD = d
+		case opFastBinary:
+			peak = d + 1
+			nextD = d - 1
+		case opSpreadCheck:
+			nextD = d - 1 + arg
+			if nextD > peak {
+				peak = nextD
+			}
+		case opCall:
+			nextD = d - arg
+		case opTailCall, opReturn:
+			fallthroughOK = false
+		case opJump:
+			fallthroughOK = false
+			enqueue(pc+1+int(int32(ins)>>8), d)
+		}
+
+		if peak > maxD {
+			maxD = peak
+		}
+		if op == opJumpIfFalse {
+			enqueue(pc+1+int(int32(ins)>>8), nextD)
+		}
+		if fallthroughOK {
+			enqueue(pc+1, nextD)
+		}
+	}
+
+	need := maxD + 16
+	if need < minSafe {
+		return minSafe
+	}
+	return need
 }
 
 func isPurePushOp(op vmOp) bool {

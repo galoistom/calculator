@@ -13,7 +13,7 @@ import (
 
 const (
 	sbcMagic           = "CSBC"
-	sbcVersion  uint32 = 2
+	sbcVersion  uint32 = 3
 	sbcHeader          = 4 + 4 + 8 // magic (4) + version (4) + sourceHash (8)
 	sbcMaxDepth        = 1024
 )
@@ -125,7 +125,7 @@ func DecodeVMChunk(data []byte, expectedSourceHash uint64) (*VMChunk, error) {
 		if err != nil {
 			return nil, fmt.Errorf("sbc: fastOps[%d]: %w", i, err)
 		}
-		if fastOpKind(b) > fastCons {
+		if fastOpKind(b) > fastLastOp {
 			return nil, fmt.Errorf("sbc: invalid fastOpKind %d at index %d", b, i)
 		}
 		chunk.fastOps[i] = fastOpKind(b)
@@ -314,6 +314,7 @@ func (w *sbcWriter) writeProto(p *VMProto, depth int) error {
 	w.writeVarint(int64(p.arity))
 	w.writeBool(p.hasRest)
 	w.writeVarint(int64(p.numLocals))
+	w.writeVarint(int64(p.maxStack))
 
 	w.writeUvarint(uint64(len(p.code)))
 	for _, inst := range p.code {
@@ -340,6 +341,12 @@ func (w *sbcWriter) writeProto(p *VMProto, depth int) error {
 		w.writeUint16(uv.index)
 	}
 
+	w.writeUvarint(uint64(len(p.flatUpvals)))
+	for _, fv := range p.flatUpvals {
+		w.writeBool(fv.isLocal)
+		w.writeUint16(fv.index)
+	}
+
 	w.writeUvarint(uint64(len(p.localNames)))
 	for _, name := range p.localNames {
 		w.writeString(name)
@@ -347,6 +354,11 @@ func (w *sbcWriter) writeProto(p *VMProto, depth int) error {
 
 	w.writeUvarint(uint64(len(p.upvalNames)))
 	for _, name := range p.upvalNames {
+		w.writeString(name)
+	}
+
+	w.writeUvarint(uint64(len(p.flatNames)))
+	for _, name := range p.flatNames {
 		w.writeString(name)
 	}
 
@@ -677,6 +689,13 @@ func (r *sbcReader) readProto(chunk *VMChunk, depth int) (*VMProto, error) {
 	if numLocals < 0 {
 		return nil, fmt.Errorf("sbc: negative numLocals %d", numLocals)
 	}
+	maxStack, err := r.readVarint()
+	if err != nil {
+		return nil, err
+	}
+	if maxStack < 0 {
+		return nil, fmt.Errorf("sbc: negative maxStack %d", maxStack)
+	}
 
 	codeLen, err := r.readCount(4)
 	if err != nil {
@@ -734,6 +753,26 @@ func (r *sbcReader) readProto(chunk *VMChunk, depth int) (*VMProto, error) {
 		upvalues[i] = vmUpvalueDesc{isLocal: isLocal, index: idx}
 	}
 
+	flatLen, err := r.readCount(3)
+	if err != nil {
+		return nil, fmt.Errorf("sbc: proto %q flatUpvals length: %w", name, err)
+	}
+	var flatUpvals []vmUpvalueDesc
+	if flatLen > 0 {
+		flatUpvals = make([]vmUpvalueDesc, flatLen)
+		for i := range flatUpvals {
+			isLocal, err := r.readBool()
+			if err != nil {
+				return nil, fmt.Errorf("sbc: proto %q flatUpval[%d].isLocal: %w", name, i, err)
+			}
+			idx, err := r.readUint16()
+			if err != nil {
+				return nil, fmt.Errorf("sbc: proto %q flatUpval[%d].index: %w", name, i, err)
+			}
+			flatUpvals[i] = vmUpvalueDesc{isLocal: isLocal, index: idx}
+		}
+	}
+
 	localNamesLen, err := r.readCount(1)
 	if err != nil {
 		return nil, fmt.Errorf("sbc: proto %q localNames length: %w", name, err)
@@ -760,6 +799,22 @@ func (r *sbcReader) readProto(chunk *VMChunk, depth int) (*VMProto, error) {
 		upvalNames[i] = un
 	}
 
+	flatNamesLen, err := r.readCount(1)
+	if err != nil {
+		return nil, fmt.Errorf("sbc: proto %q flatNames length: %w", name, err)
+	}
+	var flatNames []string
+	if flatNamesLen > 0 {
+		flatNames = make([]string, flatNamesLen)
+		for i := range flatNames {
+			fn, err := r.readString()
+			if err != nil {
+				return nil, fmt.Errorf("sbc: proto %q flatNames[%d]: %w", name, i, err)
+			}
+			flatNames[i] = fn
+		}
+	}
+
 	typedOpsLen, err := r.readCount(1)
 	if err != nil {
 		return nil, fmt.Errorf("sbc: proto %q typedOps length: %w", name, err)
@@ -776,20 +831,30 @@ func (r *sbcReader) readProto(chunk *VMChunk, depth int) (*VMProto, error) {
 		}
 	}
 
-	return &VMProto{
+	p := &VMProto{
 		name:       name,
 		arity:      int(arity),
 		hasRest:    hasRest,
 		numLocals:  int(numLocals),
+		maxStack:   int(maxStack),
 		code:       code,
 		consts:     consts,
 		protos:     protos,
 		upvalues:   upvalues,
+		flatUpvals: flatUpvals,
 		localNames: localNames,
 		upvalNames: upvalNames,
+		flatNames:  flatNames,
 		typedOps:   typedOps,
 		chunk:      chunk,
-	}, nil
+	}
+	if len(p.consts) > 0 {
+		p.vmConsts = make([]vmVal, len(p.consts))
+		for i, c := range p.consts {
+			p.vmConsts[i] = vmValFromExpr(c)
+		}
+	}
+	return p, nil
 }
 
 func (r *sbcReader) readExpr(depth int) (Expr, error) {

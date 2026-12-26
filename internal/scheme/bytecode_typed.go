@@ -157,6 +157,8 @@ func fastUnaryResultType(fk fastOpKind) bcType {
 	switch fk {
 	case fastNullP, fastPairP, fastNot:
 		return bcTypeBool
+	case fastLength, fastStringLen, fastVectorLen:
+		return bcTypeInt
 	default:
 		return bcTypeUnknown
 	}
@@ -164,10 +166,15 @@ func fastUnaryResultType(fk fastOpKind) bcType {
 
 func fastBinaryResultType(fk fastOpKind, left, right bcType) bcType {
 	switch fk {
-	case fastEqNum, fastLt, fastLe, fastGt, fastGe, fastEqP:
+	case fastEqNum, fastLt, fastLe, fastGt, fastGe, fastEqP, fastEqvP:
 		return bcTypeBool
 	case fastCons:
 		return bcTypePair
+	case fastQuotient, fastRemainder, fastModulo:
+		if left == bcTypeInt && right == bcTypeInt {
+			return bcTypeInt
+		}
+		return bcTypeUnknown
 	case fastAdd:
 		if left == bcTypeInt && right == bcTypeInt {
 			return bcTypeInt
@@ -465,7 +472,7 @@ func analyzeProtoWithParams(p *VMProto, consts []Expr, globals []Symbol, fastOps
 		case opSetLocal:
 			t := pop()
 			if arg >= 0 && arg < p.numLocals {
-				if boxed[arg] || arg < paramCount {
+				if boxed[arg] {
 					locals[arg] = bcTypeUnknown
 				} else {
 					locals[arg] = t
@@ -487,7 +494,7 @@ func analyzeProtoWithParams(p *VMProto, consts []Expr, globals []Symbol, fastOps
 			push(bcTypeUnknown)
 		case opSetLocalCell:
 			pop()
-		case opGetUpvalue:
+		case opGetUpvalue, opGetFlatUpvalue:
 			push(bcTypeUnknown)
 		case opSetUpvalue:
 			pop()

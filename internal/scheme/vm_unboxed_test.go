@@ -144,3 +144,155 @@ func TestVMUnboxedNumericProgramsAndBench(t *testing.T) {
 		t.Logf("  %-20s %8.2f ms  result=%s", tc.name, float64(elapsed.Microseconds())/1000, got)
 	}
 }
+
+func TestFlatClosuresPreserveMutatedAndReadOnlySemantics(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "multi_flat_upvalues_over_inline_cap",
+			src: `
+(define (make4 a b c d)
+  (lambda (x) (+ a (+ b (+ c (+ d x))))))
+((make4 1 2 3 4) 32)`,
+			want: "42",
+		},
+		{
+			name: "nested_readonly_and_mutated_mixed",
+			src: `
+(define (mk x y)
+  (let ((acc 0))
+    (list
+      (lambda (d) (set! acc (+ acc (+ x d))) acc)
+      (lambda () (lambda () (+ y acc))))))
+(let* ((pair (mk 10 2))
+       (inc (car pair))
+       (read (car (cdr pair))))
+  (inc 5)
+  ((read)))`,
+			want: "17",
+		},
+		{
+			name: "let_loop_capture_fresh_per_iteration",
+			src: `
+(let loop ((i 3) (fns null))
+  (if (= i 0)
+      (map (lambda (f) (f)) fns)
+      (loop (- i 1) (cons (lambda () (* i 10)) fns))))`,
+			want: "(listof 10 20 30)",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env, err := InitEnvironment()
+			if err != nil {
+				t.Fatal(err)
+			}
+			chunk, err := CompileSource(tc.name, tc.src, env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := NewVM(chunk, env).Run()
+			if err != nil {
+				t.Fatalf("run failed: %v", err)
+			}
+			if got := Print(res); got != tc.want {
+				t.Fatalf("got %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSelfTailLoopLoweringAndCancel(t *testing.T) {
+	env, err := InitEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Swap parameters (a -> b, b -> (+ a b)) across self-tail loop iterations.
+	src := `
+(let loop ((n 12) (a 0) (b 1))
+  (if (= n 0)
+      a
+      (loop (- n 1) b (+ a b))))`
+	chunk, err := CompileSource("self_loop", src, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := NewVM(chunk, env).Run()
+	if err != nil {
+		t.Fatalf("self loop run failed: %v", err)
+	}
+	if got := Print(res); got != "144" {
+		t.Fatalf("fib(12) via self loop = %s, want 144", got)
+	}
+
+	// Verify infinite self-tail loop remains interruptible via RunSteps budget + Cancel.
+	infChunk, err := CompileSource("inf_loop", `(let loop ((n 0)) (loop (+ n 1)))`, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm := NewVM(infChunk, env)
+	if vm.RunSteps(500) {
+		t.Fatal("expected infinite self loop not to finish in 500 steps")
+	}
+	vm.Cancel()
+	if !vm.Done() {
+		t.Fatal("expected Cancel to mark VM done")
+	}
+}
+
+func TestExtendedFastPrimitivesAndDeopt(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "unary_fast_ops",
+			src:  `(list (length '(a b c d)) (string-length "hello") (vector-length #(1 2 3)) (abs -42) (abs -2.5))`,
+			want: `(listof 4 5 3 42 2.5)`,
+		},
+		{
+			name: "binary_int_and_div_exact_rational",
+			src:  `(list (quotient -17 5) (remainder -17 5) (modulo -17 5) (/ 84 2) (/ 1 3) (/ 5.0 2.0) (eqv? 42 42))`,
+			want: `(listof -3 -2 3 42 1/3 2.5 #t)`,
+		},
+		{
+			name: "vector_string_ref",
+			src:  `(list (string-ref "abc" 1) (vector-ref #(10 20 30) 2))`,
+			want: `(listof #\b 30)`,
+		},
+		{
+			name: "redefine_fast_op_deopt",
+			src: `
+(begin
+  (define (calc a b) (remainder a b))
+  (define first (calc 10 3))
+  (define remainder +)
+  (define second (calc 10 3))
+  (list first second))`,
+			want: `(listof 1 13)`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env, err := InitEnvironment()
+			if err != nil {
+				t.Fatal(err)
+			}
+			chunk, err := CompileSource(tc.name, tc.src, env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := NewVM(chunk, env).Run()
+			if err != nil {
+				t.Fatalf("run failed: %v", err)
+			}
+			if got := Print(res); got != tc.want {
+				t.Fatalf("got %s, want %s", got, tc.want)
+			}
+		})
+	}
+}

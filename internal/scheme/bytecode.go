@@ -28,8 +28,9 @@ const (
 	opSetLocalCell // stack[base+arg].(*vmCell).val = pop()
 
 	// Captured upvalues (closure.upvalues[arg] is *vmCell)
-	opGetUpvalue // push upvalues[arg].val (error if uninitializedSentinel)
-	opSetUpvalue // upvalues[arg].val = pop()
+	opGetUpvalue     // push upvalues[arg].val (error if uninitializedSentinel)
+	opSetUpvalue     // upvalues[arg].val = pop()
+	opGetFlatUpvalue // push immutable flatUpvals[arg] directly (zero cell/boxing)
 
 	// Globals (cached in vm.globalCache[arg] using env.epoch)
 	opGetGlobal        // lookup globals[arg], push value
@@ -65,16 +66,28 @@ const (
 	fastNullP
 	fastPairP
 	fastNot
+	fastLength
+	fastStringLen
+	fastVectorLen
+	fastAbs
 	fastAdd
 	fastSub
 	fastMul
+	fastDiv
+	fastQuotient
+	fastRemainder
+	fastModulo
 	fastEqNum
 	fastLt
 	fastLe
 	fastGt
 	fastGe
 	fastEqP
+	fastEqvP
 	fastCons
+	fastStringRef
+	fastVectorRef
+	fastLastOp = fastVectorRef
 )
 
 const fastTailBit = 0x80
@@ -104,6 +117,14 @@ func fastOpForSymbol(name string, argc int) fastOpKind {
 			return fastPairP
 		case "not":
 			return fastNot
+		case "length":
+			return fastLength
+		case "string-length":
+			return fastStringLen
+		case "vector-length":
+			return fastVectorLen
+		case "abs":
+			return fastAbs
 		}
 	} else if argc == 2 {
 		switch name {
@@ -113,6 +134,14 @@ func fastOpForSymbol(name string, argc int) fastOpKind {
 			return fastSub
 		case "*":
 			return fastMul
+		case "/":
+			return fastDiv
+		case "quotient":
+			return fastQuotient
+		case "remainder":
+			return fastRemainder
+		case "modulo":
+			return fastModulo
 		case "=":
 			return fastEqNum
 		case "<":
@@ -125,8 +154,14 @@ func fastOpForSymbol(name string, argc int) fastOpKind {
 			return fastGe
 		case "eq?":
 			return fastEqP
+		case "eqv?":
+			return fastEqvP
 		case "cons":
 			return fastCons
+		case "string-ref":
+			return fastStringRef
+		case "vector-ref":
+			return fastVectorRef
 		}
 	}
 	return fastNone
@@ -144,12 +179,28 @@ func fastOpName(kind fastOpKind) string {
 		return "pair?"
 	case fastNot:
 		return "not"
+	case fastLength:
+		return "length"
+	case fastStringLen:
+		return "string-length"
+	case fastVectorLen:
+		return "vector-length"
+	case fastAbs:
+		return "abs"
 	case fastAdd:
 		return "+"
 	case fastSub:
 		return "-"
 	case fastMul:
 		return "*"
+	case fastDiv:
+		return "/"
+	case fastQuotient:
+		return "quotient"
+	case fastRemainder:
+		return "remainder"
+	case fastModulo:
+		return "modulo"
 	case fastEqNum:
 		return "="
 	case fastLt:
@@ -162,8 +213,14 @@ func fastOpName(kind fastOpKind) string {
 		return ">="
 	case fastEqP:
 		return "eq?"
+	case fastEqvP:
+		return "eqv?"
 	case fastCons:
 		return "cons"
+	case fastStringRef:
+		return "string-ref"
+	case fastVectorRef:
+		return "vector-ref"
 	}
 	return ""
 }
@@ -187,14 +244,35 @@ type VMProto struct {
 	arity      int // number of fixed parameters
 	hasRest    bool
 	numLocals  int // total stack slots reserved in frame (params + locals)
+	maxStack   int // maximum stack slots needed above frame base
 	code       []uint32
 	consts     []Expr
+	vmConsts   []vmVal // pre-unboxed consts parallel to consts
 	protos     []*VMProto
 	upvalues   []vmUpvalueDesc
+	flatUpvals []vmUpvalueDesc
 	localNames []string
 	upvalNames []string
+	flatNames  []string
 	typedOps   []typedOpKind // optional per-PC typed fast-op specialization (parallel to code)
 	chunk      *VMChunk
+}
+
+func (p *VMProto) populateVMConsts() {
+	if p == nil {
+		return
+	}
+	for _, sub := range p.protos {
+		sub.populateVMConsts()
+	}
+	if len(p.consts) == 0 {
+		p.vmConsts = nil
+		return
+	}
+	p.vmConsts = make([]vmVal, len(p.consts))
+	for i, c := range p.consts {
+		p.vmConsts[i] = vmValFromExpr(c)
+	}
 }
 
 // VMChunk holds a compiled Core Scheme program and its shared global symbol table.
@@ -227,6 +305,7 @@ func CompileCore(expr Expr, env *Environment) (*VMChunk, error) {
 	}
 	chunk.main = root.proto
 	optimizeVMChunk(chunk)
+	chunk.main.populateVMConsts()
 	for p, ops := range analyzeChunkTypedOps(chunk) {
 		p.typedOps = ops
 	}
@@ -332,17 +411,21 @@ type lexicalBlock struct {
 }
 
 type funcCompiler struct {
-	parent     *funcCompiler
-	proto      *VMProto
-	block      *lexicalBlock
-	nextSlot   int
-	upvalMap   map[*localVar]int
-	upvalVars  []*localVar
-	allocated  map[int]bool
-	lambdaInfo map[*Pair]*lambdaMeta
-	letrecInfo map[*Pair]*letrecMeta
-	beginDefs  map[*Pair][]*localVar
-	defineVars map[*Pair][]*localVar
+	parent        *funcCompiler
+	proto         *VMProto
+	block         *lexicalBlock
+	nextSlot      int
+	upvalMap      map[*localVar]int
+	upvalVars     []*localVar
+	flatMap       map[*localVar]int
+	flatVars      []*localVar
+	allocated     map[int]bool
+	lambdaInfo    map[*Pair]*lambdaMeta
+	letrecInfo    map[*Pair]*letrecMeta
+	beginDefs     map[*Pair][]*localVar
+	defineVars    map[*Pair][]*localVar
+	selfRecVar    *localVar // bound var when compiling an immediately self-tail-recursive named-let/letrec lambda
+	selfLoopEntry int       // instruction index right after parameter prologue
 }
 
 type letrecMeta struct {
@@ -368,14 +451,16 @@ type bytecodeCompiler struct {
 
 func (bc *bytecodeCompiler) newFunc(name string, parent *funcCompiler) *funcCompiler {
 	fc := &funcCompiler{
-		parent:     parent,
-		proto:      &VMProto{name: name, chunk: bc.chunk},
-		upvalMap:   make(map[*localVar]int),
-		allocated:  make(map[int]bool),
-		lambdaInfo: make(map[*Pair]*lambdaMeta),
-		letrecInfo: make(map[*Pair]*letrecMeta),
-		beginDefs:  make(map[*Pair][]*localVar),
-		defineVars: make(map[*Pair][]*localVar),
+		parent:        parent,
+		proto:         &VMProto{name: name, chunk: bc.chunk},
+		upvalMap:      make(map[*localVar]int),
+		flatMap:       make(map[*localVar]int),
+		allocated:     make(map[int]bool),
+		lambdaInfo:    make(map[*Pair]*lambdaMeta),
+		letrecInfo:    make(map[*Pair]*letrecMeta),
+		beginDefs:     make(map[*Pair][]*localVar),
+		defineVars:    make(map[*Pair][]*localVar),
+		selfLoopEntry: -1,
 	}
 	var parentBlock *lexicalBlock
 	if parent != nil {
@@ -505,8 +590,8 @@ func (bc *bytecodeCompiler) analyze(fc *funcCompiler, blk *lexicalBlock, expr Ex
 	case Symbol:
 		if v := blk.resolve(x, fc); v != nil {
 			if v.fn != fc {
+				// Mark captured; only mutable, letrec, or forward-defined vars require boxing in vmCell.
 				v.captured = true
-				v.boxed = true
 			}
 		}
 		return nil
@@ -982,6 +1067,25 @@ func (bc *bytecodeCompiler) resolveUpvalue(fc *funcCompiler, target *localVar) i
 	return idx
 }
 
+func (bc *bytecodeCompiler) resolveFlatUpvalue(fc *funcCompiler, target *localVar) int {
+	if idx, ok := fc.flatMap[target]; ok {
+		return idx
+	}
+	var desc vmUpvalueDesc
+	if target.fn == fc.parent {
+		desc = vmUpvalueDesc{isLocal: true, index: uint16(target.slot)}
+	} else {
+		parentIdx := bc.resolveFlatUpvalue(fc.parent, target)
+		desc = vmUpvalueDesc{isLocal: false, index: uint16(parentIdx)}
+	}
+	idx := len(fc.proto.flatUpvals)
+	fc.proto.flatUpvals = append(fc.proto.flatUpvals, desc)
+	fc.proto.flatNames = append(fc.proto.flatNames, target.sym.content)
+	fc.flatMap[target] = idx
+	fc.flatVars = append(fc.flatVars, target)
+	return idx
+}
+
 // Pass 2: Emit compact bytecode from the analyzed Core AST.
 func (bc *bytecodeCompiler) compileExpr(fc *funcCompiler, expr Expr, tail bool, blk *lexicalBlock) error {
 	if blk == nil {
@@ -1023,9 +1127,12 @@ func (bc *bytecodeCompiler) compileExpr(fc *funcCompiler, expr Expr, tail bool, 
 				} else {
 					bc.emit(fc, encodeInst(opGetLocal, v.slot))
 				}
-			} else {
+			} else if v.boxed {
 				uvIdx := bc.resolveUpvalue(fc, v)
 				bc.emit(fc, encodeInst(opGetUpvalue, uvIdx))
+			} else {
+				fvIdx := bc.resolveFlatUpvalue(fc, v)
+				bc.emit(fc, encodeInst(opGetFlatUpvalue, fvIdx))
 			}
 		} else {
 			gIdx := bc.addGlobal(x, fastNone)
@@ -1328,6 +1435,9 @@ func (bc *bytecodeCompiler) compileLambda(fc *funcCompiler, blk *lexicalBlock, p
 	}
 
 	// Compile body sequence in tail position.
+	if child.selfRecVar != nil {
+		child.selfLoopEntry = len(child.proto.code)
+	}
 	for i, b := range body {
 		last := i == len(body)-1
 		if err := bc.compileExpr(child, b, last, child.block); err != nil {
@@ -1366,8 +1476,26 @@ func (bc *bytecodeCompiler) compileLetrec(fc *funcCompiler, blk *lexicalBlock, p
 		bc.emit(fc, encodeInst(opAllocCell, v.slot))
 	}
 	// Evaluate all RHS expressions in order while all slots remain uninitialized (R5RS semantics).
-	for _, b := range bindings {
+	for idx, b := range bindings {
 		_, rhs, _ := parseBinding(b)
+		// Enable direct self-tail loop lowering for immutable single-binding letrec lambdas (e.g. named let loop).
+		if len(vars) == 1 && !vars[0].mutated {
+			if rhsPair, ok := rhs.(*Pair); ok {
+				if lmeta := fc.lambdaInfo[rhsPair]; lmeta != nil && !lmeta.hasRest && lmeta.child != nil {
+					child := lmeta.child
+					eligible := len(child.beginDefs) == 0 && len(child.letrecInfo) == 0
+					for _, pv := range lmeta.paramVars {
+						if pv == nil || pv.boxed {
+							eligible = false
+							break
+						}
+					}
+					if eligible {
+						child.selfRecVar = vars[idx]
+					}
+				}
+			}
+		}
 		if err := bc.compileExpr(fc, rhs, false, childBlk); err != nil {
 			return err
 		}
@@ -1391,6 +1519,23 @@ func (bc *bytecodeCompiler) compileLetrec(fc *funcCompiler, blk *lexicalBlock, p
 
 func (bc *bytecodeCompiler) compileCall(fc *funcCompiler, blk *lexicalBlock, xs []Expr, tail bool) error {
 	argc := len(xs) - 1
+	// Self-tail loop lowering: update local parameter slots in place and jump back to loop entry.
+	if tail && fc.selfRecVar != nil && fc.selfLoopEntry >= 0 && argc == fc.proto.arity {
+		if headSym, ok := xs[0].(Symbol); ok && blk.resolve(headSym, fc) == fc.selfRecVar {
+			for _, arg := range xs[1:] {
+				if err := bc.compileExpr(fc, arg, false, blk); err != nil {
+					return err
+				}
+			}
+			for i := argc - 1; i >= 0; i-- {
+				bc.emit(fc, encodeInst(opSetLocal, i))
+			}
+			jmpPC := len(fc.proto.code)
+			bc.emit(fc, encodeSignedInst(opJump, fc.selfLoopEntry-(jmpPC+1)))
+			return nil
+		}
+	}
+
 	// Fast-path specialized unary/binary global primitives when not lexically shadowed.
 	if headSym, ok := xs[0].(Symbol); ok && (argc == 1 || argc == 2) && blk.resolve(headSym, fc) == nil && !blk.isShadowedTop(headSym) {
 		if fk := fastOpForSymbol(headSym.content, argc); fk != fastNone {

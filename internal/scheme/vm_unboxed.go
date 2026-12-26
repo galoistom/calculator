@@ -2,7 +2,6 @@ package scheme
 
 import (
 	"math"
-	"math/big"
 	"math/cmplx"
 )
 
@@ -76,7 +75,7 @@ func vmValFromExpr(e Expr) vmVal {
 func (v vmVal) toExpr() Expr {
 	switch v.tag {
 	case vmValInt:
-		return rational(big.NewRat(int64(v.num), 1))
+		return fastIntExpr(int64(v.num))
 	case vmValFloat:
 		return Number{z: complex(math.Float64frombits(v.num), 0)}
 	case vmValBool:
@@ -205,6 +204,26 @@ func execUnboxedBinary(fk fastOpKind, left, right vmVal) (vmVal, bool) {
 			}
 		case fastEqNum:
 			return vmValFromBool(a == b), true
+		case fastDiv:
+			if b != 0 && a%b == 0 && !(a == math.MinInt64 && b == -1) {
+				return vmVal{tag: vmValInt, num: uint64(a / b)}, true
+			}
+		case fastQuotient:
+			if b != 0 && !(a == math.MinInt64 && b == -1) {
+				return vmVal{tag: vmValInt, num: uint64(a / b)}, true
+			}
+		case fastRemainder:
+			if b != 0 && !(a == math.MinInt64 && b == -1) {
+				return vmVal{tag: vmValInt, num: uint64(a % b)}, true
+			}
+		case fastModulo:
+			if b != 0 && !(a == math.MinInt64 && b == -1) {
+				r := a % b
+				if r != 0 && ((r < 0) != (b < 0)) {
+					r += b
+				}
+				return vmVal{tag: vmValInt, num: uint64(r)}, true
+			}
 		case fastLt:
 			return vmValFromBool(a < b), true
 		case fastLe:
@@ -213,7 +232,7 @@ func execUnboxedBinary(fk fastOpKind, left, right vmVal) (vmVal, bool) {
 			return vmValFromBool(a > b), true
 		case fastGe:
 			return vmValFromBool(a >= b), true
-		case fastEqP:
+		case fastEqP, fastEqvP:
 			return vmValFromBool(a == b), true
 		}
 		return vmVal{}, false
@@ -236,7 +255,14 @@ func execUnboxedBinary(fk fastOpKind, left, right vmVal) (vmVal, bool) {
 			if !math.IsInf(r, 0) && !math.IsNaN(r) {
 				return vmValFromFloat(r), true
 			}
-		case fastEqNum:
+		case fastDiv:
+			if b != 0 {
+				r := a / b
+				if !math.IsInf(r, 0) && !math.IsNaN(r) {
+					return vmValFromFloat(r), true
+				}
+			}
+		case fastEqNum, fastEqvP:
 			return vmValFromBool(a == b), true
 		case fastLt:
 			return vmValFromBool(a < b), true
@@ -249,12 +275,31 @@ func execUnboxedBinary(fk fastOpKind, left, right vmVal) (vmVal, bool) {
 		}
 		return vmVal{}, false
 	}
-	if fk == fastEqP {
+	switch fk {
+	case fastEqP, fastEqvP:
 		if left.tag == vmValBool && right.tag == vmValBool {
 			return vmValFromBool(left.num == right.num), true
 		}
 		if left.tag != right.tag && left.tag != vmValExpr && right.tag != vmValExpr {
 			return vmValFalse, true
+		}
+	case fastStringRef:
+		if left.tag == vmValExpr && right.tag == vmValInt {
+			if s, ok := left.ref.(*String); ok {
+				idx := int64(right.num)
+				if idx >= 0 && idx < int64(len(s.chars)) {
+					return vmVal{tag: vmValExpr, ref: Character(s.chars[idx])}, true
+				}
+			}
+		}
+	case fastVectorRef:
+		if left.tag == vmValExpr && right.tag == vmValInt {
+			if v, ok := left.ref.(*Vector); ok {
+				idx := int64(right.num)
+				if idx >= 0 && idx < int64(len(v.elements)) {
+					return vmValFromExpr(v.elements[idx]), true
+				}
+			}
 		}
 	}
 	return vmVal{}, false
@@ -277,6 +322,44 @@ func execUnboxedUnary(fk fastOpKind, v vmVal) (vmVal, bool) {
 		}
 		_, ok := v.ref.(*Pair)
 		return vmValFromBool(ok), true
+	case fastStringLen:
+		if v.tag == vmValExpr {
+			if s, ok := v.ref.(*String); ok {
+				return vmValFromInt(int64(len(s.chars))), true
+			}
+		}
+	case fastVectorLen:
+		if v.tag == vmValExpr {
+			if vec, ok := v.ref.(*Vector); ok {
+				return vmValFromInt(int64(len(vec.elements))), true
+			}
+		}
+	case fastLength:
+		if v.tag == vmValExpr {
+			cur := v.ref
+			for n := int64(0); n < 4096; n++ {
+				if cur == (Nil{}) {
+					return vmValFromInt(n), true
+				}
+				p, ok := cur.(*Pair)
+				if !ok {
+					return vmVal{}, false
+				}
+				cur = p.cdr
+			}
+		}
+	case fastAbs:
+		if v.tag == vmValInt {
+			n := int64(v.num)
+			if n != math.MinInt64 {
+				if n < 0 {
+					n = -n
+				}
+				return vmValFromInt(n), true
+			}
+		} else if v.tag == vmValFloat {
+			return vmValFromFloat(math.Abs(math.Float64frombits(v.num))), true
+		}
 	}
 	return vmVal{}, false
 }

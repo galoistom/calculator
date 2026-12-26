@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"runtime"
 	"slices"
@@ -13,7 +14,7 @@ import (
 
 const (
 	smallIntMin = -256
-	smallIntMax = 4096
+	smallIntMax = 8192
 )
 
 var (
@@ -64,9 +65,11 @@ func (*vmCell) Print() string { return "#<cell>" }
 
 // VMClosure is a compiled bytecode closure implementing Expr.
 type VMClosure struct {
-	proto    *VMProto
-	upvalues []*vmCell
-	env      *Environment
+	proto       *VMProto
+	upvalues    []*vmCell
+	inlineFlats [2]vmVal // avoids slice alloc for 1-2 read-only upvalues
+	flatUpvals  []vmVal
+	env         *Environment
 }
 
 func (*VMClosure) exprNode()     {}
@@ -144,6 +147,7 @@ type vmFrame struct {
 type vmGlobalEntry struct {
 	epoch    uint64
 	val      Expr
+	vmVal    vmVal
 	fastKind fastOpKind
 }
 
@@ -161,11 +165,24 @@ type VM struct {
 	cacheChunk  *VMChunk
 	globalCache []vmGlobalEntry
 	chunkCaches map[*VMChunk][]vmGlobalEntry
+	fastChunk   *VMChunk
+	fastEpoch   uint64
+	fastValid   bool
 	done        bool
 	cancelled   atomic.Bool
 	result      Expr
 	err         error
 	steps       int64
+}
+
+func protoMaxStack(p *VMProto) int {
+	if p == nil {
+		return 32
+	}
+	if p.maxStack > 0 {
+		return p.maxStack
+	}
+	return p.numLocals + len(p.code) + 32
 }
 
 // NewVM creates a ready-to-run bytecode VM for chunk in env.
@@ -179,7 +196,7 @@ func NewVM(chunk *VMChunk, env *Environment) *VM {
 		globalCache: make([]vmGlobalEntry, len(chunk.globals)),
 	}
 	mainClosure := &VMClosure{proto: chunk.main, env: env}
-	vm.ensureStack(chunk.main.numLocals + 16)
+	vm.ensureStack(protoMaxStack(chunk.main))
 	vm.sp = chunk.main.numLocals
 	vm.frames[0] = vmFrame{
 		kind:    frameBytecode,
@@ -223,7 +240,7 @@ func runVMClosure(c *VMClosure, args []Expr, callerEnv *Environment) (Expr, erro
 		cacheChunk:  c.proto.chunk,
 		globalCache: make([]vmGlobalEntry, len(c.proto.chunk.globals)),
 	}
-	vm.ensureStack(len(args) + c.proto.numLocals + 16)
+	vm.ensureStack(len(args) + protoMaxStack(c.proto))
 	vm.stack[0] = vmVal{ref: c}
 	for i, arg := range args {
 		vm.stack[1+i] = vmValFromExpr(arg)
@@ -391,9 +408,47 @@ func (vm *VM) lookupGlobal(chunk *VMChunk, cache []vmGlobalEntry, idx int) (Expr
 	if ep != 0 {
 		entry.epoch = ep
 		entry.val = val
+		entry.vmVal = vmValFromExpr(val)
 		entry.fastKind = fk
 	}
 	return val, fk, nil
+}
+
+func protoVMConsts(p *VMProto) []vmVal {
+	if p == nil {
+		return nil
+	}
+	if p.vmConsts == nil && len(p.consts) > 0 {
+		p.populateVMConsts()
+	}
+	return p.vmConsts
+}
+
+func (vm *VM) checkChunkFastOps(chunk *VMChunk, cache []vmGlobalEntry) bool {
+	if chunk == nil || len(chunk.fastOps) == 0 {
+		return true
+	}
+	ep := vm.envEpoch()
+	if ep != 0 && vm.fastChunk == chunk && vm.fastEpoch == ep {
+		return vm.fastValid
+	}
+	valid := true
+	for gIdx, expected := range chunk.fastOps {
+		if expected == fastNone {
+			continue
+		}
+		_, fk, err := vm.lookupGlobal(chunk, cache, gIdx)
+		if err != nil || fk != expected {
+			valid = false
+			break
+		}
+	}
+	if ep != 0 {
+		vm.fastChunk = chunk
+		vm.fastEpoch = ep
+		vm.fastValid = valid
+	}
+	return valid
 }
 
 // Run executes the VM until completion, error, or cancellation.
@@ -446,17 +501,20 @@ func (vm *VM) RunSteps(budget int) bool {
 
 	remaining := budget
 	var (
-		frame    *vmFrame
-		proto    *VMProto
-		code     []uint32
-		consts   []Expr
-		upvalues []*vmCell
-		chunk    *VMChunk
-		gcache   []vmGlobalEntry
-		base     int
-		ip       int
-		sp       = vm.sp
-		stack    = vm.stack
+		frame      *vmFrame
+		proto      *VMProto
+		code       []uint32
+		consts     []Expr
+		vmConsts   []vmVal
+		upvalues   []*vmCell
+		flatUpvals []vmVal
+		chunk      *VMChunk
+		gcache     []vmGlobalEntry
+		fastOK     bool
+		base       int
+		ip         int
+		sp         = vm.sp
+		stack      = vm.stack
 	)
 
 	reload := func() bool {
@@ -475,9 +533,12 @@ func (vm *VM) RunSteps(budget int) bool {
 		proto = frame.closure.proto
 		code = proto.code
 		consts = proto.consts
+		vmConsts = protoVMConsts(proto)
 		upvalues = frame.closure.upvalues
+		flatUpvals = frame.closure.flatUpvals
 		chunk = proto.chunk
 		gcache = vm.cacheFor(chunk)
+		fastOK = vm.checkChunkFastOps(chunk, gcache)
 		base = frame.base
 		ip = frame.ip
 		stack = vm.stack
@@ -524,51 +585,28 @@ func (vm *VM) RunSteps(budget int) bool {
 
 		switch vmOp(ins & 0xFF) {
 		case opConst:
-			if sp >= len(stack) {
-				vm.sp = sp
-				vm.ensureStack(sp + 16)
-				stack = vm.stack
-			}
-			stack[sp] = vmValFromExpr(consts[ins>>8])
+			stack[sp] = vmConsts[ins>>8]
 			sp++
 
 		case opNil:
-			if sp >= len(stack) {
-				vm.sp = sp
-				vm.ensureStack(sp + 16)
-				stack = vm.stack
-			}
 			stack[sp] = vmValNil
 			sp++
 
 		case opTrue:
-			if sp >= len(stack) {
-				vm.sp = sp
-				vm.ensureStack(sp + 16)
-				stack = vm.stack
-			}
 			stack[sp] = vmValTrue
 			sp++
 
 		case opFalse:
-			if sp >= len(stack) {
-				vm.sp = sp
-				vm.ensureStack(sp + 16)
-				stack = vm.stack
-			}
 			stack[sp] = vmValFalse
 			sp++
 
 		case opPop:
 			sp--
-			stack[sp] = vmVal{}
+			if stack[sp].ref != nil {
+				stack[sp].ref = nil
+			}
 
 		case opDup:
-			if sp >= len(stack) {
-				vm.sp = sp
-				vm.ensureStack(sp + 16)
-				stack = vm.stack
-			}
 			stack[sp] = stack[sp-1]
 			sp++
 
@@ -578,18 +616,15 @@ func (vm *VM) RunSteps(budget int) bool {
 				syncOut()
 				return vm.fail(fmt.Errorf("uninitialized variable: '%s", proto.localNames[ins>>8]))
 			}
-			if sp >= len(stack) {
-				vm.sp = sp
-				vm.ensureStack(sp + 16)
-				stack = vm.stack
-			}
 			stack[sp] = v
 			sp++
 
 		case opSetLocal:
 			sp--
 			stack[base+int(ins>>8)] = stack[sp]
-			stack[sp] = vmVal{}
+			if stack[sp].ref != nil {
+				stack[sp].ref = nil
+			}
 
 		case opAllocCell:
 			stack[base+int(ins>>8)] = vmVal{ref: &vmCell{val: uninitializedSentinel}}
@@ -604,18 +639,15 @@ func (vm *VM) RunSteps(budget int) bool {
 				syncOut()
 				return vm.fail(fmt.Errorf("uninitialized variable: '%s", proto.localNames[ins>>8]))
 			}
-			if sp >= len(stack) {
-				vm.sp = sp
-				vm.ensureStack(sp + 16)
-				stack = vm.stack
-			}
 			stack[sp] = vmValFromExpr(v)
 			sp++
 
 		case opSetLocalCell:
 			sp--
 			stack[base+int(ins>>8)].ref.(*vmCell).val = stack[sp].toExpr()
-			stack[sp] = vmVal{}
+			if stack[sp].ref != nil {
+				stack[sp].ref = nil
+			}
 
 		case opGetUpvalue:
 			v := upvalues[ins>>8].val
@@ -623,38 +655,33 @@ func (vm *VM) RunSteps(budget int) bool {
 				syncOut()
 				return vm.fail(fmt.Errorf("uninitialized variable: '%s", proto.upvalNames[ins>>8]))
 			}
-			if sp >= len(stack) {
-				vm.sp = sp
-				vm.ensureStack(sp + 16)
-				stack = vm.stack
-			}
 			stack[sp] = vmValFromExpr(v)
 			sp++
 
 		case opSetUpvalue:
 			sp--
 			upvalues[ins>>8].val = stack[sp].toExpr()
-			stack[sp] = vmVal{}
+			if stack[sp].ref != nil {
+				stack[sp].ref = nil
+			}
+
+		case opGetFlatUpvalue:
+			stack[sp] = flatUpvals[ins>>8]
+			sp++
 
 		case opGetGlobal:
 			gIdx := int(ins >> 8)
 			ep := vm.envEpoch()
 			entry := &gcache[gIdx]
-			var v Expr
 			if ep != 0 && entry.epoch == ep {
-				v = entry.val
-			} else {
-				var err error
-				v, _, err = vm.lookupGlobal(chunk, gcache, gIdx)
-				if err != nil {
-					syncOut()
-					return vm.fail(err)
-				}
+				stack[sp] = entry.vmVal
+				sp++
+				continue
 			}
-			if sp >= len(stack) {
-				vm.sp = sp
-				vm.ensureStack(sp + 16)
-				stack = vm.stack
+			v, _, err := vm.lookupGlobal(chunk, gcache, gIdx)
+			if err != nil {
+				syncOut()
+				return vm.fail(err)
 			}
 			stack[sp] = vmValFromExpr(v)
 			sp++
@@ -675,7 +702,9 @@ func (vm *VM) RunSteps(budget int) bool {
 			sym := chunk.globals[ins>>8]
 			sp--
 			val := stack[sp].toExpr()
-			stack[sp] = vmVal{}
+			if stack[sp].ref != nil {
+				stack[sp].ref = nil
+			}
 			if vm.env == nil {
 				syncOut()
 				return vm.fail(fmt.Errorf("unbound variable: %s", sym.Print()))
@@ -689,15 +718,19 @@ func (vm *VM) RunSteps(budget int) bool {
 				syncOut()
 				return vm.fail(err)
 			}
+			fastOK = vm.checkChunkFastOps(chunk, gcache)
 
 		case opDefineGlobal:
 			sym := chunk.globals[ins>>8]
 			sp--
 			val := stack[sp].toExpr()
-			stack[sp] = vmVal{}
+			if stack[sp].ref != nil {
+				stack[sp].ref = nil
+			}
 			if vm.env != nil {
 				vm.env.defineSymbol(sym, val)
 			}
+			fastOK = vm.checkChunkFastOps(chunk, gcache)
 
 		case opJump:
 			ip += int(int32(ins) >> 8)
@@ -705,7 +738,9 @@ func (vm *VM) RunSteps(budget int) bool {
 		case opJumpIfFalse:
 			sp--
 			cond := stack[sp]
-			stack[sp] = vmVal{}
+			if cond.ref != nil {
+				stack[sp].ref = nil
+			}
 			if cond.isFalse() {
 				ip += int(int32(ins) >> 8)
 			}
@@ -723,33 +758,47 @@ func (vm *VM) RunSteps(budget int) bool {
 					}
 				}
 			}
-			if sp >= len(stack) {
-				vm.sp = sp
-				vm.ensureStack(sp + 16)
-				stack = vm.stack
+			cl := &VMClosure{proto: sub, upvalues: uvs, env: vm.env}
+			if nf := len(sub.flatUpvals); nf > 0 {
+				var fvs []vmVal
+				if nf <= len(cl.inlineFlats) {
+					fvs = cl.inlineFlats[:nf]
+				} else {
+					fvs = make([]vmVal, nf)
+				}
+				for i, desc := range sub.flatUpvals {
+					if desc.isLocal {
+						fvs[i] = stack[base+int(desc.index)]
+					} else {
+						fvs[i] = flatUpvals[desc.index]
+					}
+				}
+				cl.flatUpvals = fvs
 			}
-			stack[sp] = vmVal{ref: &VMClosure{proto: sub, upvalues: uvs, env: vm.env}}
+			stack[sp] = vmVal{ref: cl}
 			sp++
 
 		case opFastUnary:
 			a := uint8((ins >> 8) & 0xFF)
 			fkExpected := fastOpKind(a &^ fastTailBit)
 			isTail := (a & fastTailBit) != 0
-			gIdx := int(ins >> 16)
 
-			ep := vm.envEpoch()
-			entry := &gcache[gIdx]
-			var fk fastOpKind
+			fk := fkExpected
 			var fn Expr
-			if ep != 0 && entry.epoch == ep {
-				fk = entry.fastKind
-				fn = entry.val
-			} else {
-				var err error
-				fn, fk, err = vm.lookupGlobal(chunk, gcache, gIdx)
-				if err != nil {
-					syncOut()
-					return vm.fail(err)
+			if !fastOK {
+				gIdx := int(ins >> 16)
+				ep := vm.envEpoch()
+				entry := &gcache[gIdx]
+				if ep != 0 && entry.epoch == ep {
+					fk = entry.fastKind
+					fn = entry.val
+				} else {
+					var err error
+					fn, fk, err = vm.lookupGlobal(chunk, gcache, gIdx)
+					if err != nil {
+						syncOut()
+						return vm.fail(err)
+					}
 				}
 			}
 			if fk == fkExpected {
@@ -758,34 +807,7 @@ func (vm *VM) RunSteps(budget int) bool {
 					stack[sp-1] = ures
 					continue
 				}
-				arg := argVal.toExpr()
-				var res Expr
-				var err error
-				switch fk {
-				case fastCar:
-					if arg == (Nil{}) {
-						err = errors.New("car: empty list")
-					} else if p, ok := arg.(*Pair); ok {
-						res = p.car
-					} else {
-						err = errors.New("car: expected a pair")
-					}
-				case fastCdr:
-					if arg == (Nil{}) {
-						err = errors.New("cdr: empty list")
-					} else if p, ok := arg.(*Pair); ok {
-						res = p.cdr
-					} else {
-						err = errors.New("cdr: expected a pair")
-					}
-				case fastNullP:
-					res = fastBoolExpr(arg == (Nil{}))
-				case fastPairP:
-					_, ok := arg.(*Pair)
-					res = fastBoolExpr(ok)
-				case fastNot:
-					res = fastBoolExpr(arg == Boolean(false))
-				}
+				res, err := execFastUnary(fk, argVal.toExpr())
 				if err != nil {
 					syncOut()
 					return vm.fail(err)
@@ -819,27 +841,31 @@ func (vm *VM) RunSteps(budget int) bool {
 			a := uint8((ins >> 8) & 0xFF)
 			fkExpected := fastOpKind(a &^ fastTailBit)
 			isTail := (a & fastTailBit) != 0
-			gIdx := int(ins >> 16)
 
-			ep := vm.envEpoch()
-			entry := &gcache[gIdx]
-			var fk fastOpKind
+			fk := fkExpected
 			var fn Expr
-			if ep != 0 && entry.epoch == ep {
-				fk = entry.fastKind
-				fn = entry.val
-			} else {
-				var err error
-				fn, fk, err = vm.lookupGlobal(chunk, gcache, gIdx)
-				if err != nil {
-					syncOut()
-					return vm.fail(err)
+			if !fastOK {
+				gIdx := int(ins >> 16)
+				ep := vm.envEpoch()
+				entry := &gcache[gIdx]
+				if ep != 0 && entry.epoch == ep {
+					fk = entry.fastKind
+					fn = entry.val
+				} else {
+					var err error
+					fn, fk, err = vm.lookupGlobal(chunk, gcache, gIdx)
+					if err != nil {
+						syncOut()
+						return vm.fail(err)
+					}
 				}
 			}
 			if fk == fkExpected {
 				leftVal := stack[sp-2]
 				rightVal := stack[sp-1]
-				stack[sp-1] = vmVal{}
+				if stack[sp-1].ref != nil {
+					stack[sp-1].ref = nil
+				}
 				sp--
 				if ip-1 < len(proto.typedOps) {
 					if tk := proto.typedOps[ip-1]; tk != typedNone {
@@ -898,9 +924,9 @@ func (vm *VM) RunSteps(budget int) bool {
 						frame.ip = ip
 						newBase := sp - argc
 						newSP := newBase + p.numLocals
-						if newSP+16 > len(stack) {
+						if need := newBase + protoMaxStack(p); need > len(stack) {
 							vm.sp = sp
-							vm.ensureStack(newSP + 16)
+							vm.ensureStack(need)
 							stack = vm.stack
 						}
 						for i := sp; i < newSP; i++ {
@@ -912,10 +938,13 @@ func (vm *VM) RunSteps(budget int) bool {
 						proto = p
 						code = p.code
 						consts = p.consts
+						vmConsts = protoVMConsts(p)
 						upvalues = cl.upvalues
+						flatUpvals = cl.flatUpvals
 						if p.chunk != chunk {
 							chunk = p.chunk
 							gcache = vm.cacheFor(chunk)
+							fastOK = vm.checkChunkFastOps(chunk, gcache)
 						}
 						base = newBase
 						ip = 0
@@ -950,9 +979,9 @@ func (vm *VM) RunSteps(budget int) bool {
 						}
 						argStart := sp - argc
 						newSP := base + p.numLocals
-						if newSP+16 > len(stack) {
+						if need := base + protoMaxStack(p); need > len(stack) {
 							vm.sp = sp
-							vm.ensureStack(newSP + 16)
+							vm.ensureStack(need)
 							stack = vm.stack
 						}
 						copy(stack[base:base+argc], stack[argStart:sp])
@@ -969,10 +998,13 @@ func (vm *VM) RunSteps(budget int) bool {
 						proto = p
 						code = p.code
 						consts = p.consts
+						vmConsts = protoVMConsts(p)
 						upvalues = cl.upvalues
+						flatUpvals = cl.flatUpvals
 						if p.chunk != chunk {
 							chunk = p.chunk
 							gcache = vm.cacheFor(chunk)
+							fastOK = vm.checkChunkFastOps(chunk, gcache)
 						}
 						ip = 0
 						continue
@@ -1018,10 +1050,13 @@ func (vm *VM) RunSteps(budget int) bool {
 			proto = frame.closure.proto
 			code = proto.code
 			consts = proto.consts
+			vmConsts = protoVMConsts(proto)
 			upvalues = frame.closure.upvalues
+			flatUpvals = frame.closure.flatUpvals
 			if proto.chunk != chunk {
 				chunk = proto.chunk
 				gcache = vm.cacheFor(chunk)
+				fastOK = vm.checkChunkFastOps(chunk, gcache)
 			}
 			base = frame.base
 			ip = frame.ip
@@ -1053,11 +1088,6 @@ func (vm *VM) RunSteps(budget int) bool {
 				syncOut()
 				return vm.fail(err)
 			}
-			if sp >= len(stack) {
-				vm.sp = sp
-				vm.ensureStack(sp + 16)
-				stack = vm.stack
-			}
 			stack[sp] = vmVal{ref: stx}
 			sp++
 
@@ -1071,11 +1101,75 @@ func (vm *VM) RunSteps(budget int) bool {
 	return vm.done
 }
 
+func execFastUnary(fk fastOpKind, arg Expr) (Expr, error) {
+	switch fk {
+	case fastCar:
+		if arg == (Nil{}) {
+			return nil, errors.New("car: empty list")
+		}
+		p, ok := arg.(*Pair)
+		if !ok {
+			return nil, errors.New("car: expected a pair")
+		}
+		return p.car, nil
+	case fastCdr:
+		if arg == (Nil{}) {
+			return nil, errors.New("cdr: empty list")
+		}
+		p, ok := arg.(*Pair)
+		if !ok {
+			return nil, errors.New("cdr: expected a pair")
+		}
+		return p.cdr, nil
+	case fastNullP:
+		return fastBoolExpr(arg == (Nil{})), nil
+	case fastPairP:
+		_, ok := arg.(*Pair)
+		return fastBoolExpr(ok), nil
+	case fastNot:
+		return fastBoolExpr(arg == Boolean(false)), nil
+	case fastStringLen:
+		s, ok := arg.(*String)
+		if !ok {
+			return nil, errors.New("string-length expects a string")
+		}
+		return fastIntExpr(int64(len(s.chars))), nil
+	case fastVectorLen:
+		v, ok := arg.(*Vector)
+		if !ok {
+			return nil, errors.New("vector-length expects a vector")
+		}
+		return fastIntExpr(int64(len(v.elements))), nil
+	case fastLength:
+		xs, err := unpack(arg)
+		if err != nil {
+			return nil, err
+		}
+		return fastIntExpr(int64(len(xs))), nil
+	case fastAbs:
+		n, ok := arg.(Number)
+		if !ok {
+			return nil, errors.New("abs expects a number")
+		}
+		if !n.exact() {
+			if imag(n.z) == 0 {
+				return inexact(complex(math.Abs(real(n.z)), 0))
+			}
+			return inexact(complex(math.Hypot(real(n.z), imag(n.z)), 0))
+		}
+		if n.real() {
+			return rational(new(big.Rat).Abs(n.re)), nil
+		}
+		return squareRoot(add(mul(n.re, n.re), mul(n.im, n.im)))
+	}
+	return nil, fmt.Errorf("invalid fast unary op %d", fk)
+}
+
 func execFastBinary(fk fastOpKind, left, right Expr) (Expr, error) {
 	switch fk {
 	case fastCons:
 		return &Pair{car: left, cdr: right}, nil
-	case fastEqP:
+	case fastEqP, fastEqvP:
 		return fastBoolExpr(sameObject(left, right)), nil
 	case fastAdd:
 		x, ok1 := left.(Number)
@@ -1132,6 +1226,64 @@ func execFastBinary(fk fastOpKind, left, right Expr) (Expr, error) {
 			}
 		}
 		return arithmetic("*", x, y)
+
+	case fastDiv:
+		x, ok1 := left.(Number)
+		y, ok2 := right.(Number)
+		if !ok1 || !ok2 {
+			return nil, errors.New("/ expects numbers")
+		}
+		return arithmetic("/", x, y)
+
+	case fastQuotient, fastRemainder, fastModulo:
+		x, ok1 := left.(Number)
+		y, ok2 := right.(Number)
+		opName := fastOpName(fk)
+		if !ok1 || !ok2 || !x.integer() || !y.integer() {
+			return nil, fmt.Errorf("%s expects integers", opName)
+		}
+		if y.zero() {
+			return nil, fmt.Errorf("%s: division by zero", opName)
+		}
+		a, b := x.asExact().re.Num(), y.asExact().re.Num()
+		r := new(big.Int)
+		if fk == fastQuotient {
+			r.Quo(a, b)
+		} else {
+			r.Rem(a, b)
+			if fk == fastModulo && r.Sign() != 0 && r.Sign() != b.Sign() {
+				r.Add(r, b)
+			}
+		}
+		return withExactness(new(big.Rat).SetInt(r), x.exact() && y.exact())
+
+	case fastStringRef:
+		s, ok1 := left.(*String)
+		if !ok1 {
+			return nil, errors.New("string-ref expects a string")
+		}
+		idx, err := indexValue("string-ref", right)
+		if err != nil {
+			return nil, err
+		}
+		if idx >= len(s.chars) {
+			return nil, errors.New("string-ref: index out of bounds")
+		}
+		return Character(s.chars[idx]), nil
+
+	case fastVectorRef:
+		v, ok1 := left.(*Vector)
+		if !ok1 {
+			return nil, errors.New("vector-ref expects a vector")
+		}
+		idx, err := indexValue("vector-ref", right)
+		if err != nil {
+			return nil, err
+		}
+		if idx >= len(v.elements) {
+			return nil, errors.New("vector-ref: index out of bounds")
+		}
+		return v.elements[idx], nil
 
 	case fastEqNum:
 		x, ok1 := left.(Number)
@@ -1234,7 +1386,7 @@ func (vm *VM) callClosure(cl *VMClosure, argc int, tail bool) error {
 	if tail && vm.fp > 0 && vm.frames[vm.fp-1].kind == frameBytecode {
 		base := vm.frames[vm.fp-1].base
 		newSP := base + p.numLocals
-		vm.ensureStack(newSP + 16)
+		vm.ensureStack(base + protoMaxStack(p))
 		copy(vm.stack[base:base+p.arity], vm.stack[argStart:argStart+p.arity])
 		fillEnd := base + p.arity
 		if p.hasRest {
@@ -1256,7 +1408,7 @@ func (vm *VM) callClosure(cl *VMClosure, argc int, tail bool) error {
 
 	newBase := argStart
 	newSP := newBase + p.numLocals
-	vm.ensureStack(newSP + 16)
+	vm.ensureStack(newBase + protoMaxStack(p))
 	fillEnd := newBase + p.arity
 	if p.hasRest {
 		vm.stack[newBase+p.arity] = vmValFromExpr(restList)
