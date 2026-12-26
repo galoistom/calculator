@@ -436,6 +436,8 @@ func newEditorApp(baseEnv *scheme.Environment, evalOut *bytes.Buffer, width, hei
 	app.registerDiredPreviewPrimitives()
 	app.registerGitPrimitives()
 	app.registerCompletionPrimitives()
+	app.registerSchemeProcPrimitives()
+	app.registerMathPreviewPrimitives()
 
 	for _, path := range scheme.EditorSources {
 		chunk, _, err := loadEditorChunk(app.env, path)
@@ -599,6 +601,7 @@ func (a *EditorApp) cleanupBufferState(buf *editor.Buffer) {
 		return
 	}
 	a.lspNotifyClose(buf)
+	a.cleanupMathPreviewBuffer(buf)
 	a.eshellMu.Lock()
 	es, ok := a.eshellSessions[buf]
 	if ok {
@@ -929,6 +932,7 @@ func (a *EditorApp) pasteText(text string) bool {
 	buf.Insert(buf.Point(), text)
 	buf.BreakUndoBoundary()
 	a.lspCheckBufferChange(buf)
+	a.notifyBufferAfterChange(buf)
 	a.refreshParenHighlights()
 	return true
 }
@@ -1166,7 +1170,7 @@ func (a *EditorApp) OpenInitialFile(path string) error {
 		return nil
 	}
 	path = editor.ExpandUserPath(path)
-	buf, err := editor.LoadFile(path)
+	buf, err := a.session.OpenFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			name := filepath.Base(path)
@@ -1175,11 +1179,11 @@ func (a *EditorApp) OpenInitialFile(path string) error {
 			}
 			buf = editor.NewBuffer(name, "")
 			buf.SetPath(path)
+			a.session.AddBuffer(buf)
 		} else {
 			return err
 		}
 	}
-	a.session.AddBuffer(buf)
 	if buf.Path() != "" {
 		a.fileStamps[buf] = editor.StatFileStamp(buf.Path())
 	}
@@ -1193,17 +1197,21 @@ func (a *EditorApp) OpenInitialFile(path string) error {
 }
 
 func (a *EditorApp) dispatchKey(key string) bool {
-	if a.autoCompHandleKey(key) {
-		a.lspCheckBufferChange(a.session.ActiveBuffer())
-		a.refreshParenHighlights()
-		return true
-	}
 	preBuf := a.session.ActiveBuffer()
 	var preRev uint64
 	prePt := 0
 	if preBuf != nil {
 		preRev = preBuf.Revision()
 		prePt = preBuf.Point()
+	}
+	if a.autoCompHandleKey(key) {
+		curBuf := a.session.ActiveBuffer()
+		a.lspCheckBufferChange(curBuf)
+		if curBuf != nil && curBuf == preBuf && curBuf.Revision() != preRev {
+			a.notifyBufferAfterChange(curBuf)
+		}
+		a.refreshParenHighlights()
+		return true
 	}
 	preMb := a.session.Minibuffer()
 	preMbActive := preMb != nil && preMb.Active
@@ -1215,12 +1223,20 @@ func (a *EditorApp) dispatchKey(key string) bool {
 	if err != nil {
 		a.session.SetMessage("Error: " + err.Error())
 		a.autoCompClose()
-		a.lspCheckBufferChange(a.session.ActiveBuffer())
+		curBuf := a.session.ActiveBuffer()
+		a.lspCheckBufferChange(curBuf)
+		if curBuf != nil && curBuf == preBuf && curBuf.Revision() != preRev {
+			a.notifyBufferAfterChange(curBuf)
+		}
 		a.refreshParenHighlights()
 		return true
 	}
+	curBuf := a.session.ActiveBuffer()
 	a.autoCompAfterKey(key, preRev, prePt, preBuf, preMbActive, preMbInput)
-	a.lspCheckBufferChange(a.session.ActiveBuffer())
+	a.lspCheckBufferChange(curBuf)
+	if curBuf != nil && curBuf == preBuf && curBuf.Revision() != preRev {
+		a.notifyBufferAfterChange(curBuf)
+	}
 	a.refreshParenHighlights()
 	return scheme.IsTrue(res)
 }
@@ -1681,6 +1697,18 @@ func (a *EditorApp) registerPrimitives() {
 			return scheme.Truth(b.Redo()), nil
 		}
 		return scheme.Boolean(false), nil
+	})
+	scheme.Primitive(env, "editor-begin-undo-group!", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		if b := a.session.ActiveBuffer(); b != nil {
+			b.BeginUndoGroup()
+		}
+		return okSym, nil
+	})
+	scheme.Primitive(env, "editor-end-undo-group!", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		if b := a.session.ActiveBuffer(); b != nil {
+			b.EndUndoGroup()
+		}
+		return okSym, nil
 	})
 	scheme.Primitive(env, "editor-open-file!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
 		path, err := expectString("editor-open-file!", args[0])
@@ -4025,6 +4053,7 @@ func (a *EditorApp) registerPrimitives() {
 		}
 		a.fileStamps[b] = editor.StatFileStamp(path)
 		a.lspNotifyRevert(b)
+		a.notifyBufferAfterChange(b)
 		return okSym, nil
 	})
 	scheme.Primitive(env, "editor-file-changed-on-disk?", 0, func(_ []scheme.Expr) (scheme.Expr, error) {

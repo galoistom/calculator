@@ -56,6 +56,9 @@ func (a *EditorApp) Close() {
 	if a == nil {
 		return
 	}
+	a.closeMathPreviewState()
+	a.closeSchemeTimers()
+	a.closeSchemeProcs()
 	if a.lsp != nil {
 		a.lsp.StopAll()
 	}
