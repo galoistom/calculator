@@ -43,6 +43,7 @@
         (editor-kill-buffer! "*dired*")
         #f)
     (editor-new-buffer! "*dired*" text)
+    (editor-set-default-directory! abs-dir)
     (editor-set-read-only! #t)
     (let* ((min-ln (dired-min-entry-line))
            (max-ln (dired-max-entry-line))

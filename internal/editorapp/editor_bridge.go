@@ -1556,6 +1556,38 @@ func (a *EditorApp) registerPrimitives() {
 		}
 		return scheme.NewString(""), nil
 	})
+	scheme.Primitive(env, "editor-default-directory", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		if b := a.session.ActiveBuffer(); b != nil {
+			a.eshellMu.Lock()
+			es := a.eshellSessions[b]
+			a.eshellMu.Unlock()
+			if es != nil && es.Cwd() != "" {
+				b.SetDefaultDir(es.Cwd())
+				return scheme.NewString(es.Cwd()), nil
+			}
+			if d := b.DefaultDir(); d != "" {
+				return scheme.NewString(d), nil
+			}
+			if p := b.Path(); p != "" {
+				return scheme.NewString(filepath.Dir(p)), nil
+			}
+		}
+		wd, _ := os.Getwd()
+		return scheme.NewString(wd), nil
+	})
+	scheme.Primitive(env, "editor-set-default-directory!", 1, func(args []scheme.Expr) (scheme.Expr, error) {
+		dir, err := expectString("editor-set-default-directory!", args[0])
+		if err != nil {
+			return nil, err
+		}
+		if b := a.session.ActiveBuffer(); b != nil {
+			if dir != "" {
+				dir = editor.ExpandUserPath(dir)
+			}
+			b.SetDefaultDir(dir)
+		}
+		return okSym, nil
+	})
 	scheme.Primitive(env, "editor-buffer-text", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
 		if b := a.session.ActiveBuffer(); b != nil {
 			return scheme.NewString(b.Text()), nil

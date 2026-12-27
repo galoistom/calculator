@@ -1,6 +1,8 @@
 package editorapp
 
 import (
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -588,6 +590,27 @@ func TestIdoStartingDirDiredAndEshellLinkage(t *testing.T) {
 		t.Fatalf("C-x C-f from eshell prompt = %q (active=%v), want stdlib/editor/", sess.Minibuffer().Prompt, sess.Minibuffer().Active)
 	}
 	sendKeys(app, "C-g")
+
+	// 3. Buffer-local default-directory linkage for C-x g (magit-status) from dired & eshell into a separate repo.
+	repoDir := filepath.Join(t.TempDir(), "subrepo")
+	if out, err := exec.Command("git", "init", repoDir).CombinedOutput(); err != nil {
+		t.Skipf("git init unavailable: %v (%s)", err, out)
+	}
+	evalIntrospectSource(t, app, "dired-subrepo", `(dired-open-dir! "`+filepath.ToSlash(repoDir)+`")`)
+	sendKeys(app, "C-x", "g")
+	if sess.ActiveBuffer().Name() != "*magit: subrepo*" {
+		t.Fatalf("C-x g from dired buffer = %q (msg=%q), want *magit: subrepo*", sess.ActiveBuffer().Name(), sess.Message())
+	}
+	sendKeys(app, "q")
+
+	evalIntrospectSource(t, app, "eshell-subrepo", `(eshell-start-buffer! "*eshell*" (editor-cwd))`)
+	sendText(app, "cd "+filepath.ToSlash(repoDir))
+	sendKeys(app, "RET")
+	sendKeys(app, "C-x", "g")
+	if sess.ActiveBuffer().Name() != "*magit: subrepo*" {
+		t.Fatalf("C-x g from eshell buffer = %q (msg=%q), want *magit: subrepo*", sess.ActiveBuffer().Name(), sess.Message())
+	}
+	sendKeys(app, "q")
 }
 
 func TestForwardAndBackwardSexpCommands(t *testing.T) {

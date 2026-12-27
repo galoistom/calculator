@@ -12,12 +12,7 @@
 (define git-prev-buffer #f)
 
 (define (git-starting-dir)
-  (let ((p (editor-buffer-path)))
-    (if (> (string-length p) 0)
-        (editor-path-dir p)
-        (if (> (string-length git-repo-root) 0)
-            git-repo-root
-            (editor-cwd)))))
+  (editor-default-directory))
 
 (define (git-item-at-line line)
   (alist-get git-line-map line))
@@ -48,6 +43,7 @@
               (editor-kill-buffer! bname)
               #f)
           (editor-new-buffer! bname text)
+          (editor-set-default-directory! root)
           (editor-set-read-only! #t)
           (let* ((max-ln (max 0 (- (editor-buffer-line-count) 1)))
                  (ln (if target-line (min max-ln (max 0 target-line)) (git-first-item-line))))

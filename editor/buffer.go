@@ -193,9 +193,10 @@ type undoGroup struct {
 // Buffer is a Piece Table text buffer backed by an immutable original byte slice,
 // an append-only add byte slice, and an AVL piece tree with O(log N) line/offset indexing.
 type Buffer struct {
-	name     string
-	path     string
-	modeName string
+	name       string
+	path       string
+	defaultDir string
+	modeName   string
 
 	orig    []byte
 	origLFs []int
@@ -455,8 +456,19 @@ func (b *Buffer) SetName(name string) { b.name = name }
 // Path returns the associated file path, if any.
 func (b *Buffer) Path() string { return b.path }
 
-// SetPath updates the associated file path.
-func (b *Buffer) SetPath(path string) { b.path = path }
+// SetPath updates the associated file path and its buffer-local default directory.
+func (b *Buffer) SetPath(path string) {
+	b.path = path
+	if path != "" {
+		b.defaultDir = filepath.Dir(path)
+	}
+}
+
+// DefaultDir returns the buffer-local default directory (Emacs default-directory), if set.
+func (b *Buffer) DefaultDir() string { return b.defaultDir }
+
+// SetDefaultDir updates the buffer-local default directory.
+func (b *Buffer) SetDefaultDir(dir string) { b.defaultDir = dir }
 
 // ModeName returns the buffer's display mode label, if explicitly set.
 func (b *Buffer) ModeName() string { return b.modeName }
