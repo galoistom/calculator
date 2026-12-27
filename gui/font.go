@@ -777,9 +777,6 @@ func (fs *FontSet) rasterizeFittedGlyph(f *sfnt.Font, r rune, w, h int, stretchT
 		}
 	}
 	emit(0)
-	if bold && !stretchToCell && minX*scaleX+tx+glyphW*scaleX+1 <= float32(w) {
-		emit(1)
-	}
 	mask := image.NewAlpha(image.Rect(0, 0, w, h))
 	ras.Draw(mask, mask.Bounds(), image.Opaque, image.Point{})
 	return alphaMaskToRGBA(mask, w, h)
@@ -844,11 +841,8 @@ func (fs *FontSet) Rasterize(r rune, style GlyphStyle) (rgba []byte, w, h int, w
 	drawer.Dot = fixed.P(dotX, fs.baseline)
 	drawer.DrawString(text)
 
-	if bold && !usedDedicatedBold {
-		drawer.Dot = fixed.P(dotX+1, fs.baseline)
-		drawer.DrawString(text)
-	}
-
+	_ = bold
+	_ = usedDedicatedBold
 	_ = draw.Over
 	return alphaMaskToRGBA(mask, w, h), w, h, wide
 }
@@ -1021,10 +1015,8 @@ func (fs *FontSet) RasterizeCluster(cluster ShapedCluster, style GlyphStyle) (rg
 	}
 
 	drawPass(0)
-	if bold && !cluster.UsedDedicatedBold {
-		drawPass(1)
-	}
 
+	_ = bold
 	mask := image.NewAlpha(image.Rect(0, 0, w, h))
 	ras.Draw(mask, mask.Bounds(), image.Opaque, image.Point{})
 	return alphaMaskToRGBA(mask, w, h), w, h
