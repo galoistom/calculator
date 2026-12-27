@@ -566,3 +566,26 @@ func TestIntrospectDescribeAllFunctionsAndFloatingHelp(t *testing.T) {
 		t.Fatalf("expected cursor on (define (describe-function-text ...), got line %d: %q", sLine+1, sText)
 	}
 }
+
+func TestIdoStartingDirDiredAndEshellLinkage(t *testing.T) {
+	app := newIntrospectTestApp(t)
+	sess := app.Session()
+
+	// 1. In dired-mode: opening ../../stdlib makes C-x C-f start in .../stdlib/.
+	evalIntrospectSource(t, app, "dired-open-stdlib", `(dired-open-dir! "../../stdlib")`)
+	sendKeys(app, "C-x", "C-f")
+	if !sess.Minibuffer().Active || !strings.Contains(sess.Minibuffer().Prompt, "stdlib/") {
+		t.Fatalf("C-x C-f from dired prompt = %q (active=%v), want stdlib/", sess.Minibuffer().Prompt, sess.Minibuffer().Active)
+	}
+	sendKeys(app, "C-g")
+
+	// 2. In eshell-mode: cd into ../../stdlib/editor makes C-x C-f start in .../stdlib/editor/.
+	evalIntrospectSource(t, app, "eshell-open", `(eshell-start-buffer! "*eshell*" (editor-cwd))`)
+	sendText(app, "cd ../../stdlib/editor")
+	sendKeys(app, "RET")
+	sendKeys(app, "C-x", "C-f")
+	if !sess.Minibuffer().Active || !strings.Contains(sess.Minibuffer().Prompt, "stdlib/editor/") {
+		t.Fatalf("C-x C-f from eshell prompt = %q (active=%v), want stdlib/editor/", sess.Minibuffer().Prompt, sess.Minibuffer().Active)
+	}
+	sendKeys(app, "C-g")
+}

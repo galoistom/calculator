@@ -85,6 +85,7 @@ var builtinEditorTypeSpecs = map[string]introspectTypeSpec{
 	"editor-merge-sorted-strings":  {"(-> (List String)... (List String))", "lists: List of String...; merges, deduplicates, and sorts strings"},
 	"editor-prioritize-string":     {"(-> (List String) (U String False) (List String))", "items: List of String, sym: String or #f; moves sym to front if present"},
 	"editor-goto-source!":          {"(-> String Integer Boolean)", "file: String, line: Integer (1-based); opens file/stdlib buffer at line"},
+	"eshell-cwd":                   {"(-> String)", "no arguments; returns active eshell buffer working directory or empty string"},
 	"cons":                         {"(-> Any Any Pair)", "car: Any, cdr: Any; returns Pair"},
 	"car":                          {"(-> Pair Any)", "pair: Pair; returns Any"},
 	"cdr":                          {"(-> Pair Any)", "pair: Pair; returns Any"},

@@ -3430,6 +3430,19 @@ func (a *EditorApp) registerPrimitives() {
 		}
 		return scheme.NewString(es.Prompt()), nil
 	})
+	scheme.Primitive(env, "eshell-cwd", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		buf := a.session.ActiveBuffer()
+		if buf == nil {
+			return scheme.NewString(""), nil
+		}
+		a.eshellMu.Lock()
+		es := a.eshellSessions[buf]
+		a.eshellMu.Unlock()
+		if es == nil {
+			return scheme.NewString(""), nil
+		}
+		return scheme.NewString(es.Cwd()), nil
+	})
 	scheme.Primitive(env, "eshell-prompt-offset", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
 		es := a.getOrCreateEshell(a.session.ActiveBuffer(), "")
 		if es == nil {

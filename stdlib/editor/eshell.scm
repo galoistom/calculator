@@ -87,10 +87,7 @@
      ((string=? (editor-buffer-name) "*eshell*")
       (eshell-popup-close!))
      (else
-      (let ((start-dir (let ((p (editor-buffer-path)))
-                         (if (> (string-length p) 0)
-                             (editor-path-dir p)
-                             (editor-cwd))))
+      (let ((start-dir (ido-starting-dir))
             (existed (member "*eshell*" (editor-list-buffers))))
         (set! eshell-popup-prev-buffer (editor-buffer-name))
         (set! eshell-popup-opened-split #f)
@@ -136,10 +133,7 @@
     (let* ((cur (editor-buffer-name))
            (in-eshell? (or (string=? cur "*eshell*")
                            (string-starts-with? cur "*eshell*<")))
-           (start-dir (let ((p (editor-buffer-path)))
-                        (if (> (string-length p) 0)
-                            (editor-path-dir p)
-                            (editor-cwd)))))
+           (start-dir (ido-starting-dir)))
       (cond
        ((or (prefix-arg-present?) in-eshell?)
         (eshell-start-buffer! (eshell-new-buffer-name) start-dir))

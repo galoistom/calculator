@@ -417,11 +417,23 @@
     (set! editor-ido-enabled (not editor-ido-enabled))
     (editor-message! (if editor-ido-enabled "Ido mode enabled" "Ido mode disabled"))))
 
+(define dired-dir "")
+
 (define (ido-starting-dir)
-  (let ((p (editor-buffer-path)))
-    (if (> (string-length p) 0)
-        (ido-ensure-slash (editor-path-dir p))
-        (ido-ensure-slash (editor-cwd)))))
+  (cond
+   ((eq? editor-current-mode 'eshell-mode)
+    (let ((ecwd (eshell-cwd)))
+      (if (> (string-length ecwd) 0)
+          (ido-ensure-slash ecwd)
+          (ido-ensure-slash (editor-cwd)))))
+   ((and (eq? editor-current-mode 'dired-mode)
+         (> (string-length dired-dir) 0))
+    (ido-ensure-slash dired-dir))
+   (else
+    (let ((p (editor-buffer-path)))
+      (if (> (string-length p) 0)
+          (ido-ensure-slash (editor-path-dir p))
+          (ido-ensure-slash (editor-cwd)))))))
 
 (define (ido-dir-candidates dir)
   (ed-filter (lambda (name) (string-ends-with? name "/"))
