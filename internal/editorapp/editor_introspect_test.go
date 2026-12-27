@@ -589,3 +589,52 @@ func TestIdoStartingDirDiredAndEshellLinkage(t *testing.T) {
 	}
 	sendKeys(app, "C-g")
 }
+
+func TestForwardAndBackwardSexpCommands(t *testing.T) {
+	app := newIntrospectTestApp(t)
+	sess := app.Session()
+	buf := sess.ActiveBuffer()
+
+	buf.Delete(0, buf.Len())
+	buf.Insert(0, "(alpha beta) '(gamma [delta]) \"str\"\n")
+	buf.SetPoint(0)
+
+	// C-M-f jumps over "(alpha beta)".
+	sendKeys(app, "C-M-f")
+	if got := buf.Point(); got != len("(alpha beta)") {
+		t.Fatalf("after C-M-f point = %d, want %d", got, len("(alpha beta)"))
+	}
+
+	// C-M-RIGHT jumps over "'(gamma [delta])".
+	sendKeys(app, "C-M-RIGHT")
+	want2 := len("(alpha beta) '(gamma [delta])")
+	if got := buf.Point(); got != want2 {
+		t.Fatalf("after C-M-RIGHT point = %d, want %d", got, want2)
+	}
+
+	// C-M-b jumps back before "'(gamma [delta])".
+	sendKeys(app, "C-M-b")
+	wantBack := len("(alpha beta) ")
+	if got := buf.Point(); got != wantBack {
+		t.Fatalf("after C-M-b point = %d, want %d", got, wantBack)
+	}
+
+	// C-M-LEFT jumps back to 0.
+	sendKeys(app, "C-M-LEFT")
+	if got := buf.Point(); got != 0 {
+		t.Fatalf("after C-M-LEFT point = %d, want 0", got)
+	}
+
+	// C-u 2 C-M-f jumps over two sexps at once.
+	sendKeys(app, "C-u", "2", "C-M-f")
+	if got := buf.Point(); got != want2 {
+		t.Fatalf("after C-u 2 C-M-f point = %d, want %d", got, want2)
+	}
+
+	// C-h k C-M-f reports forward-sexp.
+	sendKeys(app, "C-h", "k", "C-M-f")
+	if !sess.FloatBufferVisible() || !strings.Contains(sess.ActiveBuffer().Text(), "forward-sexp") {
+		t.Fatalf("C-h k C-M-f text = %q", sess.ActiveBuffer().Text())
+	}
+	sendKeys(app, "q")
+}

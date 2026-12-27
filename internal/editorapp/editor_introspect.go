@@ -42,6 +42,8 @@ var builtinEditorTypeSpecs = map[string]introspectTypeSpec{
 	"editor-set-point!":            {"(-> Integer Integer)", "offset: Integer; returns clamped byte offset Integer"},
 	"editor-move-char!":            {"(-> Integer Integer)", "delta: Integer (runes); returns new byte offset Integer"},
 	"editor-move-line!":            {"(-> Integer Integer)", "delta: Integer (lines); returns new byte offset Integer"},
+	"editor-forward-sexp!":         {"(-> Integer)", "no arguments; moves point forward across one balanced S-expression"},
+	"editor-backward-sexp!":        {"(-> Integer)", "no arguments; moves point backward across one balanced S-expression"},
 	"editor-read-at":               {"(-> Integer Integer String)", "offset: Integer, length: Integer; returns String"},
 	"editor-buffer-name":           {"(-> String)", "no arguments; returns active buffer name String"},
 	"editor-buffer-path":           {"(-> String)", "no arguments; returns active buffer file path String"},

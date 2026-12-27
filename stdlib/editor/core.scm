@@ -711,6 +711,22 @@
           (repeat-n n editor-backward-word!)
           (repeat-n (- n) editor-forward-word!)))))
 
+(define-command 'forward-sexp "Move forward across one balanced expression (sexp) (C-M-f / C-M-RIGHT)."
+  (lambda ()
+    (maybe-clear-shift-mark!)
+    (let ((n (current-prefix-arg)))
+      (if (>= n 0)
+          (repeat-n n editor-forward-sexp!)
+          (repeat-n (- n) editor-backward-sexp!)))))
+
+(define-command 'backward-sexp "Move backward across one balanced expression (sexp) (C-M-b / C-M-LEFT)."
+  (lambda ()
+    (maybe-clear-shift-mark!)
+    (let ((n (current-prefix-arg)))
+      (if (>= n 0)
+          (repeat-n n editor-backward-sexp!)
+          (repeat-n (- n) editor-forward-sexp!)))))
+
 (define-command 'beginning-of-buffer "Move point to beginning of buffer."
   (lambda ()
     (maybe-clear-shift-mark!)
@@ -1577,6 +1593,14 @@
 (global-set-key! "M-y" 'yank-pop)
 (global-set-key! "C-M-w" 'append-next-kill)
 (global-set-key! "M-C-w" 'append-next-kill)
+(global-set-key! "C-M-f" 'forward-sexp)
+(global-set-key! "M-C-f" 'forward-sexp)
+(global-set-key! "C-M-RIGHT" 'forward-sexp)
+(global-set-key! "M-C-RIGHT" 'forward-sexp)
+(global-set-key! "C-M-b" 'backward-sexp)
+(global-set-key! "M-C-b" 'backward-sexp)
+(global-set-key! "C-M-LEFT" 'backward-sexp)
+(global-set-key! "M-C-LEFT" 'backward-sexp)
 (global-set-key! "M-u" 'upcase-word)
 (global-set-key! "M-l" 'downcase-word)
 (global-set-key! "M-c" 'capitalize-word)

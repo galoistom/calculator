@@ -1997,6 +1997,30 @@ func (a *EditorApp) registerPrimitives() {
 		}
 		return scheme.Integer(0), nil
 	})
+	scheme.Primitive(env, "editor-forward-sexp!", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		b := a.session.ActiveBuffer()
+		if b == nil {
+			return scheme.Integer(0), nil
+		}
+		next, err := editor.ForwardSexp(b.Text(), b.Point())
+		if err != nil {
+			return nil, err
+		}
+		b.SetPoint(next)
+		return scheme.Integer(next), nil
+	})
+	scheme.Primitive(env, "editor-backward-sexp!", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		b := a.session.ActiveBuffer()
+		if b == nil {
+			return scheme.Integer(0), nil
+		}
+		prev, err := editor.BackwardSexp(b.Text(), b.Point())
+		if err != nil {
+			return nil, err
+		}
+		b.SetPoint(prev)
+		return scheme.Integer(prev), nil
+	})
 	scheme.Primitive(env, "editor-kill-word!", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
 		if b := a.session.ActiveBuffer(); b != nil {
 			return scheme.NewString(b.KillWord()), nil
