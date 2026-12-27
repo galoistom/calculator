@@ -173,9 +173,9 @@ func DiscoverFonts(primaryOverride, cjkOverride string) (primary, bold, italic, 
 		return primary, bold, italic, cjk
 	}
 
-	// Linux / BSD: prefer Cascadia Mono (fontconfig first, then common user/system paths).
+	// Linux / BSD: prefer Cascadia Code (with programming ligatures, falling back to Cascadia Mono).
 	if primary == "" {
-		cand := fcMatch("Cascadia Mono,monospace:style=Regular")
+		cand := fcMatch("Cascadia Code,Cascadia Mono,monospace:style=Regular")
 		if isScalableFont(cand) {
 			primary = cand
 		}
@@ -184,12 +184,18 @@ func DiscoverFonts(primaryOverride, cjkOverride string) (primary, bold, italic, 
 		var candidates []string
 		if home != "" {
 			candidates = append(candidates,
+				filepath.Join(home, ".local/share/fonts/c/CascadiaCode.ttf"),
+				filepath.Join(home, ".local/share/fonts/CascadiaCode.ttf"),
+				filepath.Join(home, ".local/share/fonts/c/CascadiaCodeNF.ttf"),
 				filepath.Join(home, ".local/share/fonts/c/CascadiaMono.ttf"),
 				filepath.Join(home, ".local/share/fonts/CascadiaMono.ttf"),
 				filepath.Join(home, ".local/share/fonts/c/CascadiaMonoNF.ttf"),
 			)
 		}
 		candidates = append(candidates,
+			"/usr/share/fonts/TTF/CascadiaCode.ttf",
+			"/usr/share/fonts/truetype/cascadia/CascadiaCode.ttf",
+			"/usr/share/fonts/cascadia-code/CascadiaCode.ttf",
 			"/usr/share/fonts/TTF/CascadiaMono.ttf",
 			"/usr/share/fonts/truetype/cascadia/CascadiaMono.ttf",
 			"/usr/share/fonts/cascadia-mono/CascadiaMono.ttf",
@@ -212,14 +218,14 @@ func DiscoverFonts(primaryOverride, cjkOverride string) (primary, bold, italic, 
 	if !customPrimary {
 		italic = siblingItalicFont(primary)
 		if italic == "" {
-			cand := fcMatch("Cascadia Mono,monospace:slant=italic")
+			cand := fcMatch("Cascadia Code,Cascadia Mono,monospace:slant=italic")
 			if isScalableFont(cand) && cand != primary {
 				italic = cand
 			}
 		}
 	}
 	if bold == "" {
-		cand := fcMatch("Cascadia Mono,monospace:weight=bold")
+		cand := fcMatch("Cascadia Code,Cascadia Mono,monospace:weight=bold")
 		if isScalableFont(cand) && (cand != primary || strings.HasSuffix(strings.ToLower(cand), ".ttc")) {
 			bold = cand
 		}
@@ -892,13 +898,14 @@ func (fs *FontSet) ShapeRun(runes []rune, style GlyphStyle) []ShapedCluster {
 	}
 
 	out := fs.shaper.Shape(shaping.Input{
-		Text:      runes,
-		RunStart:  0,
-		RunEnd:    len(runes),
-		Direction: di.DirectionLTR,
-		Face:      tt,
-		Size:      fixed.Int26_6(math.Round(fs.size * 64)),
-		Script:    language.Latin,
+		Text:         runes,
+		RunStart:     0,
+		RunEnd:       len(runes),
+		Direction:    di.DirectionLTR,
+		Face:         tt,
+		Size:         fixed.Int26_6(math.Round(fs.size * 64)),
+		Script:       language.Latin,
+		FontFeatures: defaultLigatureFeatures,
 	})
 	if len(out.Glyphs) == 0 {
 		return nil
