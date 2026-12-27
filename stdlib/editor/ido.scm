@@ -299,11 +299,19 @@
        (else
         (ido-accept-value!
          (if ido-file-mode? (string-append ido-dir query) query))))))
-   ;; TAB: complete longest common prefix; single match fills or descends dir
+   ;; TAB: complete longest common prefix, or apply/descend the selected candidate
    ((string=? key "TAB")
     (let ((query (editor-minibuffer-text))
           (n (length ido-matches)))
       (cond
+       ((and ido-popup-open? (pair? ido-popup-items))
+        (let ((chosen (ed-list-ref ido-popup-items ido-popup-index)))
+          (if (and ido-file-mode? (string-ends-with? chosen "/"))
+              (ido-descend-dir! (string-append ido-dir chosen))
+              (begin
+                (editor-minibuffer-set-text! chosen)
+                (set! ido-user-cycled? #f)
+                (ido-refresh! #t)))))
        ((= n 0) #f)
        ((= n 1)
         (let ((only (car ido-matches)))
@@ -318,13 +326,22 @@
             (ido-accept-value!
              (if ido-file-mode? (string-append ido-dir only) only))))))
        (else
-        (let ((lcp (ido-common-prefix ido-matches)))
-          (if (> (string-length lcp) (string-length query))
+        (let ((lcp (ido-common-prefix ido-matches))
+              (chosen (ed-list-ref ido-matches ido-rotate-idx)))
+          (if (and (not ido-user-cycled?)
+                   (> (string-length lcp) (string-length query)))
               (begin
                 (editor-minibuffer-set-text! lcp)
                 (set! ido-user-cycled? #f)
                 (ido-refresh! #t))
-              #f))))))
+              (if (and ido-file-mode? (string-ends-with? chosen "/"))
+                  (ido-descend-dir! (string-append ido-dir chosen))
+                  (if (not (string-ci=? query chosen))
+                      (begin
+                        (editor-minibuffer-set-text! chosen)
+                        (set! ido-user-cycled? #f)
+                        (ido-refresh! #t))
+                      #f))))))))
    ;; Inline cursor navigation (keeps LEFT/RIGHT/C-p/C-n/C-r/C-s for candidate cycling)
    ((or (string=? key "C-a") (string=? key "HOME"))
     (editor-minibuffer-set-cursor! 0))

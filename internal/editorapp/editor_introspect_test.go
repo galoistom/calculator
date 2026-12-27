@@ -661,3 +661,35 @@ func TestForwardAndBackwardSexpCommands(t *testing.T) {
 	}
 	sendKeys(app, "q")
 }
+
+func TestIdoDiredTabDescendsMultipleSubdirs(t *testing.T) {
+	root := t.TempDir()
+	for _, sub := range []string{"alpha/nested", "beta"} {
+		if err := exec.Command("mkdir", "-p", filepath.Join(root, sub)).Run(); err != nil {
+			t.Fatalf("mkdir %s: %v", sub, err)
+		}
+	}
+	app := newIntrospectTestApp(t)
+	sess := app.Session()
+	evalIntrospectSource(t, app, "set-root-dir", `(editor-set-default-directory! "`+filepath.ToSlash(root)+`")`)
+
+	// Start dired (C-x d) with multiple subdirs (alpha/, beta/): TAB descends into selected dir even when n > 1.
+	sendKeys(app, "C-x", "d")
+	if !sess.Minibuffer().Active {
+		t.Fatalf("expected minibuffer active for C-x d")
+	}
+	// Cycle to second item or keep first: C-n moves to beta/, C-p back to alpha/, then TAB enters alpha/.
+	sendKeys(app, "C-n", "C-p", "TAB")
+	if !sess.Minibuffer().Active || !strings.Contains(sess.Minibuffer().Prompt, "alpha/") {
+		t.Fatalf("expected TAB to descend into alpha/, got active=%v prompt=%q", sess.Minibuffer().Active, sess.Minibuffer().Prompt)
+	}
+	// Another TAB enters nested/ (single match) or RET opens *dired* at alpha/.
+	sendKeys(app, "TAB")
+	if !sess.Minibuffer().Active || !strings.Contains(sess.Minibuffer().Prompt, "alpha/nested/") {
+		t.Fatalf("expected second TAB to descend into alpha/nested/, got prompt=%q", sess.Minibuffer().Prompt)
+	}
+	sendKeys(app, "RET")
+	if sess.ActiveBuffer().Name() != "*dired*" || !strings.Contains(sess.Message(), "nested") {
+		t.Fatalf("expected *dired* at nested/, got buf=%q msg=%q", sess.ActiveBuffer().Name(), sess.Message())
+	}
+}
