@@ -23,7 +23,7 @@ func indexValue(name string, v Expr) (int, error) {
 
 func registerVectors(env *Environment) {
 	for _, name := range []string{"vector", "vector?", "make-vector", "vector-length", "vector-ref", "vector-set!", "vector-copy", "vector->list", "list->vector"} {
-		env.Define(name, Action{name, func(args []Expr) (Expr, error) { return vectorOp(name, args) }})
+		env.Define(name, Action{name: name, arity: -1, f: func(args []Expr) (Expr, error) { return vectorOp(name, args) }})
 	}
 }
 

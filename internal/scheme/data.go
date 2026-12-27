@@ -62,7 +62,7 @@ func dataDeclarations(args []Expr) (Expr, error) {
 			return nil, fmt.Errorf("duplicate data binding %s", s.content)
 		}
 		seen[s.content] = true
-		fn := &dataProc{family: family, constructor: ctor, Action: Action{s.content, func(a []Expr) (Expr, error) {
+		fn := &dataProc{family: family, constructor: ctor, Action: Action{name: s.content, arity: n, f: func(a []Expr) (Expr, error) {
 			if len(a) != n {
 				return nil, fmt.Errorf("%s expects %d arguments", s.content, n)
 			}

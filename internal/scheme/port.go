@@ -145,7 +145,7 @@ func (s *ports) register(env *Environment) {
 		})
 	}
 	for _, name := range []string{"read", "read-char", "peek-char", "char-ready?"} {
-		env.Define(name, Action{name, func(args []Expr) (Expr, error) {
+		env.Define(name, Action{name: name, arity: -1, f: func(args []Expr) (Expr, error) {
 			p, err := s.selectPort(name, args, true)
 			if err != nil {
 				return nil, err

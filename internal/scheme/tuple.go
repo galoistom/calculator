@@ -23,8 +23,8 @@ func spread(v Expr) []Expr {
 }
 
 func registerTuples(env *Environment) {
-	env.Define("values", Action{"values", func(a []Expr) (Expr, error) { return pack(a), nil }})
-	env.Define("tuple", Action{"tuple", func(a []Expr) (Expr, error) { return &Tuple{a}, nil }})
+	env.Define("values", Action{name: "values", arity: -1, f: func(a []Expr) (Expr, error) { return pack(a), nil }})
+	env.Define("tuple", Action{name: "tuple", arity: -1, f: func(a []Expr) (Expr, error) { return &Tuple{a}, nil }})
 	primitive(env, "tuple?", 1, func(a []Expr) (Expr, error) { _, ok := a[0].(*Tuple); return truth(ok), nil })
 	primitive(env, "list->tuple", 1, func(a []Expr) (Expr, error) {
 		xs, err := unpack(a[0])

@@ -157,6 +157,10 @@ func DetectMode(name, path, firstLine string) string {
 		return "lsp-info-mode"
 	case name == "*Messages*":
 		return "messages-mode"
+	case name == "*Help*":
+		return "help-mode"
+	case strings.HasPrefix(name, "*stdlib:") && strings.HasSuffix(name, ".scm*"):
+		return "scheme-mode"
 	case name == "*scratch*":
 		return "scheme-mode"
 	}
@@ -615,6 +619,9 @@ func (h *SyntaxHighlighter) lexLine(text string, state uint16, emit bool) ([]Spa
 		state = lexStateNormal
 	case "git-log-mode":
 		h.lexGitLog(text, &sb)
+		state = lexStateNormal
+	case "help-mode":
+		h.lexHelp(text, &sb)
 		state = lexStateNormal
 	default:
 		return nil, lexStateNormal
@@ -3599,4 +3606,67 @@ func FindMatchingParen(buf *Buffer, point int, maxScanBytes int) (openOff, close
 		}
 	}
 	return origOff, -1, false
+}
+
+func (h *SyntaxHighlighter) lexHelp(text string, sb *spanBuilder) {
+	n := len(text)
+	if n == 0 {
+		return
+	}
+	cKey := h.styles.Color("keyword")
+	cFunc := h.styles.Color("function")
+	cType := h.styles.Color("type")
+	cCom := h.styles.Color("comment")
+
+	// Footer action bar: [RET / s: jump to source | q / ESC / C-g: close]
+	if strings.HasPrefix(text, "[") && strings.HasSuffix(text, "]") {
+		sb.add(0, n, cCom, AttrNone)
+		return
+	}
+
+	// Section headings like "Signature:", "Type:", "Keybindings:", "Documentation:", "Source:", "Current value:", "Behavior:".
+	for _, heading := range []string{
+		"Signature:", "Type:", "Keybindings:", "Documentation:",
+		"Source:", "Current value:", "Behavior:",
+	} {
+		if text == heading {
+			sb.add(0, n, cKey, AttrBold)
+			return
+		}
+	}
+
+	// Source file hyperlink line: indented "  path/to/file.ext:123" or "  stdlib/..."
+	if strings.HasPrefix(text, "  ") && !strings.HasPrefix(text, "  Accepts:") {
+		trimmed := strings.TrimSpace(text)
+		if trimmed != "" && !strings.Contains(trimmed, " ") &&
+			(strings.Contains(trimmed, ".scm") || strings.Contains(trimmed, ".go") ||
+				strings.Contains(trimmed, ".el") || strings.Contains(trimmed, ".org") ||
+				strings.Contains(trimmed, "/")) {
+			sb.add(2, n, cType, AttrUnderline)
+			return
+		}
+	}
+
+	// "  Accepts: ..." sub-label under Type:
+	if strings.HasPrefix(text, "  Accepts:") {
+		sb.add(2, len("  Accepts:"), cKey, AttrNone)
+		return
+	}
+
+	// Header line: "<name> is a ..." or "<key> runs the command <cmd> ..."
+	if idx := strings.Index(text, " is "); idx > 0 {
+		sb.add(0, idx, cFunc, AttrBold)
+		return
+	}
+	if idx := strings.Index(text, " runs the command "); idx > 0 {
+		sb.add(0, idx, cKey, AttrBold)
+		cmdStart := idx + len(" runs the command ")
+		cmdEnd := cmdStart
+		for cmdEnd < n && text[cmdEnd] != ' ' && text[cmdEnd] != '.' {
+			cmdEnd++
+		}
+		if cmdEnd > cmdStart {
+			sb.add(cmdStart, cmdEnd, cFunc, AttrBold)
+		}
+	}
 }

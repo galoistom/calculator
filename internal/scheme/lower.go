@@ -227,7 +227,7 @@ func (c *schemeCompiler) expandOne(ctx *compileContext, v Expr, trace expansionT
 							// The first macro parameter is a private reporting
 							// hook. Dynamic expansion leaves it disabled.
 							next.plan = &matchPlan{}
-							args[0] = Action{"report-match", next.reportMatch}
+							args[0] = Action{name: "report-match", arity: -1, f: next.reportMatch}
 						}
 					case "let", "and", "or":
 						derived, _ := c.derived.Lookup(macro.name)

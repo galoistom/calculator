@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -438,6 +439,7 @@ func newEditorApp(baseEnv *scheme.Environment, evalOut *bytes.Buffer, width, hei
 	app.registerCompletionPrimitives()
 	app.registerSchemeProcPrimitives()
 	app.registerMathPreviewPrimitives()
+	app.registerIntrospectPrimitives()
 
 	for _, path := range scheme.EditorSources {
 		chunk, _, err := loadEditorChunk(app.env, path)
@@ -1537,7 +1539,8 @@ func (a *EditorApp) registerPrimitives() {
 	okSym := scheme.NewSymbol("ok")
 
 	varPrim := func(name string, f func([]scheme.Expr) (scheme.Expr, error)) {
-		env.Define(name, scheme.NewAction(name, f))
+		_, file, line, _ := runtime.Caller(1)
+		env.Define(name, scheme.NewActionAt(name, f, file, line))
 	}
 
 	// --- Buffer primitives ---
@@ -4438,7 +4441,8 @@ func (a *EditorApp) registerFloatPrimitives() {
 	env := a.env
 
 	varPrim := func(name string, f func([]scheme.Expr) (scheme.Expr, error)) {
-		env.Define(name, scheme.NewAction(name, f))
+		_, file, line, _ := runtime.Caller(1)
+		env.Define(name, scheme.NewActionAt(name, f, file, line))
 	}
 
 	varPrim("editor-float-open!", func(args []scheme.Expr) (scheme.Expr, error) {
@@ -4726,7 +4730,8 @@ func (a *EditorApp) registerImagePrimitives() {
 	env := a.env
 
 	varPrim := func(name string, f func([]scheme.Expr) (scheme.Expr, error)) {
-		env.Define(name, scheme.NewAction(name, f))
+		_, file, line, _ := runtime.Caller(1)
+		env.Define(name, scheme.NewActionAt(name, f, file, line))
 	}
 
 	scheme.Primitive(env, "editor-image-buffer?", 0, func(_ []scheme.Expr) (scheme.Expr, error) {

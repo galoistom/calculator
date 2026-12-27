@@ -20,7 +20,7 @@ func gensym(args []Expr) (Expr, error) {
 func registerExpansion(env *Environment) {
 	registerSyntaxObjects(env)
 	registerSyntaxCase(env)
-	env.Define("gensym", Action{"gensym", gensym})
+	env.Define("gensym", Action{name: "gensym", arity: -1, f: gensym})
 	for _, name := range []string{"macroexpand-1", "macroexpand", "macroexpand-all"} {
 		env.Define(name, contextualAction{name, func(args []Expr, env *Environment) evalStep {
 			if len(args) != 1 {

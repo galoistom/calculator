@@ -211,7 +211,7 @@ func evalWithSyntax(args []Expr, env *Environment) evalStep {
 }
 
 func registerSyntaxCase(env *Environment) {
-	env.Define("raise-syntax-error", Action{"raise-syntax-error", func(xs []Expr) (Expr, error) {
+	env.Define("raise-syntax-error", Action{name: "raise-syntax-error", arity: -1, f: func(xs []Expr) (Expr, error) {
 		if len(xs) < 3 || len(xs) > 4 {
 			return nil, fmt.Errorf("raise-syntax-error expects a name, message, syntax and optional detail")
 		}

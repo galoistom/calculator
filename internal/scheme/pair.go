@@ -80,7 +80,7 @@ func registerPairs(env *Environment) {
 		"list-tail": 2, "list-ref": 2, "list-set!": 3,
 	}
 	for name, n := range arities {
-		env.Define(name, Action{name, func(args []Expr) (Expr, error) {
+		env.Define(name, Action{name: name, arity: -1, f: func(args []Expr) (Expr, error) {
 			if n >= 0 && len(args) != n {
 				return nil, fmt.Errorf("%s expects %d arguments", name, n)
 			}

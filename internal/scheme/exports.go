@@ -84,12 +84,19 @@ func ConstEqual(a, b Expr) bool {
 
 // NewAction constructs a named Go-backed Scheme procedure.
 func NewAction(name string, f func([]Expr) (Expr, error)) Action {
-	return Action{name: name, f: f}
+	file, line := captureCallerOrigin(2)
+	return Action{name: name, arity: -1, file: file, line: line, f: f}
+}
+
+// NewActionAt constructs a named Go-backed Scheme procedure with an explicit Go source location.
+func NewActionAt(name string, f func([]Expr) (Expr, error), file string, line int) Action {
+	return Action{name: name, arity: -1, file: normalizeSourcePath(file), line: line, f: f}
 }
 
 // Primitive defines a fixed-arity Go-backed procedure in env.
 func Primitive(env *Environment, name string, n int, f func([]Expr) (Expr, error)) {
-	primitive(env, name, n, f)
+	file, line := captureCallerOrigin(2)
+	primitiveAt(env, name, n, f, file, line)
 }
 
 // FormatValue formats a Scheme value for display output.

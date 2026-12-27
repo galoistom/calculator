@@ -1490,7 +1490,7 @@ func TestMachineStack(t *testing.T) {
 				}
 				var goDepth int
 				m := NewMachine(parseExpr(t, fmt.Sprintf(tc.code, n)), env)
-				env.Define("probe", Action{"probe", func([]Expr) (Expr, error) {
+				env.Define("probe", Action{name: "probe", arity: 0, f: func([]Expr) (Expr, error) {
 					goDepth = runtime.Callers(0, make([]uintptr, 4096))
 					if m.Depth() < n {
 						t.Fatalf("only %d machine frames at depth %d", m.Depth(), n)
@@ -1590,7 +1590,7 @@ func TestMachineContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	env.Define("stop", Action{"stop", func([]Expr) (Expr, error) { cancel(); return integer(0), nil }})
+	env.Define("stop", Action{name: "stop", arity: 0, f: func([]Expr) (Expr, error) { cancel(); return integer(0), nil }})
 	m := NewMachine(parseExpr(t, "(begin (stop) (error \"unreachable\"))"), env)
 	if _, err := m.RunContext(ctx); !errors.Is(err, context.Canceled) || !m.Done() {
 		t.Fatalf("expected cancellation, got %v", err)

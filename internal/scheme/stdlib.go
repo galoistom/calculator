@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 )
 
 var library fs.FS = os.DirFS(".")
@@ -21,6 +22,19 @@ func SetStdlibFS(fsys fs.FS) {
 // ReadStdlibFile reads a file from the configured stdlib filesystem.
 func ReadStdlibFile(path string) ([]byte, error) {
 	return fs.ReadFile(library, path)
+}
+
+// ListStdlibSCMFiles returns all embedded .scm file paths under stdlib sorted by path.
+func ListStdlibSCMFiles() []string {
+	var out []string
+	_ = fs.WalkDir(library, "stdlib", func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(path, ".scm") {
+			out = append(out, path)
+		}
+		return nil
+	})
+	slices.Sort(out)
+	return out
 }
 
 var typeExports = []string{"type-normalize", "type-unify", "type-subtype?"}
@@ -165,7 +179,12 @@ func loadFormsVM(env *Environment, path, source string) error {
 }
 
 func primitive(env *Environment, name string, n int, f func([]Expr) (Expr, error)) {
-	env.Define(name, Action{name, func(args []Expr) (Expr, error) {
+	file, line := captureCallerOrigin(2)
+	primitiveAt(env, name, n, f, file, line)
+}
+
+func primitiveAt(env *Environment, name string, n int, f func([]Expr) (Expr, error), file string, line int) {
+	env.Define(name, Action{name, n, file, line, func(args []Expr) (Expr, error) {
 		if len(args) != n {
 			return nil, fmt.Errorf("%s expects %d arguments", name, n)
 		}

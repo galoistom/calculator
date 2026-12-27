@@ -42,7 +42,7 @@ func (n Number) text(base int) string {
 
 func registerConversions(env *Environment) {
 	for _, name := range []string{"string->number", "number->string"} {
-		env.Define(name, Action{name, func(args []Expr) (Expr, error) {
+		env.Define(name, Action{name: name, arity: -1, f: func(args []Expr) (Expr, error) {
 			if len(args) < 1 || len(args) > 2 {
 				return nil, fmt.Errorf("%s expects one value and optional radix", name)
 			}

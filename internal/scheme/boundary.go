@@ -46,7 +46,7 @@ func (s boundarySites) install(plan Expr, execute bool) error {
 			return err
 		}
 		origin := source.origin
-		check := Action{"boundary", func(args []Expr) (Expr, error) {
+		check := Action{name: "boundary", arity: 1, f: func(args []Expr) (Expr, error) {
 			if len(args) != 1 {
 				return nil, fmt.Errorf("boundary expects one value")
 			}

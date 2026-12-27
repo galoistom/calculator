@@ -45,8 +45,11 @@ func (s Symbol) Print() string {
 }
 
 type Action struct {
-	name string
-	f    func([]Expr) (Expr, error)
+	name  string
+	arity int
+	file  string
+	line  int
+	f     func([]Expr) (Expr, error)
 }
 
 func (Action) exprNode() {}

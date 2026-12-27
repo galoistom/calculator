@@ -136,7 +136,7 @@ func registerNumbers(env *Environment) {
 		})
 	}
 	for _, name := range []string{"+", "-", "*", "/", "=", "<", "<=", ">", ">=", "max", "min"} {
-		env.Define(name, Action{name, func(args []Expr) (Expr, error) {
+		env.Define(name, Action{name: name, arity: -1, f: func(args []Expr) (Expr, error) {
 			if name == "+" && len(args) > 0 {
 				if _, ok := args[0].(*String); ok {
 					return appendStrings(args)

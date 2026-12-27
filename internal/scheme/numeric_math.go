@@ -13,7 +13,7 @@ func registerMath(env *Environment) {
 		"sqrt", "exp", "log", "ln", "sin", "cos", "tan", "asin", "acos", "arcsin", "arccos", "atan",
 		"expt", "pow", "c", "make-rectangular", "make-polar", "rationalize",
 	} {
-		env.Define(name, Action{name, func(args []Expr) (Expr, error) {
+		env.Define(name, Action{name: name, arity: -1, f: func(args []Expr) (Expr, error) {
 			binary := false
 			switch name {
 			case "expt", "pow", "c", "make-rectangular", "make-polar", "rationalize":

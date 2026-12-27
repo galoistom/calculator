@@ -52,8 +52,8 @@ func registerStrings(env *Environment) {
 		return fromCharacters(items)
 	})
 	strictSteps(env, "string", fromCharacters)
-	env.Define("make-string", Action{"make-string", makeString})
-	env.Define("string-append", Action{"string-append", appendStrings})
+	env.Define("make-string", Action{name: "make-string", arity: -1, f: makeString})
+	env.Define("string-append", Action{name: "string-append", arity: -1, f: appendStrings})
 	for name, n := range map[string]int{"string-length": 1, "string-ref": 2, "string-set!": 3, "substring": 3, "string-copy": 1, "string-fill!": 2, "string->list": 1} {
 		primitive(env, name, n, func(a []Expr) (Expr, error) {
 			s, ok := a[0].(*String)

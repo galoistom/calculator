@@ -180,22 +180,79 @@
 ;; ---------------------------------------------------------------------------
 
 (define describe-key-active #f)
+(define describe-key-brief #f)
 (define describe-key-seq null)
 
-(define (describe-key-report! seq target)
-  (set! describe-key-active #f)
-  (set! describe-key-seq null)
+(define (describe-key-keymap-source keys)
+  (let loop ((rest editor-minor-mode-keymaps))
+    (if (null? rest)
+        (let* ((mkm (alist-get editor-mode-keymaps editor-current-mode))
+               (mval (if mkm (keymap-lookup mkm keys) #f)))
+          (if (and mval (not (keymap-node? mval)))
+              (string-append "major mode map (" (editor->string editor-current-mode) ")")
+              "global keymap"))
+        (let* ((entry (car rest))
+               (name (car entry))
+               (spec (cdr entry))
+               (active? (car spec))
+               (km (cdr spec))
+               (val (if (and active? (active?))
+                        (keymap-lookup km keys)
+                        #f)))
+          (if (and val (not (keymap-node? val)))
+              (string-append "minor-mode/overlay keymap (" (editor->string name) ")")
+              (loop (cdr rest)))))))
+
+(define (describe-key-brief-message seq target)
   (cond
    ((not target)
     (if (printable-key? seq)
-        (editor-message! (string-append seq " runs self-insert-command"))
-        (editor-message! (string-append seq " is undefined"))))
+        (string-append seq " runs self-insert-command")
+        (string-append seq " is undefined")))
    (else
     (let* ((cmd (editor->string target))
            (doc (command-doc cmd)))
       (if (> (string-length doc) 0)
-          (editor-message! (string-append seq " runs the command " cmd " — " doc))
-          (editor-message! (string-append seq " runs the command " cmd)))))))
+          (string-append seq " runs the command " cmd " — " doc)
+          (string-append seq " runs the command " cmd))))))
+
+(define (describe-key-report! keys seq target)
+  (let ((brief? describe-key-brief)
+        (msg (describe-key-brief-message seq target)))
+    (set! describe-key-active #f)
+    (set! describe-key-brief #f)
+    (set! describe-key-seq null)
+    (if brief?
+        (editor-message! msg)
+        (let ((content
+               (cond
+                ((not target)
+                 (if (printable-key? seq)
+                     (string-append
+                      seq " runs self-insert-command (built-in text insertion).\n\n"
+                      "Behavior:\n"
+                      "  Inserts the typed character \"" seq "\" at point (repeated by prefix arg C-u).\n"
+                      "  Runs electric auto-pair in code/eshell modes when editor-auto-pair-enabled is #t,\n"
+                      "  then triggers 'post-self-insert hooks.\n\n"
+                      "Type:\n"
+                      "  (-> String Symbol) — accepts printable key String; mutates active buffer.\n\n"
+                      "[q / ESC / C-g: close]\n")
+                     (string-append
+                      seq " is undefined.\n\n"
+                      "[q / ESC / C-g: close]\n")))
+                (else
+                 (let ((cmd (editor->string target))
+                       (km-src (describe-key-keymap-source keys)))
+                   (string-append
+                    seq " runs the command " cmd " (found in " km-src ").\n\n"
+                    (describe-function-text cmd)))))))
+          (help-open-buffer! msg content)
+          (if target
+              (let ((meta (editor-describe-function (editor->string target))))
+                (help-set-source! (or (alist-get meta 'source-file) "")
+                                  (or (alist-get meta 'source-line) 0)))
+              #f)
+          (editor-message! msg)))))
 
 (define (describe-key-handle key)
   (let* ((seq (append describe-key-seq (list key)))
@@ -204,15 +261,23 @@
         (begin
           (set! describe-key-seq seq)
           (editor-message! (string-append "Describe key: " (join-key-sequence seq) " ")))
-        (describe-key-report! (join-key-sequence seq) target))))
+        (describe-key-report! seq (join-key-sequence seq) target))))
 
 (register-special-handler! 'describe-key (lambda () describe-key-active) describe-key-handle)
 
-(define-command 'describe-key "Display the command and documentation bound to a key sequence (C-h k / C-h c)."
+(define-command 'describe-key "Display keybinding, function signature, type, and documentation in *Help* (C-h k)."
   (lambda ()
     (set! describe-key-active #t)
+    (set! describe-key-brief #f)
     (set! describe-key-seq null)
     (editor-message! "Describe key: ")))
+
+(define-command 'describe-key-briefly "Display the command bound to a key sequence in the echo area (C-h c)."
+  (lambda ()
+    (set! describe-key-active #t)
+    (set! describe-key-brief #t)
+    (set! describe-key-seq null)
+    (editor-message! "Describe key briefly: ")))
 
 (define (format-flat-keymap title flat)
   (let loop ((rest flat) (lines (list (string-append title "\n"))))
@@ -254,15 +319,8 @@
                                        (keymap-flatten mkm ""))
                    ""))
            (gs (format-flat-keymap "Global Keybindings:" (keymap-flatten editor-global-keymap "")))
-           (content (string-append "=== Key Bindings (" mode-str ") ===\n\n" mins ms gs)))
-      (if (member "*Bindings*" (editor-list-buffers))
-          (editor-kill-buffer! "*Bindings*")
-          #f)
-      (editor-new-buffer! "*Bindings*" content)
-      (editor-set-read-only! #t)
-      (editor-buffer-start!)
-      (editor-init-mode!)
-      (editor-message! "Opened *Bindings*"))))
+           (content (string-append "=== Key Bindings (" mode-str ") ===\n\n" mins ms gs "[q / ESC / C-g: close]\n")))
+      (help-open-named-float! "*Bindings*" 'help-mode "Help" "Opened *Bindings*" content))))
 
 (define-command 'help-for-help "Open *Help* buffer listing keybindings and commands (C-h C-h / F1)."
   (lambda ()
@@ -286,15 +344,8 @@
                                                         "")
                                                     "\n")
                                      lines))))))
-           (content (string-append intro mins ms gs cmds)))
-      (if (member "*Help*" (editor-list-buffers))
-          (editor-kill-buffer! "*Help*")
-          #f)
-      (editor-new-buffer! "*Help*" content)
-      (editor-set-read-only! #t)
-      (editor-buffer-start!)
-      (editor-init-mode!)
-      (editor-message! "Opened *Help*"))))
+           (content (string-append intro mins ms gs cmds "\n[q / ESC / C-g: close]\n")))
+      (help-open-buffer! "Opened *Help*" content))))
 
 (define messages-prev-buffer #f)
 
@@ -332,7 +383,7 @@
 (global-set-key! "M-:" 'eval-expression)
 (global-set-key! "F1" 'help-for-help)
 (ch-set-key! "k" 'describe-key)
-(ch-set-key! "c" 'describe-key)
+(ch-set-key! "c" 'describe-key-briefly)
 (ch-set-key! "b" 'describe-bindings)
 (ch-set-key! "e" 'view-echo-area-messages)
 (ch-set-key! "C-h" 'help-for-help)

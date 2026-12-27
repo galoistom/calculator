@@ -1178,9 +1178,16 @@ func TestMathPreviewFrontendClearOneAndSpaceCancel(t *testing.T) {
 	// with its docstring WITHOUT cancelling the preview.
 	buf.SetPoint(bStart)
 	sendKeys(app, "C-h", "k", " ")
+	if !sess.FloatBufferVisible() || sess.ActiveBuffer().Name() != "*Help*" {
+		t.Fatalf("C-h k SPC expected floating *Help*, got visible=%v buf=%q", sess.FloatBufferVisible(), sess.ActiveBuffer().Name())
+	}
 	if msg := sess.Message(); !strings.Contains(msg, "math-preview-clear-at-point") || !strings.Contains(msg, "Clear the math preview overlay at point.") {
 		t.Fatalf("C-h k SPC while on overlay msg = %q, want math-preview-clear-at-point + docstring", msg)
 	}
+	if helpText := sess.ActiveBuffer().Text(); !strings.Contains(helpText, "math-preview-clear-at-point") || !strings.Contains(helpText, "Clear the math preview overlay at point.") {
+		t.Fatalf("C-h k SPC *Help* text missing expected details:\n%s", helpText)
+	}
+	sendKeys(app, "q")
 	if got := len(buf.MathOverlays()); got != 2 {
 		t.Fatalf("C-h k SPC cleared overlay: %+v", buf.MathOverlays())
 	}
@@ -1188,20 +1195,21 @@ func TestMathPreviewFrontendClearOneAndSpaceCancel(t *testing.T) {
 	if msg := sess.Message(); !strings.Contains(msg, "math-preview-clear-at-point") {
 		t.Fatalf("C-h k \"SPC\" while on overlay msg = %q, want math-preview-clear-at-point", msg)
 	}
+	sendKeys(app, "q")
 	if got := len(buf.MathOverlays()); got != 2 {
 		t.Fatalf("C-h k \"SPC\" cleared overlay: %+v", buf.MathOverlays())
 	}
 
 	// C-h b while cursor sits on active preview lists Active Minor / Overlay Bindings and math-preview-clear-at-point.
 	sendKeys(app, "C-h", "b")
-	if sess.ActiveBuffer().Name() != "*Bindings*" {
-		t.Fatalf("C-h b active buffer = %q, want *Bindings*", sess.ActiveBuffer().Name())
+	if !sess.FloatBufferVisible() || sess.ActiveBuffer().Name() != "*Bindings*" {
+		t.Fatalf("C-h b active buffer = %q (float=%v), want floating *Bindings*", sess.ActiveBuffer().Name(), sess.FloatBufferVisible())
 	}
 	bindingsText := sess.ActiveBuffer().Text()
 	if !strings.Contains(bindingsText, "Active Minor / Overlay Bindings") || !strings.Contains(bindingsText, "math-preview-clear-at-point") {
 		t.Fatalf("*Bindings* while on active overlay missing minor-mode section:\n%s", bindingsText)
 	}
-	evalFrontendScheme(t, app, `(begin (editor-switch-buffer! "clear-one.org") (editor-init-mode!) (editor-kill-buffer! "*Bindings*"))`)
+	sendKeys(app, "q")
 	buf = sess.ActiveBuffer()
 
 	// Pressing " " now cancels ONLY $b$ (leaving $a$ intact) -> C-h k + " " reports self-insert-command!
@@ -1214,12 +1222,13 @@ func TestMathPreviewFrontendClearOneAndSpaceCancel(t *testing.T) {
 	if msg := sess.Message(); !strings.Contains(msg, "self-insert-command") {
 		t.Fatalf("C-h k SPC after clearing overlay msg = %q, want self-insert-command", msg)
 	}
+	sendKeys(app, "q")
 	// C-h b off overlay must NOT show Active Minor / Overlay Bindings.
 	sendKeys(app, "C-h", "b")
 	if strings.Contains(sess.ActiveBuffer().Text(), "Active Minor / Overlay Bindings") {
 		t.Fatalf("*Bindings* off overlay unexpectedly showed Active Minor / Overlay Bindings:\n%s", sess.ActiveBuffer().Text())
 	}
-	evalFrontendScheme(t, app, `(begin (editor-switch-buffer! "clear-one.org") (editor-init-mode!) (editor-kill-buffer! "*Bindings*"))`)
+	sendKeys(app, "q")
 	buf = sess.ActiveBuffer()
 
 	// Restore both overlays before modal isolation checks.
@@ -1275,6 +1284,7 @@ func TestMathPreviewFrontendClearOneAndSpaceCancel(t *testing.T) {
 	if msg := sess.Message(); !strings.Contains(msg, "self-insert-command") {
 		t.Fatalf("C-h k SPC at ov.End msg = %q, want self-insert-command", msg)
 	}
+	sendKeys(app, "q")
 	sendKeys(app, " ")
 	wantAfterEnd := "Alpha $a$  middle $b$ omega\n"
 	if buf.Text() != wantAfterEnd {
@@ -1295,6 +1305,7 @@ func TestMathPreviewFrontendClearOneAndSpaceCancel(t *testing.T) {
 	if msg := sess.Message(); !strings.Contains(msg, "self-insert-command") {
 		t.Fatalf("C-h k SPC inside revealed overlay msg = %q, want self-insert-command", msg)
 	}
+	sendKeys(app, "q")
 	sendKeys(app, " ")
 	if !strings.Contains(buf.Text(), "$ a$") {
 		t.Fatalf("Space inside revealed overlay text = %q, want $ a$", buf.Text())
@@ -1311,6 +1322,7 @@ func TestMathPreviewFrontendClearOneAndSpaceCancel(t *testing.T) {
 	if msg := sess.Message(); !strings.Contains(msg, "self-insert-command") {
 		t.Fatalf("C-h k SPC with clear-on-space=#f msg = %q, want self-insert-command", msg)
 	}
+	sendKeys(app, "q")
 	sendKeys(app, " ")
 	if !strings.HasPrefix(buf.Text(), "Alpha  $a$") {
 		t.Fatalf("Space with clear-on-space=#f text = %q, want prefix 'Alpha  $a$'", buf.Text())

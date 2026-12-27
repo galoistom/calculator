@@ -175,8 +175,11 @@ func TestIntrospectWhichKeyBuffersAndQuit(t *testing.T) {
 	app := newIntrospectTestApp(t)
 	sess := app.Session()
 
-	// C-h ? opens *Which-Key* in a split window.
+	// C-h ? opens *Which-Key* in a centered floating popup buffer.
 	sendKeys(app, "C-h", "?")
+	if !sess.FloatBufferVisible() {
+		t.Fatalf("expected *Which-Key* to open as a floating buffer")
+	}
 	if got := sess.ActiveBuffer().Name(); got != "*Which-Key*" {
 		t.Fatalf("expected active buffer *Which-Key*, got %q (msg=%q)", got, sess.Message())
 	}
@@ -187,17 +190,20 @@ func TestIntrospectWhichKeyBuffersAndQuit(t *testing.T) {
 	if !strings.Contains(wkText, "C-c -> +prefix") || !strings.Contains(wkText, "C-x -> +prefix") {
 		t.Fatalf("expected top-level prefixes in *Which-Key*, got:\n%s", wkText)
 	}
-	if len(sess.Windows()) < 2 {
-		t.Fatalf("expected *Which-Key* to open in a split window, got %d windows", len(sess.Windows()))
+	if len(sess.Windows()) != 1 {
+		t.Fatalf("expected 1 tiled window under floating *Which-Key*, got %d windows", len(sess.Windows()))
 	}
 
-	// q closes *Which-Key* cleanly back to *scratch*.
+	// q closes *Which-Key* float cleanly back to *scratch*.
 	sendKeys(app, "q")
+	if sess.FloatBufferVisible() {
+		t.Fatalf("expected q to close floating *Which-Key*")
+	}
 	if got := sess.ActiveBuffer().Name(); got != "*scratch*" {
 		t.Fatalf("expected q to return to *scratch*, got %q", got)
 	}
 	if len(sess.Windows()) != 1 {
-		t.Fatalf("expected q to delete created split window, got %d windows", len(sess.Windows()))
+		t.Fatalf("expected 1 window after closing float, got %d windows", len(sess.Windows()))
 	}
 
 	// which-key-show-prefix prompt.
@@ -285,7 +291,7 @@ func TestIntrospectDescribeCommandVariableAndSymbol(t *testing.T) {
 	if got := sess.ActiveBuffer().Name(); got != "*Help*" {
 		t.Fatalf("expected *Help* after C-h o, got %q", got)
 	}
-	if !strings.Contains(sess.ActiveBuffer().Text(), "=== Variable: lsp-auto-start ===") {
+	if !strings.Contains(sess.ActiveBuffer().Text(), "lsp-auto-start is a customizable variable.") {
 		t.Fatalf("expected variable section in *Help*, got:\n%s", sess.ActiveBuffer().Text())
 	}
 	sendKeys(app, "q")
@@ -339,13 +345,21 @@ func TestMinorModeKeymapLayerPrecedenceAndIntrospection(t *testing.T) {
 
 	// 4. C-h k / C-h b / C-h f reflect active minor-mode bindings, and dispatching C-c x / C-c w v works.
 	sendKeys(app, "C-h", "k", "C-c", "x")
-	if !strings.Contains(sess.Message(), "test-minor-prefix-cmd") {
-		t.Fatalf("C-h k C-c x msg = %q, want test-minor-prefix-cmd", sess.Message())
+	if !sess.FloatBufferVisible() {
+		t.Fatalf("expected C-h k C-c x to open floating *Help*")
 	}
+	if !strings.Contains(sess.Message(), "test-minor-prefix-cmd") || !strings.Contains(sess.ActiveBuffer().Text(), "test-minor-prefix-cmd") {
+		t.Fatalf("C-h k C-c x msg=%q text=%q, want test-minor-prefix-cmd", sess.Message(), sess.ActiveBuffer().Text())
+	}
+	sendKeys(app, "q")
 	sendKeys(app, "C-h", "k", "C-c", "w", "v")
-	if !strings.Contains(sess.Message(), "split-window-right") {
-		t.Fatalf("C-h k C-c w v msg = %q, want split-window-right", sess.Message())
+	if !sess.FloatBufferVisible() {
+		t.Fatalf("expected C-h k C-c w v to open floating *Help*")
 	}
+	if !strings.Contains(sess.Message(), "split-window-right") || !strings.Contains(sess.ActiveBuffer().Text(), "split-window-right") {
+		t.Fatalf("C-h k C-c w v msg=%q text=%q, want split-window-right", sess.Message(), sess.ActiveBuffer().Text())
+	}
+	sendKeys(app, "q")
 	sendKeys(app, "C-c", "x")
 	if got := exprString(evalIntrospectSource(t, app, "ran-minor-prefix", `(editor->string test-minor-ran)`)); got != "minor-prefix" {
 		t.Fatalf("dispatch C-c x ran = %q, want minor-prefix", got)
@@ -367,4 +381,188 @@ func TestMinorModeKeymapLayerPrecedenceAndIntrospection(t *testing.T) {
 		t.Fatalf("expected which-key C-c x to disappear when minor mode is inactive")
 	}
 	evalIntrospectSource(t, app, "minor-cleanup", `(set! editor-current-mode 'text-mode)`)
+}
+
+func TestIntrospectDescribeAllFunctionsAndFloatingHelp(t *testing.T) {
+	app := newIntrospectTestApp(t)
+	sess := app.Session()
+	buf := sess.ActiveBuffer()
+
+	// 1. Describe a non-command Scheme procedure (map) and a Go editor primitive (editor-insert!).
+	mapText := exprString(evalIntrospectSource(t, app, "desc-map", `(describe-function-text 'map)`))
+	for _, want := range []string{
+		"map is a",
+		"Signature:",
+		"Type:",
+		"Accepts:",
+		"Procedure",
+	} {
+		if !strings.Contains(mapText, want) {
+			t.Fatalf("describe-function-text 'map missing %q:\n%s", want, mapText)
+		}
+	}
+
+	insText := exprString(evalIntrospectSource(t, app, "desc-ins", `(describe-function-text 'editor-insert!)`))
+	for _, want := range []string{
+		"editor-insert! is a built-in primitive",
+		"(-> (U String (Pair Integer String)) Symbol)",
+		"Accepts:",
+	} {
+		if !strings.Contains(insText, want) {
+			t.Fatalf("describe-function-text 'editor-insert! missing %q:\n%s", want, insText)
+		}
+	}
+
+	// 2. Symbol-at-point prioritization in C-h f: put "(editor-insert! \"x\")" and place cursor on editor-insert!.
+	buf.Delete(0, buf.Len())
+	buf.Insert(0, "(editor-insert! \"x\")\n")
+	buf.SetPoint(2)
+	sendKeys(app, "C-h", "f")
+	if !sess.Minibuffer().Active {
+		t.Fatalf("expected minibuffer active for C-h f")
+	}
+	if !strings.Contains(sess.Minibuffer().Prompt, "editor-insert!") {
+		t.Fatalf("expected default symbol-at-point in C-h f prompt, got %q", sess.Minibuffer().Prompt)
+	}
+	// Pressing RET immediately selects the prioritized symbol at point!
+	sendKeys(app, "RET")
+	if !sess.FloatBufferVisible() || sess.ActiveBuffer().Name() != "*Help*" {
+		t.Fatalf("expected floating *Help* after C-h f RET, got visible=%v buf=%q", sess.FloatBufferVisible(), sess.ActiveBuffer().Name())
+	}
+	if !strings.Contains(sess.ActiveBuffer().Text(), "editor-insert! is a built-in primitive") {
+		t.Fatalf("expected editor-insert! docs in *Help*, got:\n%s", sess.ActiveBuffer().Text())
+	}
+	// ESC closes floating *Help*.
+	sendKeys(app, "ESC")
+	if sess.FloatBufferVisible() {
+		t.Fatalf("expected ESC to close floating *Help*")
+	}
+
+	// 3. C-h c (describe-key-briefly) echoes without opening floating *Help*.
+	sendKeys(app, "C-h", "c", "C-x", "C-f")
+	if sess.FloatBufferVisible() {
+		t.Fatalf("C-h c should not open floating *Help*")
+	}
+	if !strings.Contains(sess.Message(), "ido-find-file") {
+		t.Fatalf("C-h c C-x C-f msg = %q, want ido-find-file", sess.Message())
+	}
+
+	// 4. C-h k opens centered floating *Help* with keymap source, signature, type, and doc; C-g closes it.
+	sendKeys(app, "C-h", "k", "C-x", "C-f")
+	if !sess.FloatBufferVisible() || sess.ActiveBuffer().Name() != "*Help*" {
+		t.Fatalf("C-h k expected floating *Help*, got visible=%v buf=%q", sess.FloatBufferVisible(), sess.ActiveBuffer().Name())
+	}
+	helpText := sess.ActiveBuffer().Text()
+	for _, want := range []string{
+		"C-x C-f runs the command ido-find-file",
+		"(found in global keymap)",
+		"Signature:",
+		"Type:",
+		"Documentation:",
+	} {
+		if !strings.Contains(helpText, want) {
+			t.Fatalf("C-h k *Help* missing %q:\n%s", want, helpText)
+		}
+	}
+	sendKeys(app, "C-g")
+	if sess.FloatBufferVisible() {
+		t.Fatalf("expected C-g to close floating *Help*")
+	}
+
+	// 5. F1 / C-h C-h opens floating *Help* and q closes it.
+	sendKeys(app, "F1")
+	if !sess.FloatBufferVisible() || sess.ActiveBuffer().Name() != "*Help*" {
+		t.Fatalf("F1 expected floating *Help*, got visible=%v buf=%q", sess.FloatBufferVisible(), sess.ActiveBuffer().Name())
+	}
+	sendKeys(app, "q")
+	if sess.FloatBufferVisible() {
+		t.Fatalf("expected q to close floating F1 *Help*")
+	}
+
+	// 6. C-h f * RET should not exceed step budget and should describe '*'.
+	buf.Delete(0, buf.Len())
+	buf.SetPoint(0)
+	sendKeys(app, "C-h", "f")
+	if !sess.Minibuffer().Active {
+		t.Fatalf("C-h f failed to open minibuffer, msg=%q", sess.Message())
+	}
+	sendKeys(app, "*")
+	if !sess.Minibuffer().Active {
+		t.Fatalf("C-h f * exited minibuffer unexpectedly, msg=%q", sess.Message())
+	}
+	sendKeys(app, "RET")
+	if !sess.FloatBufferVisible() || sess.ActiveBuffer().Name() != "*Help*" {
+		t.Fatalf("C-h f * RET expected floating *Help*, got visible=%v buf=%q msg=%q", sess.FloatBufferVisible(), sess.ActiveBuffer().Name(), sess.Message())
+	}
+	sendKeys(app, "q")
+
+	// 7. C-h f -> RET jumps into Go primitive source (editor-insert!) and Scheme source (describe-function-text).
+	sendKeys(app, "C-h", "f")
+	sendText(app, "editor-insert!")
+	sendKeys(app, "RET")
+	if !sess.FloatBufferVisible() || sess.ActiveBuffer().Name() != "*Help*" {
+		t.Fatalf("expected floating *Help* for editor-insert!, got visible=%v buf=%q", sess.FloatBufferVisible(), sess.ActiveBuffer().Name())
+	}
+	insHelp := sess.ActiveBuffer().Text()
+	if !strings.Contains(insHelp, "Source:\n  ") || !strings.Contains(insHelp, "editor_bridge.go:") || !strings.Contains(insHelp, "RET / s: jump to source") {
+		t.Fatalf("expected Source section with Go file:line + jump hint in *Help*, got:\n%s", insHelp)
+	}
+	// Verify help-mode highlights the Source link line with underline + type color.
+	hl := editor.NewSyntaxHighlighter("help-mode", app.styles)
+	linkLineIdx := -1
+	linkLine := ""
+	for idx, ln := range strings.Split(insHelp, "\n") {
+		if strings.Contains(ln, "editor_bridge.go:") {
+			linkLineIdx = idx
+			linkLine = ln
+			break
+		}
+	}
+	spans := hl.HighlightLine(sess.ActiveBuffer(), linkLineIdx, linkLine)
+	hasLinkStyle := false
+	for _, sp := range spans {
+		if (sp.Attr&editor.AttrUnderline) != 0 && sp.FG == app.styles.Color("type") {
+			hasLinkStyle = true
+			break
+		}
+	}
+	if !hasLinkStyle {
+		t.Fatalf("expected underlined link highlight for %q, got spans=%+v", linkLine, spans)
+	}
+	sendKeys(app, "RET")
+	if sess.FloatBufferVisible() {
+		t.Fatalf("expected RET in *Help* to close float and jump to source")
+	}
+	if !strings.HasSuffix(sess.ActiveBuffer().Path(), "internal/editorapp/editor_bridge.go") &&
+		!strings.HasSuffix(sess.ActiveBuffer().Name(), "editor_bridge.go") {
+		t.Fatalf("expected jump to editor_bridge.go, got buf name=%q path=%q", sess.ActiveBuffer().Name(), sess.ActiveBuffer().Path())
+	}
+	lineIdx, _ := sess.ActiveBuffer().OffsetToLineCol(sess.ActiveBuffer().Point())
+	lineStart, lineEnd := sess.ActiveBuffer().LineBounds(lineIdx)
+	if lineText := sess.ActiveBuffer().ReadAt(lineStart, lineEnd-lineStart); !strings.Contains(lineText, "editor-insert!") {
+		t.Fatalf("expected cursor on editor-insert! registration line, got line %d: %q", lineIdx+1, lineText)
+	}
+
+	// 8. C-h F (find-function) jumps directly into Scheme source (describe-function-text) and activates scheme-mode.
+	sendKeys(app, "C-h", "F")
+	sendText(app, "describe-function-text")
+	sendKeys(app, "RET")
+	if sess.FloatBufferVisible() {
+		t.Fatalf("expected find-function not to leave float open")
+	}
+	if !strings.Contains(sess.ActiveBuffer().Name(), "describe.scm") &&
+		!strings.Contains(sess.ActiveBuffer().Path(), "describe.scm") {
+		t.Fatalf("expected jump to describe.scm, got buf name=%q path=%q", sess.ActiveBuffer().Name(), sess.ActiveBuffer().Path())
+	}
+	if gotMode := exprString(evalIntrospectSource(t, app, "chk-scheme-mode", `(editor->string editor-current-mode)`)); gotMode != "scheme-mode" {
+		t.Fatalf("expected scheme-mode after jumping into describe.scm, got %q", gotMode)
+	}
+	if mode := editor.DetectMode("*stdlib:stdlib/editor/describe.scm*", "", ""); mode != "scheme-mode" {
+		t.Fatalf("DetectMode for embedded stdlib buffer = %q, want scheme-mode", mode)
+	}
+	sLine, _ := sess.ActiveBuffer().OffsetToLineCol(sess.ActiveBuffer().Point())
+	sStart, sEnd := sess.ActiveBuffer().LineBounds(sLine)
+	if sText := sess.ActiveBuffer().ReadAt(sStart, sEnd-sStart); !strings.Contains(sText, "(define (describe-function-text") {
+		t.Fatalf("expected cursor on (define (describe-function-text ...), got line %d: %q", sLine+1, sText)
+	}
 }

@@ -46,10 +46,10 @@ func (c *schemeCompiler) rewrite(code Expr, env *Environment, surface, execute b
 			return finish(nil, err)
 		}
 	}
-	tag := Action{"optimizer-tag", func(xs []Expr) (Expr, error) {
+	tag := Action{name: "optimizer-tag", arity: -1, f: func(xs []Expr) (Expr, error) {
 		return a.tags[xs[0].(*Pair)], nil
 	}}
-	guard := Action{"optimizer-guard", func(xs []Expr) (Expr, error) {
+	guard := Action{name: "optimizer-guard", arity: -1, f: func(xs []Expr) (Expr, error) {
 		if !execute || xs[0] == code {
 			return xs[1], nil
 		}

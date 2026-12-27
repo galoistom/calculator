@@ -3,6 +3,7 @@
 
 (define which-key-enabled #t)
 (define which-key-prev-buffer #f)
+(define which-key-prev-mode #f)
 (define which-key-created-split? #f)
 
 (define-command 'which-key-mode "Toggle which-key prefix hints."
@@ -113,47 +114,52 @@
 (define (which-key-show-buffer! title content)
   (let ((cur (editor-buffer-name)))
     (if (and (not (string=? cur "*Which-Key*"))
-             (not (string=? cur "*Help*")))
-        (set! which-key-prev-buffer cur)
+             (not (string=? cur "*Help*"))
+             (not (string=? cur "*Bindings*")))
+        (begin
+          (set! which-key-prev-buffer cur)
+          (set! which-key-prev-mode editor-current-mode))
         #f))
-  (if (= (editor-window-count) 1)
-      (if (editor-split-below!)
-          (begin
-            (set! which-key-created-split? #t)
-            (editor-other-window! 1))
-          (set! which-key-created-split? #f))
-      #f)
-  (if (member "*Which-Key*" (editor-list-buffers))
-      (begin
-        (editor-switch-buffer! "*Which-Key*")
-        (editor-set-read-only! #f)
-        (editor-delete! 0 (editor-buffer-len))
-        (editor-insert! content))
-      (editor-new-buffer! "*Which-Key*" content))
+  (editor-float-buffer-open! "*Which-Key*" title)
+  (editor-set-read-only! #f)
+  (editor-delete! 0 (editor-buffer-len))
+  (editor-insert! content)
   (editor-set-read-only! #t)
   (editor-buffer-start!)
   (set! editor-current-mode 'which-key-mode)
   (editor-mode-name! "Which-Key")
   (editor-message! title))
 
-(define-command 'which-key-quit-window "Close *Which-Key* buffer/window (q)."
+(define-command 'which-key-quit-window "Close *Which-Key* popup window (q)."
   (lambda ()
-    (cond
-     ((and which-key-created-split? (> (editor-window-count) 1))
-      (set! which-key-created-split? #f)
-      (editor-delete-window!)
-      (editor-init-mode!))
-     ((and which-key-prev-buffer (member which-key-prev-buffer (editor-list-buffers)))
-      (editor-switch-buffer! which-key-prev-buffer)
-      (editor-init-mode!))
-     (else
-      (editor-kill-buffer! (editor-buffer-name))
-      (editor-init-mode!)))
+    (if (editor-float-buffer-visible?)
+        (begin
+          (editor-float-buffer-close!)
+          (if which-key-prev-mode
+              (begin
+                (set! editor-current-mode which-key-prev-mode)
+                (editor-mode-name! (editor->string which-key-prev-mode)))
+              (editor-init-mode!)))
+        (cond
+         ((and which-key-created-split? (> (editor-window-count) 1))
+          (set! which-key-created-split? #f)
+          (editor-delete-window!)
+          (editor-init-mode!))
+         ((and which-key-prev-buffer (member which-key-prev-buffer (editor-list-buffers)))
+          (editor-switch-buffer! which-key-prev-buffer)
+          (editor-init-mode!))
+         (else
+          (editor-kill-buffer! (editor-buffer-name))
+          (editor-init-mode!))))
     (editor-message! "")))
 
 (mode-set-key! 'which-key-mode "q" 'which-key-quit-window)
+(mode-set-key! 'which-key-mode "ESC" 'which-key-quit-window)
+(mode-set-key! 'which-key-mode "C-g" 'which-key-quit-window)
 (mode-set-key! 'which-key-mode "n" 'next-line)
+(mode-set-key! 'which-key-mode "j" 'next-line)
 (mode-set-key! 'which-key-mode "p" 'previous-line)
+(mode-set-key! 'which-key-mode "k" 'previous-line)
 
 (define (which-key-show-prefix-for! prefix)
   (let* ((trimmed (string-trim (editor->string prefix)))
