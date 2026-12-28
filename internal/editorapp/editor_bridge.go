@@ -1172,6 +1172,20 @@ func (a *EditorApp) OpenInitialFile(path string) error {
 		return nil
 	}
 	path = editor.ExpandUserPath(path)
+	if fi, statErr := os.Stat(path); statErr == nil && fi.IsDir() {
+		absDir, absErr := filepath.Abs(path)
+		if absErr != nil {
+			absDir = path
+		}
+		if _, err := a.callSchemeFunc("dired-open-dir!", []scheme.Expr{scheme.NewString(absDir)}, a.stepBudget); err != nil {
+			return err
+		}
+		if a.session.FindBuffer("*scratch*") != nil && len(a.session.Buffers()) > 1 {
+			a.session.KillBuffer("*scratch*")
+		}
+		a.refreshParenHighlights()
+		return nil
+	}
 	buf, err := a.session.OpenFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -1282,10 +1296,63 @@ func runVMWithBudget(vm *scheme.VM, budget int) (scheme.Expr, error) {
 	return vm.Result()
 }
 
+func isTypedDirectiveLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if strings.HasPrefix(trimmed, ";") {
+		trimmed = strings.TrimSpace(strings.TrimLeft(trimmed, ";"))
+	}
+	return trimmed == "#typed" || strings.HasPrefix(trimmed, "#typed ") || strings.HasPrefix(trimmed, "#typed\t")
+}
+
+func hasTypedHeader(source string) bool {
+	lines := strings.SplitN(source, "\n", 10)
+	checked := 0
+	for _, ln := range lines {
+		trimmed := strings.TrimSpace(ln)
+		if trimmed == "" {
+			continue
+		}
+		if isTypedDirectiveLine(trimmed) {
+			return true
+		}
+		checked++
+		if !strings.HasPrefix(trimmed, ";") || checked >= 5 {
+			break
+		}
+	}
+	return false
+}
+
+func stripTypedHeaderForParse(source string) string {
+	lines := strings.Split(source, "\n")
+	changed := false
+	checked := 0
+	for i, ln := range lines {
+		trimmed := strings.TrimSpace(ln)
+		if trimmed == "" {
+			continue
+		}
+		if isTypedDirectiveLine(trimmed) && !strings.HasPrefix(trimmed, ";") {
+			lines[i] = ";" + strings.Repeat(" ", max(0, len(ln)-1))
+			changed = true
+			break
+		}
+		checked++
+		if !strings.HasPrefix(trimmed, ";") || checked >= 5 {
+			break
+		}
+	}
+	if !changed {
+		return source
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (a *EditorApp) evalVMSource(source string, budget int) scheme.Expr {
 	if a.evalOut != nil {
 		a.evalOut.Reset()
 	}
+	source = stripTypedHeaderForParse(source)
 	chunk, err := scheme.CompileSource("<minibuffer>", source, a.env)
 	if err != nil {
 		return scheme.MakeList(scheme.NewSymbol("error"), scheme.NewString(err.Error()))
@@ -1339,6 +1406,7 @@ func (a *EditorApp) typeCheckActiveBuffer() scheme.Expr {
 }
 
 func (a *EditorApp) typeCheckSource(file, source string) scheme.Expr {
+	source = stripTypedHeaderForParse(source)
 	forms, line, col, err := scheme.ParseSequenceWithPos(file, source)
 	if err != nil {
 		return scheme.MakeList(scheme.NewSymbol("error"), scheme.Integer(line), scheme.Integer(col), scheme.NewString(err.Error()))
@@ -3102,6 +3170,17 @@ func (a *EditorApp) registerPrimitives() {
 	})
 
 	// --- Fast scheme.VM Eval & Live Typed Scheme Diagnostics ---
+	scheme.Primitive(env, "editor-scheme-typed-header?", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
+		b := a.session.ActiveBuffer()
+		if b == nil {
+			return scheme.Boolean(false), nil
+		}
+		n := b.Len()
+		if n > 512 {
+			n = 512
+		}
+		return scheme.Truth(hasTypedHeader(b.ReadAt(0, n))), nil
+	})
 	varPrim("editor-eval-vm", func(args []scheme.Expr) (scheme.Expr, error) {
 		if len(args) < 1 || len(args) > 2 {
 			return nil, fmt.Errorf("editor-eval-vm expects 1 or 2 arguments")

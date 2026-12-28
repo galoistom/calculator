@@ -144,7 +144,7 @@ func TestEditorFilesBuffersAndAutoTypeCheckOnSave(t *testing.T) {
 	dir := t.TempDir()
 	scmPath := filepath.Join(dir, "demo.scm")
 	txtPath := filepath.Join(dir, "notes.txt")
-	if err := os.WriteFile(scmPath, []byte("(+ 1 2)\n"), 0o644); err != nil {
+	if err := os.WriteFile(scmPath, []byte("#typed\n(+ 1 2)\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(txtPath, []byte("plain notes\n"), 0o644); err != nil {
@@ -168,7 +168,7 @@ func TestEditorFilesBuffersAndAutoTypeCheckOnSave(t *testing.T) {
 	}
 
 	// Append a valid typed expression and save via C-x C-s.
-	sendKeys(app, "C-n")
+	sendKeys(app, "C-n", "C-n")
 	sendText(app, "(ann 42 Integer)\r")
 	sendKeys(app, "C-x", "C-s")
 
@@ -176,7 +176,7 @@ func TestEditorFilesBuffersAndAutoTypeCheckOnSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(savedBytes) != "(+ 1 2)\n(ann 42 Integer)\n" {
+	if string(savedBytes) != "#typed\n(+ 1 2)\n(ann 42 Integer)\n" {
 		t.Fatalf("saved file content = %q", string(savedBytes))
 	}
 	if sess.ActiveBuffer().Dirty() {

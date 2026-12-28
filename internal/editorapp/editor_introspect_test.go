@@ -1,6 +1,7 @@
 package editorapp
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -691,5 +692,82 @@ func TestIdoDiredTabDescendsMultipleSubdirs(t *testing.T) {
 	sendKeys(app, "RET")
 	if sess.ActiveBuffer().Name() != "*dired*" || !strings.Contains(sess.Message(), "nested") {
 		t.Fatalf("expected *dired* at nested/, got buf=%q msg=%q", sess.ActiveBuffer().Name(), sess.Message())
+	}
+}
+
+func TestSchemeTypedHeaderOptInOnSave(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Plain Scheme extension file (no #typed header) skips type-check on save.
+	plainPath := filepath.Join(dir, "my-fill.scm")
+	plainSrc := "(define (f) (editor-replace-range! 0 0 \"x\"))\n"
+	if err := os.WriteFile(plainPath, []byte(plainSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app1 := newIntrospectTestApp(t)
+	if err := app1.OpenInitialFile(plainPath); err != nil {
+		t.Fatal(err)
+	}
+	sess1 := app1.Session()
+	sendKeys(app1, "C-x", "C-s")
+	if strings.Contains(sess1.Message(), "Type error") {
+		t.Fatalf("plain .scm without #typed should skip type-check on save, got %q", sess1.Message())
+	}
+
+	// 2. File starting with #typed runs type-check on save and still supports C-c C-e (eval-buffer).
+	typedPath := filepath.Join(dir, "typed.scm")
+	typedSrc := "#typed\n(define (add1 x) (+ x 1))\n(add1 41)\n"
+	if err := os.WriteFile(typedPath, []byte(typedSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app2 := newIntrospectTestApp(t)
+	if err := app2.OpenInitialFile(typedPath); err != nil {
+		t.Fatal(err)
+	}
+	sess2 := app2.Session()
+	sendKeys(app2, "C-x", "C-s")
+	if !strings.Contains(sess2.Message(), "Saved ") || !strings.Contains(sess2.Message(), "Type: Number") {
+		t.Fatalf("expected #typed file save to include Type: Number, got %q", sess2.Message())
+	}
+	sendKeys(app2, "C-c", "C-e")
+	if !strings.Contains(sess2.Message(), "=> 42") {
+		t.Fatalf("expected C-c C-e on #typed file to eval => 42, got %q", sess2.Message())
+	}
+
+	// 3. Invalid #typed file (using ;; #typed) reports Type error on save.
+	badTypedPath := filepath.Join(dir, "bad_typed.scm")
+	badTypedSrc := ";; #typed\n(ann 42 String)\n"
+	if err := os.WriteFile(badTypedPath, []byte(badTypedSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app3 := newIntrospectTestApp(t)
+	if err := app3.OpenInitialFile(badTypedPath); err != nil {
+		t.Fatal(err)
+	}
+	sess3 := app3.Session()
+	sendKeys(app3, "C-x", "C-s")
+	if !strings.Contains(sess3.Message(), "Type error L2:") {
+		t.Fatalf("expected Type error L2: for ;; #typed file on save, got %q", sess3.Message())
+	}
+}
+
+func TestOpenInitialDirOpensDired(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "hello.txt"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := newIntrospectTestApp(t)
+	if err := app.OpenInitialFile(dir); err != nil {
+		t.Fatalf("OpenInitialFile(dir) failed: %v", err)
+	}
+	sess := app.Session()
+	if sess.ActiveBuffer().Name() != "*dired*" || sess.ModeName() != "Dired" {
+		t.Fatalf("expected *dired* in Dired mode, got buf=%q mode=%q msg=%q", sess.ActiveBuffer().Name(), sess.ModeName(), sess.Message())
+	}
+	if !strings.Contains(sess.ActiveBuffer().Text(), "hello.txt") {
+		t.Fatalf("expected hello.txt in *dired* listing:\n%s", sess.ActiveBuffer().Text())
+	}
+	if gotDir := sess.ActiveBuffer().DefaultDir(); gotDir == "" || !strings.Contains(gotDir, filepath.Base(dir)) {
+		t.Fatalf("expected DefaultDir on *dired* buffer, got %q", gotDir)
 	}
 }
