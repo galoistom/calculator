@@ -464,7 +464,7 @@ func newEditorApp(baseEnv *scheme.Environment, evalOut *bytes.Buffer, width, hei
 	}
 	app.refreshParenHighlights()
 
-	// Auto-load ~/.calc-emacs.scm (or $XDG_CONFIG_HOME/calculator/init.scm) unless -q/--no-init-file.
+	// Auto-load ~/.parenpoint.scm (or $XDG_CONFIG_HOME/parenpoint/init.scm), falling back to legacy ~/.calc-emacs.scm paths, unless -q/--no-init-file.
 	if !opts.NoInitFile {
 		if initPath := defaultInitFilePath(); initPath != "" {
 			if err := app.LoadInitFile(initPath); err != nil {
@@ -958,9 +958,11 @@ func (a *EditorApp) copyToClipboard(text string) {
 func defaultInitFilePath() string {
 	home, err := os.UserHomeDir()
 	if err == nil && home != "" {
-		p := filepath.Join(home, ".calc-emacs.scm")
-		if info, statErr := os.Stat(p); statErr == nil && !info.IsDir() {
-			return p
+		for _, name := range []string{".parenpoint.scm", ".calc-emacs.scm"} {
+			p := filepath.Join(home, name)
+			if info, statErr := os.Stat(p); statErr == nil && !info.IsDir() {
+				return p
+			}
 		}
 	}
 	xdg := os.Getenv("XDG_CONFIG_HOME")
@@ -968,22 +970,25 @@ func defaultInitFilePath() string {
 		xdg = filepath.Join(home, ".config")
 	}
 	if xdg != "" {
-		p := filepath.Join(xdg, "calculator", "init.scm")
-		if info, statErr := os.Stat(p); statErr == nil && !info.IsDir() {
-			return p
+		for _, dir := range []string{"parenpoint", "calculator"} {
+			p := filepath.Join(xdg, dir, "init.scm")
+			if info, statErr := os.Stat(p); statErr == nil && !info.IsDir() {
+				return p
+			}
 		}
 	}
 	return ""
 }
 
 // LoadInitFile compiles and executes a Scheme init file in the editor environment.
-// If path is empty, it resolves ~/.calc-emacs.scm or $XDG_CONFIG_HOME/calculator/init.scm.
+// If path is empty, it resolves ~/.parenpoint.scm or $XDG_CONFIG_HOME/parenpoint/init.scm
+// (falling back to legacy ~/.calc-emacs.scm and $XDG_CONFIG_HOME/calculator/init.scm).
 func (a *EditorApp) LoadInitFile(path string) error {
 	resolved := path
 	if resolved == "" {
 		resolved = defaultInitFilePath()
 		if resolved == "" {
-			return fmt.Errorf("no init file found (~/.calc-emacs.scm)")
+			return fmt.Errorf("no init file found (~/.parenpoint.scm or ~/.calc-emacs.scm)")
 		}
 	} else {
 		resolved = editor.ExpandUserPath(resolved)

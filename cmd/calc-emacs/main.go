@@ -214,10 +214,10 @@ func usageText(hasGUI bool) string {
 	if !hasGUI {
 		defaultDesc = "Terminal UI (TUI-only slim build)"
 	}
-	return fmt.Sprintf(`calc-emacs — Scheme-hosted Emacs-style editor [%s]
+	return fmt.Sprintf(`ParenPoint — Scheme-hosted Emacs-style editor [%s]
 
 Usage:
-  calc-emacs [options] [+line[:col]] [file ...]
+  ParenPoint [options] [+line[:col]] [file ...]
 
 Default behavior:
   Enters the editor directly (%s).
@@ -233,7 +233,8 @@ Editor Startup Modes & Flags:
   --funcall <cmd>         Invoke editor command on startup (e.g. magit-status, dired, eshell)
   -e, --eval <expr>       Evaluate Scheme expression in editor on startup (or headless with --batch)
   +line[:col]             Jump to 1-based line (and optional column)
-  -q, --no-init-file      Do not load ~/.calc-emacs.scm or ~/.config/calculator/init.scm
+  -q, --no-init-file      Do not load ~/.parenpoint.scm or ~/.config/parenpoint/init.scm
+                          (legacy ~/.calc-emacs.scm and ~/.config/calculator/init.scm still work)
   --no-lsp                Disable automatic LSP server startup
   --input-line N          Kitty scrollback pager alignment
   --cursor-line N         Kitty scrollback cursor row
@@ -346,7 +347,7 @@ func run(args []string) error {
 		fmt.Print(usageText(editorapp.HasGUI))
 		return nil
 	case actionVersion:
-		fmt.Printf("calc-emacs [%s]\n", buildEditionLabel(editorapp.HasGUI))
+		fmt.Printf("ParenPoint (calc-emacs) [%s]\n", buildEditionLabel(editorapp.HasGUI))
 		return nil
 	case actionBatch:
 		return runBatch(cfg)

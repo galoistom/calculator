@@ -64,13 +64,13 @@ const (
 
 	mpvRenderUpdateFrame uint64 = 1 << 0
 
-	mpvEventNone           mpvEventID = 0
-	mpvEventShutdown       mpvEventID = 1
-	mpvEventEndFile        mpvEventID = 7
-	mpvEventFileLoaded     mpvEventID = 8
+	mpvEventNone            mpvEventID = 0
+	mpvEventShutdown        mpvEventID = 1
+	mpvEventEndFile         mpvEventID = 7
+	mpvEventFileLoaded      mpvEventID = 8
 	mpvEventVideoReconfig   mpvEventID = 17
 	mpvEventPlaybackRestart mpvEventID = 21
-	mpvEventPropertyChange mpvEventID = 22
+	mpvEventPropertyChange  mpvEventID = 22
 
 	mpvEndFileReasonError mpvEndFileReason = 4
 )
@@ -122,22 +122,24 @@ func loadLibmpv() error {
 	var candidates []string
 	switch runtime.GOOS {
 	case "darwin":
-		candidates = []string{
+		candidates = append(candidates, bundledLibraryCandidates("libmpv.dylib", "libmpv.2.dylib")...)
+		candidates = append(candidates,
 			"libmpv.dylib",
 			"libmpv.2.dylib",
 			"/opt/homebrew/lib/libmpv.dylib",
 			"/usr/local/lib/libmpv.dylib",
 			"/opt/local/lib/libmpv.dylib",
-		}
+		)
 	default:
-		candidates = []string{
+		candidates = append(candidates, bundledLibraryCandidates("libmpv.so.2", "libmpv.so")...)
+		candidates = append(candidates,
 			"libmpv.so.2",
 			"libmpv.so",
 			"/usr/lib/libmpv.so.2",
 			"/usr/lib/libmpv.so",
 			"/usr/lib64/libmpv.so.2",
 			"/usr/local/lib/libmpv.so.2",
-		}
+		)
 	}
 
 	var handle uintptr

@@ -155,8 +155,8 @@ const (
 	sdlPixelFormatRGBA32      sdlPixelFormat   = 376840196
 	sdlTextureAccessStatic    sdlTextureAccess = 0
 	sdlTextureAccessStreaming sdlTextureAccess = 1
-	sdlBlendModeBlend      sdlBlendMode     = 0x00000001
-	sdlScaleModeNearest    sdlScaleMode     = 0
+	sdlBlendModeBlend         sdlBlendMode     = 0x00000001
+	sdlScaleModeNearest       sdlScaleMode     = 0
 
 	sdlMouseWheelFlipped sdlMouseWheelDir    = 1
 	sdlButtonLeft        sdlMouseButtonFlags = 1
@@ -388,19 +388,21 @@ func loadSDL3() error {
 	var candidates []string
 	switch runtime.GOOS {
 	case "darwin":
-		candidates = []string{
+		candidates = append(candidates, bundledLibraryCandidates("libSDL3.dylib")...)
+		candidates = append(candidates,
 			"libSDL3.dylib",
 			"/opt/homebrew/lib/libSDL3.dylib",
 			"/usr/local/lib/libSDL3.dylib",
 			"/opt/local/lib/libSDL3.dylib",
-		}
+		)
 	default:
-		candidates = []string{
+		candidates = append(candidates, bundledLibraryCandidates("libSDL3.so.0", "libSDL3.so")...)
+		candidates = append(candidates,
 			"libSDL3.so.0",
 			"/usr/lib/libSDL3.so.0",
 			"/usr/lib64/libSDL3.so.0",
 			"/usr/local/lib/libSDL3.so.0",
-		}
+		)
 	}
 
 	var handle uintptr

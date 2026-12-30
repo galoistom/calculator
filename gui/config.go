@@ -24,7 +24,7 @@ type Options struct {
 
 func (o Options) withDefaults() Options {
 	if o.Title == "" {
-		o.Title = "Calculator Emacs"
+		o.Title = "ParenPoint"
 	}
 	if o.Width <= 0 {
 		o.Width = 1280

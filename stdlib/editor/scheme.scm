@@ -1,6 +1,6 @@
 ;; stdlib/editor/scheme.scm — Scheme major mode (Dracula syntax highlight,
 ;; eval-last-sexp, Typed Scheme live diagnostics, M-: VM eval), help/introspection
-;; (C-h k describe-key, C-h C-h / F1 *Help*), and ~/.calc-emacs.scm hot reload.
+;; (C-h k describe-key, C-h C-h / F1 *Help*), and ~/.parenpoint.scm hot reload.
 
 (define editor-last-type-error #f)
 
@@ -161,7 +161,7 @@
                  (editor-message! (string-append "=> " (cadr res)))
                  (editor-message! (string-append "Eval error: " (cadr res))))))))))
 
-(define-command 'load-init-file "Reload ~/.calc-emacs.scm (or $XDG_CONFIG_HOME/calculator/init.scm)."
+(define-command 'load-init-file "Reload ~/.parenpoint.scm (or $XDG_CONFIG_HOME/parenpoint/init.scm)."
   (lambda ()
     (let ((res (editor-load-init-file!)))
       (if (eq? (car res) 'ok)
@@ -318,7 +318,7 @@
 
 (define-command 'help-for-help "Open *Help* buffer listing keybindings and commands (C-h C-h / F1)."
   (lambda ()
-    (let* ((intro "=== Calculator Emacs Help ===\n\n")
+    (let* ((intro "=== ParenPoint Help ===\n\n")
            (mins (format-active-minor-keymaps))
            (mkm (or (alist-get editor-mode-keymaps editor-current-mode) null))
            (ms (if (pair? mkm)

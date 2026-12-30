@@ -3,6 +3,10 @@
 package editorapp
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
+
 	"calculator/editor"
 	"calculator/gui"
 )
@@ -10,8 +14,44 @@ import (
 // HasGUI reports whether this binary includes the SDL3 GUI frontend.
 const HasGUI = true
 
+// augmentGUILaunchPath appends common package-manager and user bin dirs so
+// Finder-launched apps can still find gopls, git, rsvg-convert, etc.
+func augmentGUILaunchPath() {
+	home, _ := os.UserHomeDir()
+	extra := []string{"/opt/homebrew/bin", "/usr/local/bin"}
+	if home != "" {
+		extra = append(extra, filepath.Join(home, ".local", "bin"))
+	}
+	path := os.Getenv("PATH")
+	seen := map[string]bool{}
+	for _, p := range filepath.SplitList(path) {
+		seen[p] = true
+	}
+	var add []string
+	for _, dir := range extra {
+		if dir == "" || seen[dir] {
+			continue
+		}
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			continue
+		}
+		seen[dir] = true
+		add = append(add, dir)
+	}
+	if len(add) == 0 {
+		return
+	}
+	separator := string(os.PathListSeparator)
+	if path == "" {
+		_ = os.Setenv("PATH", strings.Join(add, separator))
+		return
+	}
+	_ = os.Setenv("PATH", path+separator+strings.Join(add, separator))
+}
+
 // RunGUI launches the SDL3 desktop GUI editor with opts.
 func RunGUI(opts EditorOptions) error {
+	augmentGUILaunchPath()
 	opts.ClipboardWriter = nil
 
 	var initial *editor.Buffer
@@ -33,7 +73,7 @@ func RunGUI(opts EditorOptions) error {
 	}
 
 	guiOpts := gui.Options{
-		Title:                "Calculator Emacs",
+		Title:                "ParenPoint",
 		Width:                1280,
 		Height:               800,
 		FontPath:             opts.FontPath,

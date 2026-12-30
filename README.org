@@ -108,6 +108,10 @@ go build -tags gui -ldflags="-s -w" -trimpath -o calc-emacs ./cmd/calc-emacs
 ./calc-emacs main.go            # opens SDL3 desktop GUI
 ./calc-emacs -nw main.go        # opens terminal UI (TUI)
 
+# macOS app bundle (ParenPoint.app, bundles SDL3 dylib, ad-hoc signed)
+packaging/macos/package.sh          # -> dist/ParenPoint.app
+packaging/macos/package.sh --dmg    # -> dist/ParenPoint-0.1.0-<arch>.dmg
+
 # Standalone Editor — Slim TUI-only edition (no GUI/SDL/text-shaping dependencies)
 go build -ldflags="-s -w" -trimpath -o calc-emacs-tui ./cmd/calc-emacs
 ./calc-emacs-tui main.go        # opens terminal UI directly
