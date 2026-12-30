@@ -321,6 +321,11 @@ func NewPagerBuffer(raw []byte) *editor.Buffer {
 type bufHighlighter struct {
 	hl  *editor.SyntaxHighlighter
 	rev uint64
+
+	customMode     string
+	customGen      uint64
+	customCache    map[string][]editor.Span
+	customErrShown bool
 }
 
 // EditorApp connects the zero-CGO editor.Session TUI with a live Scheme environment
@@ -340,9 +345,11 @@ type EditorApp struct {
 	lastClipboardSeq string
 	noInitFile       bool
 
-	styles       *editor.StyleTable
-	highlighters map[*editor.Buffer]*bufHighlighter
-	fileStamps   map[*editor.Buffer]editor.FileStamp
+	styles             *editor.StyleTable
+	highlighters       map[*editor.Buffer]*bufHighlighter
+	customHighlighters map[string]scheme.Expr
+	highlightGen       uint64
+	fileStamps         map[*editor.Buffer]editor.FileStamp
 
 	compileMu      sync.Mutex
 	compileProc    *editor.AsyncProcess
@@ -566,19 +573,24 @@ func (a *EditorApp) highlightBufferLine(buf *editor.Buffer, line int, text strin
 	}
 	var base []editor.Span
 	bh := a.getHighlighter(buf)
-	if bh != nil && bh.hl.Mode() != "text-mode" {
-		preserveANSI := false
-		if bh.hl.Mode() == "eshell-mode" {
-			if allANSI := buf.ANSIStyles(); line >= 0 && line < len(allANSI) && len(allANSI[line]) > 0 {
-				preserveANSI = true
+	if bh != nil {
+		mode := bh.hl.Mode()
+		if fn, ok := a.customHighlighter(mode); ok {
+			base = a.highlightLineWithScheme(bh, fn, text)
+		} else if mode != "text-mode" {
+			preserveANSI := false
+			if mode == "eshell-mode" {
+				if allANSI := buf.ANSIStyles(); line >= 0 && line < len(allANSI) && len(allANSI[line]) > 0 {
+					preserveANSI = true
+				}
 			}
-		}
-		if !preserveANSI {
-			if rev := buf.Revision(); rev != bh.rev {
-				bh.hl.InvalidateFrom(0)
-				bh.rev = rev
+			if !preserveANSI {
+				if rev := buf.Revision(); rev != bh.rev {
+					bh.hl.InvalidateFrom(0)
+					bh.rev = rev
+				}
+				base = bh.hl.HighlightLine(buf, line, text)
 			}
-			base = bh.hl.HighlightLine(buf, line, text)
 		}
 	}
 	if a.lsp != nil && buf.Path() != "" {
@@ -596,6 +608,217 @@ func (a *EditorApp) highlightBufferLine(buf *editor.Buffer, line int, text strin
 
 func (a *EditorApp) highlightActiveLine(line int, text string) []editor.Span {
 	return a.highlightBufferLine(a.session.ActiveBuffer(), line, text)
+}
+
+func (a *EditorApp) customHighlighter(mode string) (scheme.Expr, bool) {
+	if a == nil || len(a.customHighlighters) == 0 {
+		return nil, false
+	}
+	fn, ok := a.customHighlighters[mode]
+	return fn, ok
+}
+
+const schemeHighlightCacheMax = 4096
+
+// highlightLineWithScheme invokes a Scheme-registered line highlighter and caches
+// results by line text (the callback is pure and receives only the line string).
+func (a *EditorApp) highlightLineWithScheme(bh *bufHighlighter, fn scheme.Expr, text string) []editor.Span {
+	if bh == nil || fn == nil {
+		return nil
+	}
+	mode := bh.hl.Mode()
+	if bh.customCache == nil || bh.customMode != mode || bh.customGen != a.highlightGen {
+		bh.customMode = mode
+		bh.customGen = a.highlightGen
+		bh.customCache = make(map[string][]editor.Span)
+		bh.customErrShown = false
+	}
+	if spans, ok := bh.customCache[text]; ok {
+		return spans
+	}
+	result, err := a.callSchemeExpr(fn, []scheme.Expr{scheme.NewString(text)})
+	var spans []editor.Span
+	if err == nil {
+		spans, err = a.parseSchemeHighlightSpans(text, result)
+	}
+	if err != nil {
+		spans = nil
+		if !bh.customErrShown {
+			bh.customErrShown = true
+			a.session.SetMessage("Syntax highlighter error: " + err.Error())
+		}
+	}
+	if len(bh.customCache) >= schemeHighlightCacheMax {
+		bh.customCache = make(map[string][]editor.Span)
+	}
+	bh.customCache[text] = spans
+	return spans
+}
+
+func schemeHighlightStringOrSymbol(v scheme.Expr) (string, bool) {
+	switch x := v.(type) {
+	case *scheme.String:
+		s := strings.TrimSpace(x.Print())
+		return s, s != ""
+	case scheme.Symbol:
+		s := strings.TrimSpace(x.Name())
+		return s, s != ""
+	default:
+		return "", false
+	}
+}
+
+func parseSchemeHighlightAttrs(v scheme.Expr) (editor.Attr, error) {
+	if v == nil {
+		return editor.AttrNone, nil
+	}
+	var items []scheme.Expr
+	switch v.(type) {
+	case scheme.Nil:
+		return editor.AttrNone, nil
+	case *scheme.Pair:
+		var err error
+		items, err = unwrapProperSchemeList(v)
+		if err != nil {
+			return editor.AttrNone, fmt.Errorf("attrs must be a proper list")
+		}
+	default:
+		items = []scheme.Expr{v}
+	}
+	var attr editor.Attr
+	for _, item := range items {
+		name, ok := schemeHighlightStringOrSymbol(item)
+		if !ok {
+			return editor.AttrNone, fmt.Errorf("invalid attribute %s", scheme.Print(item))
+		}
+		switch strings.ToLower(name) {
+		case "", "none":
+		case "bold":
+			attr |= editor.AttrBold
+		case "dim":
+			attr |= editor.AttrDim
+		case "italic":
+			attr |= editor.AttrItalic
+		case "underline":
+			attr |= editor.AttrUnderline
+		case "reverse":
+			attr |= editor.AttrReverse
+		default:
+			return editor.AttrNone, fmt.Errorf("unknown attribute %q", name)
+		}
+	}
+	return attr, nil
+}
+
+// parseSchemeHighlightSpans converts Scheme spans ((start end role [attrs]) ...)
+// with rune offsets into normalized byte-offset editor.Span values.
+func (a *EditorApp) parseSchemeHighlightSpans(text string, result scheme.Expr) ([]editor.Span, error) {
+	if result == nil {
+		return nil, nil
+	}
+	switch result.(type) {
+	case scheme.Nil:
+		return nil, nil
+	case scheme.Boolean:
+		if !scheme.IsTrue(result) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("highlighter returned #t; expected a list of (start end role [attrs]) spans")
+	}
+	items, err := unwrapProperSchemeList(result)
+	if err != nil {
+		return nil, fmt.Errorf("highlighter must return a list of (start end role [attrs]) spans")
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	offsets := make([]int, 0, utf8.RuneCountInString(text)+1)
+	for i := range text {
+		offsets = append(offsets, i)
+	}
+	offsets = append(offsets, len(text))
+	runeLen := len(offsets) - 1
+	spans := make([]editor.Span, 0, len(items))
+	for idx, item := range items {
+		fields, err := unwrapProperSchemeList(item)
+		if err != nil || len(fields) < 3 || len(fields) > 4 {
+			return nil, fmt.Errorf("highlighter span %d must be a list (start end role [attrs])", idx)
+		}
+		start, err := expectInt("highlighter span start", fields[0])
+		if err != nil {
+			return nil, err
+		}
+		end, err := expectInt("highlighter span end", fields[1])
+		if err != nil {
+			return nil, err
+		}
+		role, ok := schemeHighlightStringOrSymbol(fields[2])
+		if !ok {
+			return nil, fmt.Errorf("highlighter span %d has invalid role", idx)
+		}
+		var color editor.Color
+		if strings.HasPrefix(role, "#") {
+			c, err := editor.ParseHexColor(role)
+			if err != nil {
+				return nil, fmt.Errorf("highlighter span %d: %w", idx, err)
+			}
+			color = c
+		} else {
+			color = a.styles.Color(role)
+		}
+		attr := editor.AttrNone
+		if len(fields) == 4 {
+			attr, err = parseSchemeHighlightAttrs(fields[3])
+			if err != nil {
+				return nil, fmt.Errorf("highlighter span %d: %w", idx, err)
+			}
+		}
+		if start < 0 {
+			start = 0
+		}
+		if end > runeLen {
+			end = runeLen
+		}
+		if start >= runeLen || start >= end {
+			continue
+		}
+		spans = append(spans, editor.Span{
+			Start: offsets[start],
+			End:   offsets[end],
+			FG:    color,
+			Attr:  attr,
+		})
+	}
+	if len(spans) == 0 {
+		return nil, nil
+	}
+	sort.SliceStable(spans, func(i, j int) bool {
+		if spans[i].Start != spans[j].Start {
+			return spans[i].Start < spans[j].Start
+		}
+		return spans[i].End < spans[j].End
+	})
+	out := spans[:0]
+	for _, sp := range spans {
+		if n := len(out); n > 0 {
+			prev := &out[n-1]
+			if sp.Start < prev.End {
+				sp.Start = prev.End
+				if sp.Start >= sp.End {
+					continue
+				}
+			}
+			if prev.End == sp.Start && prev.FG == sp.FG && prev.BG == sp.BG && prev.Attr == sp.Attr {
+				prev.End = sp.End
+				continue
+			}
+		}
+		out = append(out, sp)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
 }
 
 func (a *EditorApp) cleanupBufferState(buf *editor.Buffer) {
@@ -3308,6 +3531,26 @@ func (a *EditorApp) registerPrimitives() {
 		a.session.Screen().Invalidate()
 		a.refreshParenHighlights()
 		return scheme.MakeList(okSym, scheme.NewString(role), scheme.NewString(hex)), nil
+	})
+	scheme.Primitive(env, "editor-register-highlighter!", 2, func(args []scheme.Expr) (scheme.Expr, error) {
+		mode, ok := schemeHighlightStringOrSymbol(args[0])
+		if !ok {
+			return nil, fmt.Errorf("editor-register-highlighter! expects a string or symbol mode")
+		}
+		if a.customHighlighters == nil {
+			a.customHighlighters = make(map[string]scheme.Expr)
+		}
+		if b, isBool := args[1].(scheme.Boolean); isBool && !bool(b) {
+			delete(a.customHighlighters, mode)
+		} else {
+			if err := validateSchemeCallable("editor-register-highlighter!", args[1]); err != nil {
+				return nil, err
+			}
+			a.customHighlighters[mode] = args[1]
+		}
+		a.highlightGen++
+		a.session.Screen().Invalidate()
+		return okSym, nil
 	})
 	scheme.Primitive(env, "editor-refresh-paren!", 0, func(_ []scheme.Expr) (scheme.Expr, error) {
 		a.refreshParenHighlights()

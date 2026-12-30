@@ -90,6 +90,7 @@ var builtinEditorTypeSpecs = map[string]introspectTypeSpec{
 	"editor-prioritize-string":      {"(-> (List String) (U String False) (List String))", "items: List of String, sym: String or #f; moves sym to front if present"},
 	"editor-goto-source!":           {"(-> String Integer Boolean)", "file: String, line: Integer (1-based); opens file/stdlib buffer at line"},
 	"editor-scheme-typed-header?":   {"(-> Boolean)", "no arguments; returns #t if active buffer starts with a #typed header"},
+	"editor-register-highlighter!":  {"(-> (U String Symbol) (U Procedure False) Symbol)", "mode: String or Symbol, proc: Procedure(line-text) returning ((start end role [attrs]) ...) with rune offsets, or #f to remove; returns 'ok"},
 	"eshell-cwd":                    {"(-> String)", "no arguments; returns active eshell buffer working directory or empty string"},
 	"cons":                          {"(-> Any Any Pair)", "car: Any, cdr: Any; returns Pair"},
 	"car":                           {"(-> Pair Any)", "pair: Pair; returns Any"},
