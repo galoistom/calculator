@@ -131,7 +131,7 @@ go build -tags gui -o calculator-gui .
 #+end_src
 
 ** Highlights
-- *Core editing*: Piece Table buffer with undo/redo, multi-window binary split tree, SGR mouse, Emacs-style gutter line numbers (omits line numbers on trailing empty line, no =~= past EOF), soft wrap/truncate, multi-language syntax highlighting, auto-pair, auto-indent, keyboard macros, and universal argument (=C-u=).
+- *Core editing*: Piece Table buffer with undo/redo, multi-window binary split tree, SGR mouse, Emacs-style gutter line numbers (omits line numbers on trailing empty line, no =~= past EOF), soft wrap/truncate, multi-language syntax highlighting (including Scheme-defined =editor-register-highlighter!= line highlighters), auto-pair, auto-indent, keyboard macros, and universal argument (=C-u=).
 - *Clipboard & paste*: Bidirectional system clipboard sync (SDL3 in GUI; =pbcopy=/=pbpaste=, =wl-copy=/=wl-paste=, =xclip=/=xsel= + OSC 52 in TUI), mouse-selection & =kill-ring= sync, and terminal Bracketed Paste (=\x1b[?2004h=).
 - *Minibuffer & navigation*: Cursor navigation/editing inside minibuffer, =ido= fuzzy pickers (=C-x C-f=, =C-x d= directory picker, =C-x b=, =C-x k=, =M-x=), =isearch=, =flash-jump=, =occur=, =consult-line= (=C-c s=), =query-replace=, =dired= (with =SPC= centered floating preview for syntax-highlighted text, dirs, images, videos, and binary metadata), =bufed=, centered floating =*eshell*= (=C-c o= / =M-`=), =compile=, =grep=, =diff=, and =org-mode= basics.
 - *Git / Magit-style VC* (=editor/git*.go=, =internal/editorapp/editor_git.go=, =stdlib/editor/git.scm=): =C-x g= opens =*magit: <repo>*= (=git-status-mode=) with branch/upstream status, Untracked/Unstaged/Staged/Recent commits sections, inline =TAB= diffs, =*Git Diff*= / =*Git Show*= (=diff-mode=), =*Git Log*=, =ido= branch switching/creation, and Magit keybindings (=s=/=S=/=u=/=U=/=k=/=d=/=l=/=c=/=C=/=b=/=F=/=P=).
@@ -207,6 +207,32 @@ Reload at runtime with =M-x load-init-file=. User init files are automatically c
             (set-cdr! entry (alist-set! km "C-j" mcx))
             #f)
         (loop (cdr rest)))))
+#+end_src
+
+** Scheme-defined syntax highlighting
+=editor-register-highlighter!=(mode, proc) registers a per-line Scheme syntax highlighter for a mode, and passing =#f= as =proc= removes it (restoring the built-in highlighter, if any). The procedure receives one line of text (without the newline) and returns a list of spans =(start end role [attrs])=, where =start= and =end= are character (rune) indices matching =string-length=/=string-ref=, =role= is a style name such as =keyword=, =string=, =comment=, =number=, =type=, =warning=, or =heading1= (or a =#rrggbb= hex color), and optional =attrs= is an attribute name or list (=bold=, =italic=, =underline=, =dim=, =reverse=). Results are cached by line text and cleared when the highlighter is re-registered.
+
+#+begin_src scheme
+;; ~/.calc-emacs.scm — a tiny notes-mode highlighter written in Scheme
+(define (notes-highlight line)
+  (let ((n (string-length line)))
+    (cond
+      ((= n 0) '())
+      ((char=? (string-ref line 0) #\;)
+       (list (list 0 n 'comment '(italic))))
+      ((char=? (string-ref line 0) #\#)
+       (list (list 0 n 'heading1 '(bold))))
+      ((and (>= n 4) (string=? (substring line 0 4) "TODO"))
+       (list (list 0 4 'keyword '(bold))))
+      (else '()))))
+
+(editor-register-highlighter! 'notes-mode notes-highlight)
+
+(define-command 'notes-mode "Enable notes-mode with Scheme syntax highlighting."
+  (lambda ()
+    (set-editor-mode! 'notes-mode)
+    (editor-mode-name! "Notes")))
+(global-set-key! "C-c n" 'notes-mode)
 #+end_src
 
 * Bytecode VM, Precompiled =.sbc= & Performance

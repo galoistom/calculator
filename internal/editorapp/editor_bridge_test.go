@@ -468,6 +468,136 @@ func TestEditorDraculaHighlightAndHeadlessANSIRender(t *testing.T) {
 	}
 }
 
+func TestEditorSchemeCustomHighlighter(t *testing.T) {
+	app := newTestEditorApp(t, "notes.txt", "# 标题\nTODO buy milk\n; comment\nplain\nx中y\n")
+	sess := app.Session()
+	buf := sess.ActiveBuffer()
+	theme := editor.DraculaTheme
+
+	res := evalIntrospectSource(t, app, "register-notes-highlighter", `
+(begin
+  (define highlight-calls 0)
+  (define (notes-highlight line)
+    (set! highlight-calls (+ highlight-calls 1))
+    (let ((n (string-length line)))
+      (cond
+        ((= n 0) '())
+        ((char=? (string-ref line 0) #\;)
+         (list (list 0 n 'comment '(italic))))
+        ((char=? (string-ref line 0) #\#)
+         (list (list 0 n 'heading1 'bold)))
+        ((char=? (string-ref line 0) #\x)
+         (list (list 1 2 'number)))
+        ((and (>= n 4) (string=? (substring line 0 4) "TODO"))
+         (list (list 4 5 'string) (list 0 4 "#ffb86c" '(bold))))
+        (else '()))))
+  (editor-register-highlighter! 'notes-mode notes-highlight)
+  (set-editor-mode! 'notes-mode)
+  'ok)`)
+	if sym, ok := res.(scheme.Symbol); !ok || sym.Name() != "ok" {
+		t.Fatalf("failed to register Scheme highlighter: %s", scheme.Print(res))
+	}
+	if sess.ModeName() != "notes-mode" || sess.HighlightLine == nil {
+		t.Fatalf("expected notes-mode active highlighter, got mode=%q hl=%v", sess.ModeName(), sess.HighlightLine != nil)
+	}
+
+	// Unicode rune offsets are converted to byte offsets.
+	heading := sess.HighlightLine(0, buf.Line(0))
+	if len(heading) != 1 || heading[0].Start != 0 || heading[0].End != len("# 标题") {
+		t.Fatalf("heading spans = %+v, want one span [0,%d)", heading, len("# 标题"))
+	}
+	if heading[0].FG != theme.Purple || heading[0].Attr != editor.AttrBold {
+		t.Fatalf("heading span style = %+v, want purple bold", heading[0])
+	}
+
+	// Out-of-order spans are sorted; direct hex colors and single/list attrs work.
+	todo := sess.HighlightLine(1, buf.Line(1))
+	wantHex := editor.RGB(0xff, 0xb8, 0x6c)
+	if len(todo) != 2 ||
+		todo[0].Start != 0 || todo[0].End != 4 || todo[0].FG != wantHex || todo[0].Attr != editor.AttrBold ||
+		todo[1].Start != 4 || todo[1].End != 5 || todo[1].FG != theme.Yellow || todo[1].Attr != editor.AttrNone {
+		t.Fatalf("TODO spans = %+v, want [(0,4,#ffb86c,bold) (4,5,string)]", todo)
+	}
+	comment := sess.HighlightLine(2, buf.Line(2))
+	if len(comment) != 1 || comment[0].Start != 0 || comment[0].End != len("; comment") ||
+		comment[0].FG != theme.Comment || comment[0].Attr != editor.AttrItalic {
+		t.Fatalf("comment spans = %+v", comment)
+	}
+	plain := sess.HighlightLine(3, buf.Line(3))
+	if len(plain) != 0 {
+		t.Fatalf("expected no spans for plain line, got %+v", plain)
+	}
+	mid := sess.HighlightLine(4, buf.Line(4))
+	if len(mid) != 1 || mid[0].Start != 1 || mid[0].End != len("x中") {
+		t.Fatalf("unicode span = %+v, want byte range [1,%d)", mid, len("x中"))
+	}
+
+	// Cached by line text: repeated renders do not re-enter Scheme.
+	sess.HighlightLine(0, buf.Line(0))
+	sess.HighlightLine(1, buf.Line(1))
+	if got := scheme.Print(evalIntrospectSource(t, app, "hl-calls", "highlight-calls")); got != "5" {
+		t.Fatalf("highlight-calls = %s, want 5 (one call per unique line text)", got)
+	}
+
+	// Render end-to-end and confirm the custom hex color reaches ANSI output.
+	var ansi bytes.Buffer
+	if _, err := sess.RenderTo(&ansi); err != nil {
+		t.Fatalf("RenderTo failed: %v", err)
+	}
+	if !strings.Contains(ansi.String(), "38;2;255;184;108") {
+		t.Fatalf("expected custom #ffb86c ANSI color in rendered output")
+	}
+
+	// Re-registering replaces the function and invalidates cached spans.
+	evalIntrospectSource(t, app, "replace-notes-highlighter", `
+(begin
+  (editor-register-highlighter! 'notes-mode
+    (lambda (line)
+      (if (> (string-length line) 0)
+          (list (list 0 (string-length line) 'warning))
+          '())))
+  'ok)`)
+	replaced := sess.HighlightLine(0, buf.Line(0))
+	if len(replaced) != 1 || replaced[0].FG != editor.DraculaOrange || replaced[0].Attr != editor.AttrNone {
+		t.Fatalf("replacement spans = %+v, want warning orange", replaced)
+	}
+
+	// Removing the Scheme highlighter falls back (custom mode has no built-in spans).
+	evalIntrospectSource(t, app, "remove-notes-highlighter", `(editor-register-highlighter! 'notes-mode #f)`)
+	if spans := sess.HighlightLine(0, buf.Line(0)); len(spans) != 0 {
+		t.Fatalf("expected no spans after unregistering notes-mode highlighter, got %+v", spans)
+	}
+
+	// A Scheme highlighter can override a built-in mode, and removing restores it.
+	scratch := newTestEditorApp(t, "*scratch*", "(define x 1)\n")
+	scratchSess := scratch.Session()
+	evalIntrospectSource(t, scratch, "override-scheme-highlighter", `
+(editor-register-highlighter! 'scheme-mode
+  (lambda (line) (list (list 0 1 'error))))`)
+	overrideSpans := scratchSess.HighlightLine(0, "(define x 1)")
+	if len(overrideSpans) != 1 || overrideSpans[0].Start != 0 || overrideSpans[0].End != 1 ||
+		overrideSpans[0].FG != theme.Red {
+		t.Fatalf("scheme-mode override spans = %+v", overrideSpans)
+	}
+	evalIntrospectSource(t, scratch, "restore-scheme-highlighter", `(editor-register-highlighter! 'scheme-mode #f)`)
+	restored := scratchSess.HighlightLine(0, "(define x 1)")
+	if len(restored) == 0 || restored[0].FG != theme.Pink {
+		t.Fatalf("restored built-in scheme spans = %+v, want pink keyword", restored)
+	}
+
+	// Malformed highlighter output is reported once instead of crashing rendering.
+	evalIntrospectSource(t, app, "bad-notes-highlighter", `
+(begin
+  (editor-register-highlighter! 'notes-mode (lambda (line) '("not-a-span")))
+  'ok)`)
+	if spans := sess.HighlightLine(0, buf.Line(0)); len(spans) != 0 {
+		t.Fatalf("expected nil spans on malformed highlighter, got %+v", spans)
+	}
+	if !strings.Contains(sess.Message(), "Syntax highlighter error") {
+		t.Fatalf("expected highlighter error message, got %q", sess.Message())
+	}
+}
+
 func TestEditorSchemePrimitivesSmoke(t *testing.T) {
 	app := newTestEditorApp(t, "*scratch*", "abc\ndef")
 	res := app.evalVMSource(`
