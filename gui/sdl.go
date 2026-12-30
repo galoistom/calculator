@@ -25,6 +25,7 @@ type guiState struct {
 
 	baseFontSize float64
 	pixelDensity float32
+	displayScale float32
 	pixW         int
 	pixH         int
 	cols         int
@@ -67,6 +68,11 @@ func Run(session *editor.Session, opts Options) error {
 	runtime.LockOSThread()
 	opts = opts.withDefaults()
 
+	fontCh := make(chan preloadedFont, 1)
+	go func() {
+		fontCh <- preloadPrimaryFont(opts.FontPath, opts.CJKFontPath)
+	}()
+
 	if err := loadSDL3(); err != nil {
 		return err
 	}
@@ -76,13 +82,33 @@ func Run(session *editor.Session, opts Options) error {
 	}
 	defer sdlQuit()
 
+	initW, initH := int32(opts.Width), int32(opts.Height)
+	if initW <= 0 || initH <= 0 {
+		usable := queryDisplayUsableBounds(0)
+		if usable.W > 0 && usable.H > 0 {
+			if initW <= 0 {
+				initW = int32(math.Round(float64(usable.W) * 0.72))
+			}
+			if initH <= 0 {
+				initH = int32(math.Round(float64(usable.H) * 0.80))
+			}
+		} else {
+			if initW <= 0 {
+				initW = 1120
+			}
+			if initH <= 0 {
+				initH = 740
+			}
+		}
+	}
+
 	var window *sdlWindow
 	var renderer *sdlRenderer
 	if !sdlCreateWindowAndRenderer(
 		opts.Title,
-		int32(opts.Width),
-		int32(opts.Height),
-		sdlWindowResizable|sdlWindowHighPixelDensity,
+		initW,
+		initH,
+		sdlWindowHidden|sdlWindowResizable|sdlWindowHighPixelDensity,
 		&window,
 		&renderer,
 	) {
@@ -96,12 +122,26 @@ func Run(session *editor.Session, opts Options) error {
 	sdlStartTextInput(window)
 	defer sdlStopTextInput(window)
 
-	primaryFont, boldFont, italicFont, cjkFont := DiscoverFonts(opts.FontPath, opts.CJKFontPath)
-	fonts, err := NewFontSet(primaryFont, boldFont, italicFont, cjkFont, float64(opts.FontSize))
+	pre := <-fontCh
+	density, dispScale := queryWindowScales(window)
+	initPxFont := float64(opts.FontSize) * float64(dispScale)
+	fonts, err := newFontSetFromPrimary(pre, initPxFont)
 	if err != nil {
 		return err
 	}
 	defer fonts.Close()
+
+	// Size and center the initial frame to match the host display usable bounds and cell metrics.
+	usable := queryDisplayUsableBounds(sdlGetDisplayForWindow(window))
+	cw, ch := fonts.CellSize()
+	targetW, targetH, targetX, targetY := ComputeAdaptiveWindowSize(usable, cw, ch, density, opts.Width, opts.Height)
+	if targetW > 0 && targetH > 0 {
+		sdlSetWindowSize(window, int32(targetW), int32(targetH))
+	}
+	if opts.Width <= 0 && opts.Height <= 0 && usable.W > 0 && usable.H > 0 {
+		sdlSetWindowPosition(window, int32(targetX), int32(targetY))
+	}
+	sdlShowWindow(window)
 
 	st := &guiState{
 		session:      session,
@@ -110,7 +150,8 @@ func Run(session *editor.Session, opts Options) error {
 		renderer:     renderer,
 		fonts:        fonts,
 		baseFontSize: float64(opts.FontSize),
-		pixelDensity: 1,
+		pixelDensity: density,
+		displayScale: dispScale,
 		focused:      true,
 	}
 	st.video = newVideoRenderer(st.session)
@@ -248,6 +289,59 @@ func (st *guiState) recreateAtlas() error {
 	return nil
 }
 
+func queryDisplayUsableBounds(disp sdlDisplayID) ScreenRect {
+	if disp == 0 && sdlGetPrimaryDisplay != nil {
+		disp = sdlGetPrimaryDisplay()
+	}
+	if disp == 0 {
+		return ScreenRect{}
+	}
+	var r sdlRect
+	if sdlGetDisplayUsableBounds != nil && sdlGetDisplayUsableBounds(disp, &r) && r.W > 0 && r.H > 0 {
+		return ScreenRect{X: int(r.X), Y: int(r.Y), W: int(r.W), H: int(r.H)}
+	}
+	if sdlGetDisplayBounds != nil && sdlGetDisplayBounds(disp, &r) && r.W > 0 && r.H > 0 {
+		return ScreenRect{X: int(r.X), Y: int(r.Y), W: int(r.W), H: int(r.H)}
+	}
+	return ScreenRect{}
+}
+
+func queryWindowScales(win *sdlWindow) (density, dispScale float32) {
+	density = 1
+	if win == nil {
+		return 1, 1
+	}
+	var pw, ph, ww, wh int32
+	if sdlGetWindowSizeInPixels != nil && sdlGetWindowSize != nil &&
+		sdlGetWindowSizeInPixels(win, &pw, &ph) && sdlGetWindowSize(win, &ww, &wh) && ww > 0 && pw > 0 {
+		density = float32(pw) / float32(ww)
+	} else if sdlGetWindowPixelDensity != nil {
+		if d := sdlGetWindowPixelDensity(win); d > 0 {
+			density = d
+		}
+	}
+	if density < 0.5 {
+		density = 1
+	}
+
+	dispScale = density
+	if sdlGetWindowDisplayScale != nil {
+		if s := sdlGetWindowDisplayScale(win); s > 0.25 {
+			dispScale = s
+		}
+	} else if sdlGetDisplayForWindow != nil && sdlGetDisplayContentScale != nil {
+		if disp := sdlGetDisplayForWindow(win); disp != 0 {
+			if cs := sdlGetDisplayContentScale(disp); cs > 0.25 {
+				dispScale = density * cs
+			}
+		}
+	}
+	if dispScale < 0.5 {
+		dispScale = 1
+	}
+	return density, dispScale
+}
+
 func (st *guiState) syncMetrics(forceFont bool) bool {
 	var pw, ph int32
 	if !sdlGetWindowSizeInPixels(st.window, &pw, &ph) || pw <= 0 || ph <= 0 {
@@ -258,22 +352,15 @@ func (st *guiState) syncMetrics(forceFont bool) bool {
 			return false
 		}
 	}
-	density := float32(1)
-	var ww, wh int32
-	if sdlGetWindowSize(st.window, &ww, &wh) && ww > 0 {
-		density = float32(pw) / float32(ww)
-	} else if d := sdlGetWindowPixelDensity(st.window); d > 0 {
-		density = d
-	}
-	if density < 0.5 {
-		density = 1
-	}
+	density, dispScale := queryWindowScales(st.window)
 
 	changed := false
 	densityChanged := math.Abs(float64(density-st.pixelDensity)) > 0.01
-	if forceFont || densityChanged {
+	scaleChanged := math.Abs(float64(dispScale-st.displayScale)) > 0.01
+	if forceFont || densityChanged || scaleChanged {
 		st.pixelDensity = density
-		pxSize := st.baseFontSize * float64(density)
+		st.displayScale = dispScale
+		pxSize := st.baseFontSize * float64(dispScale)
 		if err := st.fonts.SetSize(pxSize); err == nil {
 			st.atlas.Reset()
 			st.trail.Cancel()
@@ -340,7 +427,7 @@ func (st *guiState) handleEvent(ev *sdlEvent, isMac bool) bool {
 	case sdlEventUser:
 		return st.session.DrainEvents() > 0
 
-	case sdlEventWindowResized, sdlEventWindowPixelSizeChanged, sdlEventWindowDisplayScaleChanged:
+	case sdlEventWindowResized, sdlEventWindowPixelSizeChanged, sdlEventWindowDisplayScaleChanged, sdlEventWindowDisplayChanged:
 		return st.syncMetrics(false)
 
 	case sdlEventRenderDeviceReset, sdlEventRenderTargetsReset:

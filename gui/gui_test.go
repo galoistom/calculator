@@ -368,7 +368,7 @@ func TestLoadSDL3DirectPurego(t *testing.T) {
 	if err := loadSDL3(); err != nil {
 		t.Skipf("SDL3 runtime library unavailable: %v", err)
 	}
-	t.Logf("loadSDL3() bound 37 symbols in %v", time.Since(start))
+	t.Logf("loadSDL3() loaded in %v", time.Since(start))
 }
 
 func TestLigatureShapingAndAtlasCluster(t *testing.T) {
@@ -523,6 +523,87 @@ func TestNerdFontFallbackFitAndPowerlineCoverage(t *testing.T) {
 			}
 			fsNF.Close()
 			break
+		}
+	}
+}
+
+func TestComputeAdaptiveWindowSize(t *testing.T) {
+	// 1. Small 1366x768 laptop screen stays inside usable bounds without overflowing height.
+	w, h, x, y := ComputeAdaptiveWindowSize(ScreenRect{X: 0, Y: 28, W: 1366, H: 740}, 9, 19, 1.0, 0, 0)
+	if w <= 900 || w > 1366 || h <= 500 || h > 740 {
+		t.Fatalf("small screen size out of range: %dx%d at (%d,%d)", w, h, x, y)
+	}
+	if w%9 != 0 || h%19 != 0 {
+		t.Fatalf("expected cell-aligned small screen size, got %dx%d", w, h)
+	}
+
+	// 2. Large 4K 1x screen caps comfortable column width at <=160 cols for 15pt, but scales up for 32pt font.
+	w15, h15, _, _ := ComputeAdaptiveWindowSize(ScreenRect{X: 0, Y: 0, W: 3840, H: 2110}, 9, 19, 1.0, 0, 0)
+	if w15 > 160*9 || h15 > 56*19 {
+		t.Fatalf("4K 15pt exceeded comfortable grid cap: %dx%d", w15, h15)
+	}
+	w32, h32, _, _ := ComputeAdaptiveWindowSize(ScreenRect{X: 0, Y: 0, W: 3840, H: 2110}, 19, 40, 1.0, 0, 0)
+	if w32 <= w15 || h32 <= h15 {
+		t.Fatalf("32pt on 4K should expand window compared to 15pt: 15pt=%dx%d, 32pt=%dx%d", w15, h15, w32, h32)
+	}
+
+	// 3. Retina 2x display (usable 1512x944 logical, physical cell 18x38) centers and respects logical units.
+	wr, hr, xr, yr := ComputeAdaptiveWindowSize(ScreenRect{X: 0, Y: 25, W: 1512, H: 919}, 18, 38, 2.0, 0, 0)
+	if wr > 1512 || hr > 919 || wr < 900 || hr < 600 {
+		t.Fatalf("retina size out of range: %dx%d", wr, hr)
+	}
+	if xr <= 0 || yr <= 25 {
+		t.Fatalf("expected centered window on retina, got (%d,%d)", xr, yr)
+	}
+
+	// 4. Explicit Width/Height still clamped to screen bounds if larger than display.
+	wc, hc, _, _ := ComputeAdaptiveWindowSize(ScreenRect{X: 0, Y: 0, W: 1024, H: 600}, 9, 19, 1.0, 1280, 800)
+	if wc != 1024 || hc != 600 {
+		t.Fatalf("expected explicit size clamped to usable bounds, got %dx%d", wc, hc)
+	}
+}
+
+func TestFontSetLazyLoadingAndResize(t *testing.T) {
+	primary, bold, italic, cjk := DiscoverFonts("", "")
+	if primary == "" {
+		t.Skip("no system monospace font available")
+	}
+	fs, err := NewFontSet(primary, bold, italic, cjk, 16)
+	if err != nil {
+		t.Fatalf("NewFontSet failed: %v", err)
+	}
+	defer fs.Close()
+
+	if fs.cjkLoaded || fs.fallbackLoaded || fs.boldLoaded || fs.italicLoaded {
+		t.Fatalf("expected secondary fonts to remain lazy after NewFontSet, got cjk=%v fb=%v bold=%v italic=%v",
+			fs.cjkLoaded, fs.fallbackLoaded, fs.boldLoaded, fs.italicLoaded)
+	}
+
+	// Plain ASCII regular rendering does not trigger CJK or Nerd Font fallback parsing.
+	if rgba, _, _, _ := fs.Rasterize('A', GlyphRegular); !hasVisibleAlpha(rgba) {
+		t.Fatal("expected visible ASCII 'A'")
+	}
+	if fs.cjkLoaded || fs.fallbackLoaded {
+		t.Fatalf("expected ASCII rendering not to trigger secondary loads (cjk=%v fb=%v)", fs.cjkLoaded, fs.fallbackLoaded)
+	}
+
+	// Resize before secondary load, then trigger CJK and resize again.
+	if err := fs.SetSize(24); err != nil {
+		t.Fatalf("SetSize(24) failed: %v", err)
+	}
+	if cjk != "" {
+		cw, ch := fs.CellSize()
+		rgba, w, h, wide := fs.Rasterize('中', GlyphRegular)
+		if !fs.cjkLoaded || !wide || w != cw*2 || h != ch || !hasVisibleAlpha(rgba) {
+			t.Fatalf("lazy CJK after resize failed: loaded=%v wide=%v %dx%d (cell=%dx%d)", fs.cjkLoaded, wide, w, h, cw, ch)
+		}
+		if err := fs.SetSize(18); err != nil {
+			t.Fatalf("SetSize(18) failed: %v", err)
+		}
+		cw2, ch2 := fs.CellSize()
+		rgba2, w2, h2, wide2 := fs.Rasterize('文', GlyphRegular)
+		if !wide2 || w2 != cw2*2 || h2 != ch2 || !hasVisibleAlpha(rgba2) {
+			t.Fatalf("CJK after second resize failed: wide=%v %dx%d (cell=%dx%d)", wide2, w2, h2, cw2, ch2)
 		}
 	}
 }

@@ -34,8 +34,6 @@ func RunGUI(opts EditorOptions) error {
 
 	guiOpts := gui.Options{
 		Title:                "Calculator Emacs",
-		Width:                1280,
-		Height:               800,
 		FontPath:             opts.FontPath,
 		CJKFontPath:          opts.CJKFontPath,
 		FontSize:             fontSize,

@@ -20,6 +20,7 @@ type (
 
 	sdlEventType        uint32
 	sdlWindowID         uint32
+	sdlDisplayID        uint32
 	sdlKeyboardID       uint32
 	sdlMouseID          uint32
 	sdlMouseButtonFlags uint32
@@ -149,14 +150,15 @@ type (
 const (
 	sdlInitVideo              sdlInitFlags   = 0x00000020
 	sdlHintRenderVSync                       = "SDL_RENDER_VSYNC"
+	sdlWindowHidden           sdlWindowFlags = 0x0000000000000008
 	sdlWindowResizable        sdlWindowFlags = 0x0000000000000020
 	sdlWindowHighPixelDensity sdlWindowFlags = 0x0000000000002000
 
 	sdlPixelFormatRGBA32      sdlPixelFormat   = 376840196
 	sdlTextureAccessStatic    sdlTextureAccess = 0
 	sdlTextureAccessStreaming sdlTextureAccess = 1
-	sdlBlendModeBlend      sdlBlendMode     = 0x00000001
-	sdlScaleModeNearest    sdlScaleMode     = 0
+	sdlBlendModeBlend         sdlBlendMode     = 0x00000001
+	sdlScaleModeNearest       sdlScaleMode     = 0
 
 	sdlMouseWheelFlipped sdlMouseWheelDir    = 1
 	sdlButtonLeft        sdlMouseButtonFlags = 1
@@ -170,6 +172,7 @@ const (
 	sdlEventWindowFocusGained         sdlEventType = 526
 	sdlEventWindowFocusLost           sdlEventType = 527
 	sdlEventWindowCloseRequested      sdlEventType = 528
+	sdlEventWindowDisplayChanged      sdlEventType = 531
 	sdlEventWindowDisplayScaleChanged sdlEventType = 532
 	sdlEventKeyDown                   sdlEventType = 768
 	sdlEventKeyUp                     sdlEventType = 769
@@ -290,6 +293,16 @@ var (
 	sdlGetWindowSize           func(win *sdlWindow, w, h *int32) bool
 	sdlGetWindowSizeInPixels   func(win *sdlWindow, w, h *int32) bool
 	sdlGetWindowPixelDensity   func(win *sdlWindow) float32
+	sdlGetWindowDisplayScale   func(win *sdlWindow) float32
+	sdlGetPrimaryDisplay       func() sdlDisplayID
+	sdlGetDisplayForWindow     func(win *sdlWindow) sdlDisplayID
+	sdlGetDisplayUsableBounds  func(displayID sdlDisplayID, rect *sdlRect) bool
+	sdlGetDisplayBounds        func(displayID sdlDisplayID, rect *sdlRect) bool
+	sdlGetDisplayContentScale  func(displayID sdlDisplayID) float32
+	sdlSetWindowSize           func(win *sdlWindow, w, h int32) bool
+	sdlSetWindowPosition       func(win *sdlWindow, x, y int32) bool
+	sdlSyncWindow              func(win *sdlWindow) bool
+	sdlShowWindow              func(win *sdlWindow) bool
 	sdlStartTextInput          func(win *sdlWindow) bool
 	sdlStopTextInput           func(win *sdlWindow) bool
 	sdlSetTextInputArea        func(win *sdlWindow, rect *sdlRect, cursor int32) bool
@@ -452,6 +465,16 @@ func loadSDL3() error {
 		{"SDL_GetWindowSize", &sdlGetWindowSize},
 		{"SDL_GetWindowSizeInPixels", &sdlGetWindowSizeInPixels},
 		{"SDL_GetWindowPixelDensity", &sdlGetWindowPixelDensity},
+		{"SDL_GetWindowDisplayScale", &sdlGetWindowDisplayScale},
+		{"SDL_GetPrimaryDisplay", &sdlGetPrimaryDisplay},
+		{"SDL_GetDisplayForWindow", &sdlGetDisplayForWindow},
+		{"SDL_GetDisplayUsableBounds", &sdlGetDisplayUsableBounds},
+		{"SDL_GetDisplayBounds", &sdlGetDisplayBounds},
+		{"SDL_GetDisplayContentScale", &sdlGetDisplayContentScale},
+		{"SDL_SetWindowSize", &sdlSetWindowSize},
+		{"SDL_SetWindowPosition", &sdlSetWindowPosition},
+		{"SDL_SyncWindow", &sdlSyncWindow},
+		{"SDL_ShowWindow", &sdlShowWindow},
 		{"SDL_StartTextInput", &sdlStartTextInput},
 		{"SDL_StopTextInput", &sdlStopTextInput},
 		{"SDL_SetTextInputArea", &sdlSetTextInputArea},

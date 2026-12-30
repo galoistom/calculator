@@ -64,13 +64,13 @@ const (
 
 	mpvRenderUpdateFrame uint64 = 1 << 0
 
-	mpvEventNone           mpvEventID = 0
-	mpvEventShutdown       mpvEventID = 1
-	mpvEventEndFile        mpvEventID = 7
-	mpvEventFileLoaded     mpvEventID = 8
+	mpvEventNone            mpvEventID = 0
+	mpvEventShutdown        mpvEventID = 1
+	mpvEventEndFile         mpvEventID = 7
+	mpvEventFileLoaded      mpvEventID = 8
 	mpvEventVideoReconfig   mpvEventID = 17
 	mpvEventPlaybackRestart mpvEventID = 21
-	mpvEventPropertyChange mpvEventID = 22
+	mpvEventPropertyChange  mpvEventID = 22
 
 	mpvEndFileReasonError mpvEndFileReason = 4
 )
